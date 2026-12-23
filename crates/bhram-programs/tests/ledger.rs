@@ -113,6 +113,32 @@ fn a_guarantee_stops_a_lying_program() {
     w.refused_tx(&tx, "Expired");
 }
 
+/// Attack L1: notes that stay are paid for, whoever makes them.
+#[test]
+fn many_notes_cost_more_and_the_preview_says_so() {
+    let mut w = World::new(600_000);
+    let (ana, ben, _) = people();
+    w.c.fund(&ana, 1);
+    let to = ben.commit();
+    let send = |n: usize| {
+        let step = Step::Send { asset: NATIVE, units: 1, to };
+        Plan { fee: Some(MIN_FEE_MICRO), ..plan(n as u64, vec![step; n]) }
+    };
+    for (n, extra) in [(4usize, 0u64), (5, 1), (8, 4)] {
+        let mut p = send(n);
+        let shown = |p: &Plan| {
+            let tx = w.run_tx(&[&ana], p.clone());
+            preview(&w.c.ledger, &tx, &[ana.commit()], w.c.ledger.time_ms()).unwrap().price.fee
+        };
+        let least = shown(&p);
+        assert_eq!(least, shown(&send(1)) + (n as u64 - 1) * 30 + extra * 1_050);
+        p.fee = Some(least - 1);
+        assert!(w.c.ledger.check_tx(&w.run_tx(&[&ana], p.clone())).is_err());
+        p.fee = Some(least);
+        w.c.ledger.check_tx(&w.run_tx(&[&ana], p)).unwrap();
+    }
+}
+
 #[test]
 fn a_custom_asset_is_made_moved_and_counted() {
     let mut w = World::new(DAY);
@@ -729,7 +755,20 @@ fn savings_wait_a_day_and_nobody_opens_them_in_another_name() {
     assert!(w.c.balance(&thief) > had + 3 * M);
     assert_eq!(contract(w.store(), &id).unwrap().holds, vec![5 * M]);
 
+    // The recovery key alone: a no, but no money before its own wait.
+    w.c.fund(&cold, 2);
     w.run(&[&me], ask(5 * M));
+    w.refused(&[&cold], press("rescue", &cold, vec![]), "signed(owner)");
+    w.run(&[&cold], press("refuse", &cold, vec![]));
+    w.refused(&[&me], ask(M), "stage == Stage.Quiet");
+    w.run(&[&cold], press("fetch", &cold, vec![]));
+    w.wait(7 * DAY);
+    w.refused(&[&cold], press("finish_all", &cold, vec![]), "after(ready)");
+    // Both keys in one transaction end it, and only the owner can stop that.
+    let both = |lend: &[&KeyPair]| plan(0, vec![call(&p, id, "agree", lend, vec![k(&thief)])]);
+    w.refused(&[&me], both(&[&me]), "signed(recovery)");
+    w.run(&[&me, &cold], both(&[&me, &cold]));
+    w.refused(&[&cold], press("refuse", &cold, vec![]), "Stage.Owner");
     w.refused(&[&thief], press("rescue", &thief, vec![]), "signed");
     let had = w.c.balance(&cold);
     w.run(&[&me], press("rescue", &me, vec![]));

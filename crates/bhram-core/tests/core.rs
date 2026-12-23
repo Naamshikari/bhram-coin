@@ -321,7 +321,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (17..32).chain(96..=255u8) {
+    for k in (17..22).chain(24..32).chain(96..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))
@@ -678,7 +678,7 @@ fn secrets_do_not_print() {
     assert!(!format!("{m:?}").contains(&word));
     assert!(format!("{:?}", key(1)).contains("hidden"));
     let claim = Unlock::Claim {
-        preimage: b"open".to_vec(),
+        preimage: vec![7; 32],
     };
     assert_eq!(format!("{claim:?}"), "Claim(preimage hidden)");
     assert_eq!(sha3_256(b""), sha3_256(&[]));

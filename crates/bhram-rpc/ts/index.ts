@@ -312,6 +312,16 @@ export type AssetNotes = { notes: Array<AssetNote>,
 next: string | null, };
 
 /**
+ * Open contracts whose terms name an address, whoever started them.
+ */
+export type Contracts = { contracts: Array<string>, 
+/**
+ * Give this as `after` for the rest. A page can be empty and still
+ * have one.
+ */
+next: string | null, };
+
+/**
  * `raw` is a transaction with a contract call, signed or not;
  * `signers` are the addresses that will sign it.
  */

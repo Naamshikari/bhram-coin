@@ -96,6 +96,9 @@ impl Api for Fake {
     fn offline_flags(&self, after: Option<[u8; 32]>, limit: usize) -> ApiResult<OfflineFlags> {
         Ok(OfflineFlags { flags: vec![], next: Some(format!("{after:?}{limit}")) })
     }
+    fn contracts_of(&self, _: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<Contracts> {
+        Ok(Contracts { contracts: vec![], next: Some(format!("{after:?}{limit}")) })
+    }
     fn asset_notes(&self, _: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes> {
         Ok(AssetNotes { notes: vec![], next: Some(format!("{after:?}{limit}")) })
     }
@@ -241,6 +244,7 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/offline/flags?after=1", 400, "BAD_REQUEST"),
         ("/v1/programs/address/a/notes?after=1", 400, "BAD_REQUEST"),
         ("/v1/programs/address/a/notes?limit=201", 400, "BAD_REQUEST"),
+        ("/v1/programs/address/a/contracts?after=1", 400, "BAD_REQUEST"),
         ("/v1/programs/preview", 405, "WRONG_METHOD"),
         ("/v1/private/feed?after=x", 400, "BAD_REQUEST"),
         ("/v1/private/feed?after=-1", 400, "BAD_REQUEST"),
@@ -401,6 +405,25 @@ async fn a_public_node_limits_each_caller_and_hides_addresses() {
         }
     }
     assert!((4..=5).contains(&slow), "{slow}");
+}
+
+/// By Tor or Nym: the circuit counts, not the address, which is this
+/// computer's for all of them.
+#[tokio::test]
+async fn visitors_are_limited_by_their_circuit_and_get_the_public_side() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = l.local_addr().unwrap();
+    tokio::spawn(serve_visitors(l, Arc::new(Fake::default()), std::future::pending()));
+    let by = |n: u8| format!("x-bhram-circuit: fd00:0:0:{n}::1\r\n");
+    assert!(!get(at, "/v1/status", &by(1)).await.contains("SECRETISH"));
+    let mut slow = 0;
+    for _ in 0..200 {
+        slow += u8::from(code(&get(at, "/v1/status", &by(1)).await) == 429);
+    }
+    assert!(slow > 10, "{slow}");
+    assert_eq!(code(&get(at, "/v1/status", &by(2)).await), 200);
+    // Not handed on by `bhram-route`: nobody is served.
+    assert_eq!(code(&get(at, "/v1/status", "").await), 404);
 }
 
 #[tokio::test]

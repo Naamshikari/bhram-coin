@@ -25,6 +25,8 @@ export interface Payment {
   height: number | null;
   /** Plain reason. Set for refused, sometimes for pending. */
   reason: string | null;
+  /** Not sent: another wallet has to sign it before this time. */
+  jointUntilMs: number | null;
 }
 
 export type NodePhase = "off" | "starting" | "looking" | "syncing" | "synced" | "stalled" | "alone" | "nonet" | "failed";
@@ -46,6 +48,10 @@ export interface NodeView {
   address: string | null;
   /** Through Tor or a proxy: someone else's node is asked instead. */
   remote: boolean;
+  /** Which ways others may come by. */
+  visitors: string[];
+  /** Way and address, once Tor or Nym is ready. */
+  hiddenAddresses: [string, string][];
 }
 
 export interface NetworkView {
@@ -266,14 +272,66 @@ export interface IslandStep {
   reply: Handover | null;
 }
 
+/** A vault as the owner's or the recovery wallet sees it. */
 export interface SafeView {
   id: string;
+  amount: Micro;
+  owner: string;
+  recovery: string;
+  isOwner: boolean;
+  isRecovery: boolean;
   /** Of the wallet with this address, whose rights are here now. */
   inherited: string | null;
-  amount: Micro;
-  recovery: string;
+  /** Who asked: "owner" a day, "recovery" 7 or 30 days, "both" a day.
+   * "dispute": one key said no to the other. "closed": it paid everything out. */
+  stage: "quiet" | "owner" | "recovery" | "both" | "dispute" | "closed";
+  leaving: SafeLeaving | null;
+  /** Coins are leaving, and this wallet can say no. */
+  alarm: boolean;
+  /** Only what is here is offered. */
+  can: SafeMove[];
+  /** How long the running wait is in all. */
   waitMs: number;
-  leaving: { amount: Micro; to: string; readyMs: number }[];
+}
+export interface SafeLeaving {
+  amount: Micro;
+  to: string;
+  toMe: boolean;
+  readyMs: number;
+  /** The wait is over by the network's clock. A no still counts. */
+  over: boolean;
+  /** This device's payment list has the request. */
+  askedHere: boolean;
+}
+export type SafeMove = "putin" | "ask" | SafeStep;
+export type SafeStep = "takeback" | "rescue" | "refusefetch" | "refuse" | "fetch" | "agree" | "finish";
+
+/** A transaction that needs another wallet's signature, to hand over. */
+export interface JointOut {
+  text: string;
+  /** The same as pictures, to show in turn. */
+  parts: { size: number; dark: string }[];
+  /** Set when nobody was missing any more and it was sent. */
+  sent: Payment | null;
+}
+/** What such a transaction does, worked out from its bytes and the chain. */
+export interface JointView {
+  name: string;
+  call: string;
+  values: [string, string][];
+  rows: [string, string][];
+  promises: string[];
+  canChange: boolean;
+  /** It empties a vault with this much in it. */
+  vault: Micro | null;
+  gets: { gives: boolean; amount: string; symbol: string; asset: string | null }[];
+  payer: string;
+  fee: Micro;
+  signers: { address: string; signed: boolean; mine: boolean }[];
+  complete: boolean;
+  untilMs: number;
+  expired: boolean;
+  refused: string | null;
 }
 
 /** One thing a contract can be asked to do. */
@@ -411,8 +469,11 @@ export interface Settings {
   startAtLogin: boolean;
   route: "direct" | "tor" | "nym" | "proxy";
   proxy: string;
-  /** Web address of the node to ask when the route is not direct. */
+  /** The node to ask when the route is not direct: its onion or Nym address, or for a proxy its web address. */
   remote: string;
+  /** On the normal route: also send openly what was given to Tor or Nym before. */
+  openWaiting: boolean;
+  visitors: ("tor" | "nym")[];
   peers: string[];
   zoom: number;
   lockAfterMinutes: number;
@@ -442,7 +503,7 @@ export type Act =
   | { do: "settle"; id: string }
   | { do: "saferules" } | { do: "safein"; vault: string; amount: string; recovery: string }
   | { do: "safeout"; vault: string; amount: string; to: string }
-  | { do: "safefinish" | "safekeep" | "safestop"; vault: string }
+  | { do: "safemove"; vault: string; step: SafeStep; to: string }
   | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }
   | { do: "stopbudget"; id: string }
   | { do: "collect"; from: string }
@@ -493,7 +554,7 @@ export interface Commands {
   settings: { args: Record<string, never>; result: Settings };
   settings_save: {
     args: { change: Partial<Pick<Settings,
-      "startAtLogin" | "route" | "proxy" | "remote" | "peers" | "zoom" | "lockAfterMinutes">> };
+      "startAtLogin" | "route" | "proxy" | "remote" | "openWaiting" | "visitors" | "peers" | "zoom" | "lockAfterMinutes">> };
     result: Settings;
   };
   wallet_words: { args: Record<string, never>; result: { words: string[]; ask: number[] } };
@@ -521,6 +582,11 @@ export interface Commands {
   offline_give: { args: Record<string, never>; result: Handover };
   offline_stop: { args: Record<string, never>; result: null };
   validator_key: { args: { password: string }; result: null };
+  /** For the other device: a payment that waits for its signature. */
+  joint_text: { args: { payment: string }; result: JointOut };
+  joint_look: { args: { text: string }; result: JointView };
+  /** Sign it; if nobody is missing then, it is sent. */
+  joint_sign: { args: { text: string }; result: JointOut };
   /** Vote for the emergency lock; `atMs` 0 takes the vote back. */
   lock_vote: { args: { password: string; word: string; atMs: number }; result: null };
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };

@@ -109,8 +109,8 @@ fn a_wrong_answer_is_refused_whatever_is_wrong_with_it() {
     let mut long = answer.clone();
     long.push(0);
     assert!(matches!(why(long), Error::Duty(_)));
-    // No answers at all to one question.
-    assert!(matches!(why(vec![0; 4]), Error::Duty(_)));
+    // No answer at all to one question, and no check.
+    assert!(matches!(why(vec![0; 5]), Error::Duty(_)));
 }
 
 /// Somebody who keeps another column of the same epoch cannot answer.

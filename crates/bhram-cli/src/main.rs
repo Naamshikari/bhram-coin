@@ -13,8 +13,9 @@ use bhram_wallet::node::HttpChain;
 use bhram_wallet::island::{Sale, SaleState, Step as IslandStep};
 use bhram_wallet::offline::Step;
 use bhram_wallet::programs::{format_units, parse_units, ActionView, CallPreview, CodeChange};
+use bhram_wallet::savings::{Act, VaultView};
 use bhram_wallet::request::{qr, PaymentRequest};
-use bhram_wallet::{amount, Action, Id, Payment, Presence, Preview, RecoveryState, RecoveryView, Secret, Status, Template, Unlock, Wallet, WalletError};
+use bhram_wallet::{amount, Action, Id, JointView, Payment, Presence, Preview, RecoveryState, RecoveryView, Secret, Status, Template, Unlock, Wallet, WalletError};
 use clap::{Parser, Subcommand};
 use http::Http;
 use pollster::block_on;
@@ -122,6 +123,11 @@ enum Cmd {
     Release { note: Id2, #[command(subcommand)] how: ReleaseCmd },
     /// Payments out of a group's money.
     Shared { #[command(subcommand)] what: SharedCmd },
+    /// Contract calls that another wallet has to sign too. Make one with
+    /// `contract call --with <address>`.
+    Joint { #[command(subcommand)] what: JointCmd },
+    /// Savings with two keys: an owner's and a recovery wallet's.
+    Vault { #[command(subcommand)] what: VaultCmd },
     /// Contracts: `publish`, `code`, `start`, `call`, `show`, `list`.
     Contract { #[command(subcommand)] what: ContractCmd },
     /// Assets made by contracts. Names can be copied: compare the ids.
@@ -142,7 +148,7 @@ enum Cmd {
     Export { file: PathBuf },
     /// Read a backup file.
     Import { file: PathBuf },
-    /// Hash for a hashlock, from its secret in hex.
+    /// Hash for a hashlock, from its secret: 32 random bytes in hex.
     SecretHash { preimage: String },
     /// Compute known answers on this machine.
     SelfTest,
@@ -188,6 +194,46 @@ enum SharedCmd {
 }
 
 #[derive(Subcommand)]
+enum JointCmd {
+    /// The text for the other wallet again.
+    Text { payment: Id2 },
+    /// What it does, before you sign it.
+    Show { text: String },
+    /// Add this wallet's signature. It sends nothing.
+    Sign { text: String },
+    /// Send it once everybody has signed.
+    Send { text: String },
+}
+
+#[derive(Subcommand)]
+enum VaultCmd {
+    /// Every vault this wallet has a key of, as owner or as recovery wallet.
+    List,
+    /// Publish the vault's code. Once for the whole network.
+    Rules { #[command(flatten)] go: Go },
+    /// A new vault. RECOVERY is the address of another wallet, kept elsewhere.
+    Start { amount: String, recovery: String, #[command(flatten)] go: Go },
+    In { vault: Id2, amount: String, #[command(flatten)] go: Go },
+    /// Ask for some of it; it leaves after 24 hours.
+    Ask { vault: Id2, amount: String, #[arg(long)] to: Option<String>, #[command(flatten)] go: Go },
+    /// Owner: take the own request back.
+    TakeBack { vault: Id2, #[command(flatten)] go: Go },
+    /// Owner: everything to the recovery address at once. Only while nobody
+    /// else can have that wallet.
+    Rescue { vault: Id2, #[command(flatten)] go: Go },
+    /// Owner: no to the recovery key.
+    RefuseFetch { vault: Id2, #[command(flatten)] go: Go },
+    /// Recovery wallet: no to the owner's key.
+    Refuse { vault: Id2, #[command(flatten)] go: Go },
+    /// Recovery wallet: everything, after 7 days, or 30 after a no.
+    Fetch { vault: Id2, #[command(flatten)] go: Go },
+    /// Everything to any address after 24 hours. Both wallets sign.
+    Agree { vault: Id2, to: String, #[command(flatten)] go: Go },
+    /// Pay out what was asked for once its wait is over.
+    Finish { vault: Id2, #[command(flatten)] go: Go },
+}
+
+#[derive(Subcommand)]
 enum ContractCmd {
     /// Publish code for good: a package, or a `.bhs` source file.
     Publish { file: PathBuf, #[command(flatten)] go: Go },
@@ -196,9 +242,11 @@ enum ContractCmd {
     /// Start a contract. One value for each parameter, as in the language:
     /// `10.0 BHRAM`, `@bhr1...`, `5`.
     Start { package: Id2, values: Vec<String>, /** For each asset the code leaves open. */ #[arg(long)] asset: Vec<Id2>,
-        /** BHRAM the call may touch; the rest comes back. */ #[arg(long)] budget: Option<String>, #[command(flatten)] go: Go },
+        /** BHRAM the call may touch; the rest comes back. */ #[arg(long)] budget: Option<String>,
+        /** Another wallet that has to sign too, by its address in the contract. */ #[arg(long)] with: Vec<String>, #[command(flatten)] go: Go },
     Call { contract: Id2, action: String, values: Vec<String>, #[arg(long)] budget: Option<String>,
-        /** Hundredths of a percent it may turn out worse than shown. */ #[arg(long, default_value_t = 0)] slip: u16, #[command(flatten)] go: Go },
+        /** Hundredths of a percent it may turn out worse than shown. */ #[arg(long, default_value_t = 0)] slip: u16,
+        /** Another wallet that has to sign too, by its address in the contract. */ #[arg(long)] with: Vec<String>, #[command(flatten)] go: Go },
     Show { contract: Id2 },
     /// Contracts this wallet started or called.
     List,
@@ -470,6 +518,10 @@ impl App {
             if !ask("Pay?")? { return other("nothing was paid"); }
         }
         let x = block_on(self.w.confirm(&p.draft))?;
+        if x.joint.is_some() {
+            let t = self.w.joint_text(x.id)?;
+            return self.show(&t, |t| format!("Nothing was sent. The other wallet has to sign it within a day:\n{t}"));
+        }
         self.follow(x.id, go)
     }
 
@@ -614,7 +666,7 @@ fn run(a: Args) -> Res<()> {
         return Ok(());
     }
     if let Cmd::SecretHash { preimage } = &a.cmd {
-        println!("{}", secret_hash(&from_hex(preimage, 1024).map_err(|e| Fail::Other(e.to_string()))?));
+        println!("{}", secret_hash(&from_hex(preimage, 1024).map_err(|e| Fail::Other(e.to_string()))?)?);
         return Ok(());
     }
     let passwords = a.password_file.as_ref().map(|f| {
@@ -825,6 +877,35 @@ impl App {
                     SharedCmd::Send { text } => { let p = block_on(self.w.shared_send(&text))?; self.show(&p, payment)?; }
                 }
             }
+            Cmd::Joint { what } => {
+                self.open()?;
+                match what {
+                    JointCmd::Text { payment } => { let t = self.w.joint_text(payment.0)?; self.show(&t, String::clone)?; }
+                    JointCmd::Show { text } => { let v = block_on(self.w.joint_view(&text))?; self.show(&v, joint)?; }
+                    JointCmd::Sign { text } => { let t = block_on(self.w.joint_sign(&text))?; self.show(&t, String::clone)?; }
+                    JointCmd::Send { text } => { let p = block_on(self.w.joint_send(&text))?; self.show(&p, payment)?; }
+                }
+            }
+            Cmd::Vault { what } => {
+                self.open()?;
+                self.news()?;
+                let (act, go) = match what {
+                    VaultCmd::List => { let v = self.w.vaults()?; return self.show(&v, |v| lines(v.iter().map(vault))); }
+                    VaultCmd::Rules { go } => (Act::Rules {}, go),
+                    VaultCmd::Start { amount, recovery, go } => (Act::Start { amount: coins(&amount)?, recovery }, go),
+                    VaultCmd::In { vault, amount, go } => (Act::PutIn { vault: vault.0, amount: coins(&amount)? }, go),
+                    VaultCmd::Ask { vault, amount, to, go } => (Act::Ask { vault: vault.0, amount: coins(&amount)?, to }, go),
+                    VaultCmd::TakeBack { vault, go } => (Act::TakeBack { vault: vault.0 }, go),
+                    VaultCmd::Rescue { vault, go } => (Act::Rescue { vault: vault.0 }, go),
+                    VaultCmd::RefuseFetch { vault, go } => (Act::RefuseFetch { vault: vault.0 }, go),
+                    VaultCmd::Refuse { vault, go } => (Act::Refuse { vault: vault.0 }, go),
+                    VaultCmd::Fetch { vault, go } => (Act::Fetch { vault: vault.0 }, go),
+                    VaultCmd::Agree { vault, to, go } => (Act::Agree { vault: vault.0, to }, go),
+                    VaultCmd::Finish { vault, go } => (Act::Finish { vault: vault.0 }, go),
+                };
+                let p = block_on(self.w.prepare_vault(&act))?;
+                self.agree(p, go)?;
+            }
             Cmd::Contract { what } => {
                 let budget = |b: Option<String>| b.as_deref().map(coins).transpose();
                 let list = |v: Vec<Id2>| v.into_iter().map(|i| i.0).collect::<Vec<Id>>();
@@ -838,10 +919,10 @@ impl App {
                         }
                         self.pay(Action::ProgramPublish { package: bhram_core::hash::to_hex(&bytes) }, go)?;
                     }
-                    ContractCmd::Start { package, values, asset, budget: b, go } =>
-                        self.pay(Action::ProgramStart { package: package.0, assets: list(asset), values, budget: budget(b)? }, go)?,
-                    ContractCmd::Call { contract, action, values, budget: b, slip, go } =>
-                        self.pay(Action::ProgramCall { contract: contract.0, call: action, values, budget: budget(b)?, slip_bps: slip }, go)?,
+                    ContractCmd::Start { package, values, asset, budget: b, with, go } =>
+                        self.pay(Action::ProgramStart { package: package.0, assets: list(asset), values, budget: budget(b)?, with }, go)?,
+                    ContractCmd::Call { contract, action, values, budget: b, slip, with, go } =>
+                        self.pay(Action::ProgramCall { contract: contract.0, call: action, values, budget: budget(b)?, slip_bps: slip, with }, go)?,
                     ContractCmd::Code { package } => {
                         self.open()?;
                         let v = block_on(self.w.package(package.0))?;
@@ -1020,6 +1101,18 @@ fn payment(p: &Payment) -> String {
     };
     let said = p.node_said.as_ref().map(|n| format!(" (the node says: {n})")).unwrap_or_default();
     format!("{} {} fee {} {s}{said}", p.id, amount::format(p.action.amount()), amount::format(p.fee))
+}
+fn vault(v: &VaultView) -> String {
+    let role = match (v.is_owner, v.is_recovery) { (true, true) => "both keys", (true, _) => "owner", _ => "recovery" };
+    let leaving = v.leaving.as_ref().map(|l| format!("\n  {} leave for {} in {} hours", amount::format(l.amount), l.to, l.left_ms.div_ceil(3_600_000))).unwrap_or_default();
+    format!("{} {} ({role}, {:?}){leaving}", v.vault, amount::format(v.amount), v.stage)
+}
+fn joint(v: &JointView) -> String {
+    let named = |l: &[bhram_wallet::programs::Named]| lines(l.iter().map(|n| format!("  {} = {}", n.name, n.value.as_deref().unwrap_or("?"))));
+    let who = lines(v.signers.iter().map(|s| format!("  {} {}{}", if s.signed { "signed " } else { "missing" }, s.address, if s.mine { " (this wallet)" } else { "" })));
+    format!("{} of {}\n{}\nin the contract now:\n{}\nsigners:\n{who}\npaid by {}{}{}", v.call, v.name, named(&v.values),
+        [named(&v.terms), named(&v.state), named(&v.holds)].join("\n"), v.payer, if v.expired { "\nits time is over" } else { "" },
+        v.refused_now.as_ref().map(|r| format!("\nthe network would refuse it now: {r}")).unwrap_or_default())
 }
 fn history(t: &TxFact) -> String {
     let (sign, v) = if t.received >= t.sent { ("+", t.received.saturating_sub(t.sent)) } else { ("-", t.sent.saturating_sub(t.received)) };

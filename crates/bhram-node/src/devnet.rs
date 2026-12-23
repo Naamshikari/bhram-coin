@@ -31,11 +31,12 @@ pub fn launch(m: &Made) -> Res<Child> {
         .map_err(|e| e.to_string())?;
     Command::new(&exe)
         .arg("run")
+        .arg("--stop-with-stdin")
         .arg("--dir")
         .arg(&m.dir)
         .arg("--passphrase-file")
         .arg(&m.pass)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(log)
         .spawn()
@@ -66,6 +67,7 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
         ));
     }
     keys::private_dir(root).map_err(e)?;
+    let time_ms = crate::api::now_ms();
     let mut validators = Vec::new();
     let mut secrets = Vec::new();
     for _ in &made {
@@ -81,13 +83,13 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
             .map_err(|e| e.to_string())?;
         validators.push(GenesisValidator {
             keys: k.public().clone(),
-            chain: *k.leader_chain(0, 1).public(),
+            chain: *k.leader_chain(bhram_ledger::params::chain_number(time_ms), 1).public(),
             owner: owner.commit(),
         });
         secrets.push((s, words));
     }
     let g = Genesis {
-        time_ms: crate::api::now_ms(),
+        time_ms,
         epoch_ms: epoch.saturating_mul(1000),
         validators,
         modules: crate::modules::versions(),
@@ -130,10 +132,27 @@ pub fn prepare(root: &Path, nodes: u8, epoch: u64, port: u16) -> Res<Vec<Made>> 
     Ok(made)
 }
 
-/// Stops the other processes however this one ends.
+/// Stops the other processes however this one ends: their input is a pipe
+/// from here, and they finish and leave when it closes. That is the same
+/// on every system, and works also if this process is killed.
 pub struct Children(pub Vec<Option<Child>>);
+impl Children {
+    /// Ask all, then give them time to save.
+    fn stop(&mut self) {
+        for c in self.0.iter_mut().flatten() {
+            drop(c.stdin.take());
+        }
+        for _ in 0..200 {
+            if self.0.iter_mut().flatten().all(|c| matches!(c.try_wait(), Ok(Some(_)))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
 impl Drop for Children {
     fn drop(&mut self) {
+        self.stop();
         for c in self.0.iter_mut().flatten() {
             let _ = c.kill();
             let _ = c.wait();
@@ -141,7 +160,7 @@ impl Drop for Children {
     }
 }
 
-pub fn run(dir: &Path, nodes: u8, epoch: u64, port: u16, only_prepare: bool) -> Res {
+pub fn run(dir: &Path, nodes: u8, epoch: u64, port: u16, only_prepare: bool, stop_with_stdin: bool) -> Res {
     if port.checked_add(1000 + u16::from(nodes)).is_none() {
         return Err("that port is too high".into());
     }
@@ -163,7 +182,7 @@ pub fn run(dir: &Path, nodes: u8, epoch: u64, port: u16, only_prepare: bool) -> 
         .build()
         .map_err(|e| e.to_string())?;
     rt.block_on(async {
-        let stop = crate::asked_to_stop();
+        let stop = crate::told_to_stop(stop_with_stdin);
         tokio::pin!(stop);
         loop {
             tokio::select! {
@@ -179,13 +198,7 @@ pub fn run(dir: &Path, nodes: u8, epoch: u64, port: u16, only_prepare: bool) -> 
                 }
             }
         }
-        // Ctrl-C reached the others too; give them time to save.
-        for _ in 0..100 {
-            if running.0.iter_mut().flatten().all(|c| matches!(c.try_wait(), Ok(Some(_)))) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        running.stop();
         Ok(())
     })
 }

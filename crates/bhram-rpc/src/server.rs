@@ -284,6 +284,12 @@ async fn offline_flags(State(c): Shared, q: PageQuery) -> Reply<OfflineFlags> {
     let after = q.after.map(|a| hash(&a, "after")).transpose()?;
     call(&c, move |a| a.offline_flags(after, limit)).await.map(Json)
 }
+async fn contracts_of(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<Contracts> {
+    let q = query(q)?;
+    let limit = page(q.limit)?;
+    let after = q.after.map(|a| hash(&a, "after")).transpose()?;
+    call(&c, move |a| a.contracts_of(&addr, after, limit)).await.map(Json)
+}
 async fn asset_notes(State(c): Shared, Path(addr): Path<String>, q: PageQuery) -> Reply<AssetNotes> {
     let q = query(q)?;
     let limit = page(q.limit)?;
@@ -559,6 +565,7 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/offline/address/{addr}", get(offline_account))
         .route("/v1/offline/flags", get(offline_flags))
         .route("/v1/programs/address/{addr}/notes", get(asset_notes))
+        .route("/v1/programs/address/{addr}/contracts", get(contracts_of))
         .route("/v1/programs/preview", post(preview))
         .route("/v1/private/feed", get(private_feed))
         .route("/v1/address/{addr}/recovery", get(recovery))
@@ -575,6 +582,32 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .layer(middleware::from_fn_with_state(ctx.clone(), guard))
         .layer(cors)
         .with_state(ctx)
+}
+
+/// By which circuit a visitor came. Set by `bhram-route`.
+const CIRCUIT: HeaderName = HeaderName::from_static("x-bhram-circuit");
+
+/// The public API for those who come by Tor or Nym. They arrive from this
+/// computer, handed on by `bhram-route`; the limits go by the circuit
+/// it names. Only listen on this computer.
+pub async fn serve_visitors(
+    listener: TcpListener,
+    api: Arc<dyn Api>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let circuit = |mut req: Request<Body>, next: Next| async move {
+        let from = req.headers().get(CIRCUIT).and_then(|c| c.to_str().ok()?.parse::<IpAddr>().ok());
+        match from {
+            Some(ip) => {
+                req.extensions_mut().insert(ConnectInfo(SocketAddr::from((ip, 0))));
+                next.run(req).await
+            }
+            None => no_path().into_response(),
+        }
+    };
+    let opts = Options { access: Access::Public, ..Options::default() };
+    let app = router(api, opts).layer(middleware::from_fn(circuit));
+    axum::serve(listener, app.into_make_service()).with_graceful_shutdown(stop).await
 }
 
 /// Serve until `stop` resolves, then finish the requests in progress.

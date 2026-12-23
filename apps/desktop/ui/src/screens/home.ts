@@ -41,12 +41,12 @@ export function home(ctx: Ctx): Screen {
       put(notice, h("p", null, v.node.message ?? "BHRAM stopped following the network."),
         button("Try again", "plain", async () => { await call("node_retry", {}); }));
     } else if (p === "alone") {
-      put(notice, h("p", null, "Not connected to anyone. Your balance is what this computer last checked, and payments wait until it is connected."),
+      put(notice, h("p", null, `${v.node.message ?? "Not connected to anyone."} Your balance is what this computer last checked, and payments wait until it is connected.`),
         button("Fix connection", "plain", () => ctx.go("node")));
     } else if (p === "syncing" || (p === "looking" && v.balance !== null)) {
       put(notice, h("p", null, p === "syncing"
         ? "Checking the network's history. The balance can still change until this is done."
-        : "Looking for other computers. The balance is from the last time this computer was connected."));
+        : `${v.node.message ?? "Looking for other computers."} The balance is from the last time this computer was connected.`));
     } else if (p === "stalled") {
       put(notice, h("p", null, "Too few validators are online to approve payments. Yours will go through when enough of them are back."));
     } else show(notice, false);

@@ -7,7 +7,11 @@ use std::time::Duration;
 
 const MAX_ANSWER: u64 = 64 * 1024 * 1024;
 
-pub struct Client(pub SocketAddr);
+pub struct Client {
+    pub at: SocketAddr,
+    /// How long an answer may take.
+    pub patience: Duration,
+}
 #[derive(Debug)]
 pub enum Fail {
     /// Nothing answers there.
@@ -28,6 +32,9 @@ impl std::fmt::Display for Fail {
 impl std::error::Error for Fail {}
 
 impl Client {
+    pub fn new(at: SocketAddr) -> Self {
+        Self { at, patience: Duration::from_secs(30) }
+    }
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Fail> {
         self.call("GET", path, "")
     }
@@ -36,9 +43,9 @@ impl Client {
     }
     fn call<T: DeserializeOwned>(&self, method: &str, path: &str, body: &str) -> Result<T, Fail> {
         let broken = |e: std::io::Error| Fail::Broken(e.to_string());
-        let mut s = TcpStream::connect_timeout(&self.0, Duration::from_secs(3))
+        let mut s = TcpStream::connect_timeout(&self.at, Duration::from_secs(3))
             .map_err(|_| Fail::NotRunning)?;
-        s.set_read_timeout(Some(Duration::from_secs(30)))
+        s.set_read_timeout(Some(self.patience))
             .map_err(broken)?;
         let head = format!(
             "{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\
@@ -60,6 +67,14 @@ impl Client {
         if ok {
             serde_json::from_slice(body).map_err(not_json)
         } else {
+            // `bhram-route` has its own form.
+            #[derive(serde::Deserialize)]
+            struct Lost {
+                why: String,
+            }
+            if let Ok(l) = serde_json::from_slice::<Lost>(body) {
+                return Err(Fail::Said { code: "LOST".into(), message: l.why });
+            }
             let e: bhram_rpc::ErrorBody = serde_json::from_slice(body).map_err(not_json)?;
             Err(Fail::Said {
                 code: e.error.code,

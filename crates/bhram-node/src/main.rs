@@ -16,10 +16,12 @@ mod node;
 mod pieces;
 mod pool;
 mod private_check;
+mod route;
 mod shared;
 mod warnings;
 
 use bhram_core::{Address, Decode, Encode, NETWORK_ID};
+use bhram_ledger::params::chain_number;
 use bhram_ledger::{Genesis, GenesisValidator};
 use bhram_store::{ArchiveWriter, StoreError, StoredBlock};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -189,6 +191,9 @@ enum Cmd {
         /// them back, let a new node join. Ends with PASSED or FAILED.
         #[arg(long, conflicts_with_all = ["prepare", "nodes"])]
         check: bool,
+        /// Stop the whole network cleanly when standard input is closed.
+        #[arg(long)]
+        stop_with_stdin: bool,
     },
     /// Print a service file that starts the node with the computer.
     Service { kind: ServiceKind },
@@ -225,6 +230,10 @@ enum KeysCmd {
         /// Address that owns the bond and receives the earnings.
         #[arg(long)]
         owner: String,
+        /// When the network starts, in minutes since 1970. All cards of one
+        /// network need the same. Without it: now, for a network of one.
+        #[arg(long, value_name = "MINUTES")]
+        start: Option<u32>,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
         #[command(flatten)]
@@ -346,7 +355,7 @@ fn run(cli: Cli) -> Res {
             pass,
         } => init(&dir, genesis.as_deref(), validator, seed, api, &pass),
         Cmd::Run { only, pass } => run_node(&dir, api, &only, &pass),
-        Cmd::Status { json } => status(&client(&dir, api)?, json),
+        Cmd::Status { json } => status(&dir, &client(&dir, api)?, json),
         Cmd::Keys { cmd } => match cmd {
             KeysCmd::Show { pass } => {
                 let s = keys::load(&dir, &pass.source()?).map_err(text)?;
@@ -372,18 +381,19 @@ fn run(cli: Cli) -> Res {
                 println!("validator  {}", k.ok_or("the key was not saved")?.commit());
                 Ok(())
             }
-            KeysCmd::Card { owner, out, pass } => {
+            KeysCmd::Card { owner, start, out, pass } => {
+                let start = start.unwrap_or_else(|| chain_number(api::now_ms()));
                 let owner = Address::from_str(&owner).map_err(text)?;
                 let k = voting_key(&dir, &pass)?;
                 let card = Card {
                     network: NETWORK_ID.into(),
                     keys: hex::encode(k.public().to_bytes()),
-                    chain: hex::encode(k.leader_chain(0, 1).public().to_bytes()),
+                    chain: hex::encode(k.leader_chain(start, 1).public().to_bytes()),
                     owner: owner.to_string(),
                 };
                 let json = serde_json::to_vec_pretty(&card).map_err(text)?;
                 std::fs::write(&out, json).map_err(|e| format!("{}: {e}", out.display()))?;
-                println!("wrote {} (public, safe to share)", out.display());
+                println!("wrote {} (public, safe to share), for a start at minute {start}", out.display());
                 Ok(())
             }
         },
@@ -410,7 +420,8 @@ fn run(cli: Cli) -> Res {
             port,
             prepare,
             check: false,
-        } => devnet::run(&dir, nodes, epoch, port, prepare),
+            stop_with_stdin,
+        } => devnet::run(&dir, nodes, epoch, port, prepare, stop_with_stdin),
         Cmd::Service { kind } => service(&dir, kind),
     }
 }
@@ -520,6 +531,16 @@ async fn asked_to_stop() {
     ctrl_c.await;
 }
 
+/// Asked by the system or the keyboard or, if wanted, by the end of its
+/// input.
+async fn told_to_stop(with_stdin: bool) {
+    if with_stdin {
+        tokio::select! { _ = asked_to_stop() => {}, _ = stdin_closed() => {} }
+    } else {
+        asked_to_stop().await;
+    }
+}
+
 /// Resolves when standard input is closed. Anything still in it is
 /// dropped.
 async fn stdin_closed() {
@@ -552,13 +573,7 @@ fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Re
         .build()
         .map_err(text)?;
     rt.block_on(async {
-        let stop = async {
-            if only.stop_with_stdin {
-                tokio::select! { _ = asked_to_stop() => {}, _ = stdin_closed() => {} }
-            } else {
-                asked_to_stop().await;
-            }
-        };
+        let stop = told_to_stop(only.stop_with_stdin);
         tokio::pin!(stop);
         loop {
             let node = node::start(node::Start {
@@ -593,13 +608,13 @@ fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Re
 }
 
 fn client(dir: &Path, api: Option<SocketAddr>) -> Res<Client> {
-    Ok(Client(match api {
+    Ok(Client::new(match api {
         Some(a) => a,
         None => Config::load(dir)?.api.listen,
     }))
 }
 
-fn status(c: &Client, json: bool) -> Res {
+fn status(dir: &Path, c: &Client, json: bool) -> Res {
     let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&s).map_err(text)?);
@@ -611,6 +626,11 @@ fn status(c: &Client, json: bool) -> Res {
     println!("epoch      {}", s.epoch);
     println!("peers      {}", s.peers);
     println!("waiting    {} payments", s.pending_txs);
+    for way in ["tor", "nym"] {
+        if let Ok(at) = std::fs::read_to_string(dir.join(route::FOLDER).join(format!("{way}-address"))) {
+            println!("{way:<10} {at}");
+        }
+    }
     if let Some(p) = s.private_pool_stopped {
         println!("private    stopped in block {}: its two checkers disagree ({})", p.height, p.dispute);
     }
@@ -687,7 +707,7 @@ fn validator(dir: &Path, c: &Client, cmd: ValidatorCmd) -> Res {
                 None => {
                     let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
                     let ahead = bhram_ledger::params::CHAIN_LEAD_HEIGHTS.saturating_add(120);
-                    (0, s.height.saturating_add(ahead))
+                    (chain_number(api::now_ms()), s.height.saturating_add(ahead))
                 }
             };
             report(w.send(
@@ -854,8 +874,14 @@ fn new_genesis(cards: &[PathBuf], epoch_seconds: u64, out: &Path) -> Res {
             owner: Address::from_str(&c.owner).map_err(|e| at(text(e)))?.commit(),
         });
     }
+    // The start is in the cards: with old ones a network started again
+    // would show the same leaders' values as before.
+    let start = validators.first().map_or(0, |v: &GenesisValidator| v.chain.number);
+    if start.saturating_add(24 * 60) < chain_number(api::now_ms()) {
+        return Err("these cards are more than a day old: make them again".into());
+    }
     let g = Genesis {
-        time_ms: api::now_ms(),
+        time_ms: u64::from(start).saturating_mul(60_000),
         epoch_ms: epoch_seconds.saturating_mul(1000),
         validators,
         modules: modules::versions(),

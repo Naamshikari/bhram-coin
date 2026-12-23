@@ -100,6 +100,7 @@ jobs:
           command -v cargo-audit || cargo install cargo-audit --version 0.23.0 --locked
           cargo audit
           cargo audit -f apps/desktop/src-tauri/Cargo.lock
+          cargo audit -f crates/bhram-privnet/Cargo.lock
           npm --prefix apps/desktop audit
       - name: Node program
         if: ${{ !cancelled() }}

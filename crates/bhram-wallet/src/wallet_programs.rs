@@ -10,10 +10,10 @@ fn owner(a: &str) -> Result<OwnerCommit> {
 fn gone(w: &str) -> WalletError { WalletError::NotAllowed(format!("this network knows no such {w}")) }
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
-    async fn code(&self, trust: &mut String, id: Id) -> Result<Code> {
+    pub(super) async fn code(&self, trust: &mut String, id: Id) -> Result<Code> {
         programs::code(id, self.chain.program_record(trust, programs::package_key(id)).await?.ok_or_else(|| gone("contract code"))?)
     }
-    async fn contract_at(&self, trust: &mut String, id: Id) -> Result<(Code, bhram_programs::Contract)> {
+    pub(super) async fn contract_at(&self, trust: &mut String, id: Id) -> Result<(Code, bhram_programs::Contract)> {
         let c = programs::contract(&self.chain.program_record(trust, id).await?.ok_or_else(|| gone("contract"))?)?;
         Ok((self.code(trust, Id(c.package.0)).await?, c))
     }
@@ -30,11 +30,11 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         Ok(self.code(&mut trust, id).await?.view())
     }
     /// Contracts this wallet started or called, newest first; then those
-    /// of wallets it has taken over.
+    /// of wallets it has taken over, then others that name one of these.
     pub fn contracts(&self) -> Result<Vec<Id>> {
         let mut out = Vec::new();
         for i in self.open_session()?.state.history.iter().rev().flat_map(|t| &t.contracts) { if !out.contains(i) { out.push(*i); } }
-        for i in self.open_session()?.state.theirs.values().flat_map(|(_, l)| l.iter().rev()) { if !out.contains(i) { out.push(*i); } }
+        for i in self.open_session()?.state.theirs.values().flat_map(|(_, l)| l.iter().rev()).chain(&self.open_session()?.state.named) { if !out.contains(i) { out.push(*i); } }
         Ok(out)
     }
     /// Addresses whose rights this wallet holds now, its own first.
@@ -54,15 +54,36 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
         Ok(())
     }
-    /// As whom to sign inside a contract: under every name of this wallet
-    /// that the contract knows. After a recovery that may be the old one.
-    fn names_in(&self, id: Id, code: &Code, c: &bhram_programs::Contract) -> Result<Vec<OwnerCommit>> {
-        let all = self.signs_for()?;
-        let v = code.contract(id, c)?;
-        let known = |a: &String| v.terms.iter().chain(&v.state).any(|n| n.value.as_ref().is_some_and(|t| t.contains(&format!("@{a}"))));
-        let mut out: Vec<OwnerCommit> = all.iter().filter(|a| known(a)).take(bhram_programs::MAX_LENT).map(|a| owner(a)).collect::<Result<_>>()?;
-        if out.is_empty() { out.push(owner(all.first().ok_or(WalletError::Internal("address"))?)?); }
-        Ok(out)
+    /// As whom to sign inside a contract: under every name the contract
+    /// has for this wallet, its own or that of one it has taken over. If it
+    /// has none, as this wallet.
+    fn names(&self, texts: &[String]) -> Result<Vec<OwnerCommit>> {
+        let mut all = self.signs_for()?;
+        let me = all.first().cloned().ok_or(WalletError::Internal("address"))?;
+        all.retain(|a| texts.iter().any(|t| t.contains(&format!("@{a}"))));
+        if all.is_empty() { all.push(me); }
+        all.iter().map(|a| owner(a)).collect()
+    }
+    /// The other wallets of a joint call.
+    fn others(&self, with: &[String]) -> Result<Vec<OwnerCommit>> {
+        let mine = self.signs_for()?;
+        if with.iter().any(|w| mine.contains(w)) { return Err(WalletError::NotAllowed("this wallet signs for that address itself".into())); }
+        let all: std::collections::BTreeSet<OwnerCommit> = with.iter().map(|w| owner(w)).collect::<Result<_>>()?;
+        if all.len() != with.len() { return Err(WalletError::NotAllowed("a signer is listed twice".into())); }
+        Ok(all.into_iter().collect())
+    }
+    /// Who signs for an address now: itself, or whoever took it over.
+    pub(super) async fn holder(&self, trust: &mut String, address: &str) -> Result<String> {
+        const MOST: usize = 16;
+        let now = self.open_session()?.state.chain_ms;
+        let mut a = address.to_string();
+        for _ in 0..MOST {
+            match self.chain.recovery(trust, &a).await? {
+                Some(t) if t.at_ms <= now => a = t.new_owner,
+                _ => return Ok(a),
+            }
+        }
+        Err(WalletError::BadNode("an endless chain of recoveries".into()))
     }
     /// Assets this wallet holds that contracts created.
     pub fn assets(&self) -> Result<Vec<AssetBalance>> {
@@ -84,7 +105,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut trust = st.trust.clone();
         let used = st.reserved();
         let free = |i: &Id| !used.contains(i);
-        let f = || owner(s.vault.address()).map(|me| Facts { me, names: vec![me], now_ms, held: &st.assets, free: &free });
+        let f = || owner(s.vault.address()).map(|me| Facts { me, names: vec![me], with: Vec::new(), now_ms, held: &st.assets, free: &free });
         Ok(Some(match a {
             Action::ProgramPublish { package } => {
                 let code = Code::read(hex::decode(package).map_err(|_| WalletError::NotAllowed("the package is not hex".into()))?)?;
@@ -93,13 +114,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 }
                 programs::publish(&code)
             }
-            Action::ProgramStart { package, assets, values, budget } => {
+            Action::ProgramStart { package, assets, values, budget, with } => {
                 let code = self.code(&mut trust, *package).await?;
-                programs::call(&f()?, &code, None, assets, "create", values, *budget)?
+                programs::call(&Facts { names: self.names(values)?, with: self.others(with)?, ..f()? }, &code, None, assets, "create", values, *budget)?
             }
-            Action::ProgramCall { contract, call, values, budget, .. } => {
+            Action::ProgramCall { contract, call, values, budget, with, .. } => {
                 let (code, c) = self.contract_at(&mut trust, *contract).await?;
-                let f = Facts { names: self.names_in(*contract, &code, &c)?, ..f()? };
+                let v = code.contract(*contract, &c)?;
+                let said: Vec<String> = v.terms.into_iter().chain(v.state).filter_map(|n| n.value).collect();
+                let f = Facts { names: self.names(&said)?, with: self.others(with)?, ..f()? };
                 programs::call(&f, &code, Some((*contract, &c)), &[], call, values, *budget)?
             }
             Action::ProgramUpgrade { contract, change } => {
@@ -115,13 +138,30 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// Ask the node what the call would do and write that into it as a
-    /// limit. Afterwards nothing worse can happen, whoever lied.
-    pub(super) async fn limit(&self, o: &mut Order, notes: &[NoteFact], change: u64, valid_until: u64, slip_bps: u16) -> Result<i128> {
-        if o.run.is_none() { return Ok(0i128.saturating_sub(o.fee.into())); }
+    /// limit. Afterwards nothing worse can happen, whoever lied. A call
+    /// that pays many people needs a larger fee than it was planned with:
+    /// then nothing is written, and that fee comes back instead.
+    pub(super) async fn limit(&self, o: &mut Order, notes: &[NoteFact], change: u64, valid_until: u64, slip_bps: u16) -> Result<Limited> {
+        if o.run.is_none() { return Ok(Limited::Net(0i128.saturating_sub(o.fee.into()))); }
         let s = self.open_session()?;
         let me = s.vault.address();
         let raw = self.protocol.unsigned(me, notes, change, o, valid_until)?;
-        let expected = self.chain.try_call(&raw, me).await?;
+        let mut others = Vec::new();
+        let mut trust = s.state.trust.clone();
+        for w in o.call.iter().flat_map(|c| &c.with) {
+            let w = self.holder(&mut trust, w).await?;
+            if w == me { return Err(WalletError::NotAllowed("this wallet signs for that address itself".into())); }
+            if !others.contains(&w) { others.push(w); }
+        }
+        let signers: Vec<String> = std::iter::once(me.to_string()).chain(others.iter().cloned()).collect();
+        let tried = self.chain.try_call(&raw, &signers).await?;
+        if tried.fee > o.fee {
+            if tried.fee > o.fee.saturating_add(MOST_FOR_NOTES) { return Err(WalletError::BadNode("a fee no call can need".into())); }
+            return Ok(Limited::NeedsFee(tried.fee));
+        }
+        let all = tried.changes;
+        let of = |who: &str| all.iter().filter(|c| c.0 == who).map(|c| (c.1, c.2)).collect::<Vec<(Id, i128)>>();
+        let expected = of(me);
         let mut spends: BTreeMap<Hash32, u64> = BTreeMap::new();
         for n in o.notes.iter().filter_map(|i| s.state.assets.get(i)) {
             let e = spends.entry(Hash32(n.asset.0)).or_default();
@@ -129,6 +169,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         }
         let Some(run) = &mut o.run else { return Err(WalletError::Internal("run")) };
         let worst = programs::agree(run, owner(me)?, &expected, slip_bps, o.fee, &spends)?;
+        for w in &others { programs::agree_with(run, owner(w)?, &of(w), slip_bps)?; }
         o.body = bhram_core::Encode::to_bytes(run);
         let mut native = 0i128;
         let mut shown = Vec::new();
@@ -151,7 +192,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
             c.changes = shown;
         }
-        Ok(native)
+        Ok(Limited::Net(native))
     }
 
     /// Asset notes: the node says which, a certified state says whether.
@@ -174,6 +215,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         Ok(())
     }
 }
+
+/// See `Wallet::limit`.
+pub(super) enum Limited {
+    /// What the call costs this wallet at worst, below zero, or brings.
+    Net(i128),
+    NeedsFee(u64),
+}
+/// One call makes 64 payments and what is left over for its owner.
+const MOST_FOR_NOTES: u64 = 100_000;
 
 /// Code before it is published: name, promises, parameters, costs.
 pub fn read_package(bytes: Vec<u8>) -> Result<PackageView> { Ok(Code::read(bytes)?.view()) }
