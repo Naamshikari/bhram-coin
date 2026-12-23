@@ -432,7 +432,7 @@ impl WalStore for WalFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bhram_ledger::{Genesis, GenesisValidator};
+    use bhram_ledger::{testkit, Genesis, GenesisValidator};
     use bhram_store::{Options, Sizes, Store, COMMIT_EVERY};
 
     /// Blocks of `n` validators, each with `payments` ordinary payments,
@@ -440,7 +440,7 @@ mod tests {
     /// old certificates are dropped.
     fn weigh(n: u8, payments: usize) -> (Sizes, Sizes) {
         const BLOCKS: u64 = 2 * COMMIT_EVERY + 1;
-        let key = |k: u8, role| KeyPair::from_seed(&[k; 32], role).unwrap();
+        let key = |k: u8, role| Arc::new(KeyPair::from_seed(&[k; 32], role).unwrap());
         let keys: Vec<_> = (1..=n).map(|k| key(k, KeyRole::Validator)).collect();
         let chain = keys[0].leader_chain(0, 1);
         let g = Genesis {
@@ -489,6 +489,7 @@ mod tests {
                             Tx::new(id, Payload::Transfer, vec![input], outs, amt(fee), 0)
                         }
                     };
+                    testkit::date(&l, &mut tx);
                     tx.sign(p).unwrap();
                     tx
                 })
@@ -497,7 +498,14 @@ mod tests {
             let time = l.time_ms().max(g.time_ms) + gap;
             let kept = last.as_ref().map(|c| c.split().0);
             let reveal = chain.reveal(h).unwrap();
-            let (b, refused) = l.build_block(time, keys[0].commit(), reveal, None, kept, &txs).unwrap();
+            let mut beside = Beside::default();
+            if time >= l.epoch_ends_ms() {
+                beside = testkit::close(&l, &keys, &[]);
+                let (_, body) = l.plan_record(&beside).unwrap();
+                beside.body = Some(Arc::new(body));
+            }
+            beside.counts = testkit::counts(&l, &keys, &txs);
+            let (b, refused) = l.build_block(time, keys[0].commit(), reveal, kept, &txs, &beside).unwrap();
             assert!(refused.is_empty(), "{refused:?}");
             let b = b.unwrap();
             assert_eq!(b.txs.len(), payments);
@@ -506,7 +514,7 @@ mod tests {
                 Vote::sign(k, &id, VoteKind::Precommit, h, 0, Some(b.hash()), None).unwrap()
             });
             let c = Commit::from_votes(h, 0, b.hash(), votes).unwrap();
-            let (next, receipt) = l.after_block(&b, Parent::Proven).unwrap();
+            let (next, receipt) = l.after_block(&b, Parent::Proven, &beside).unwrap();
             store.append(&record(&b, Some(&c), &receipt, &l, &next)).unwrap();
             (l, last) = (next, Some(c));
         }
@@ -534,9 +542,9 @@ mod tests {
         let l = modules::new_ledger(&g).unwrap();
         let time = l.time_ms() + bhram_core::params::HEARTBEAT_MS;
         let reveal = chain.reveal(1).unwrap();
-        let (b, _) = l.build_block(time, k.commit(), reveal, None, None, &[]).unwrap();
+        let (b, _) = l.build_block(time, k.commit(), reveal, None, &[], &Beside::default()).unwrap();
         let b = b.unwrap();
-        let (next, mut receipt) = l.after_block(&b, Parent::Proven).unwrap();
+        let (next, mut receipt) = l.after_block(&b, Parent::Proven, &Beside::default()).unwrap();
         let who = KeyPair::from_seed(&[9; 32], KeyRole::Wallet).unwrap().commit();
         let paid = Note {
             id: NoteId([7; 32]),

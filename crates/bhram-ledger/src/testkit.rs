@@ -23,7 +23,7 @@ pub struct Round {
 
 fn signed(l: &Ledger, k: &KeyPair, b: &Ballot) -> Arc<TrueVote> {
     let g = l.genesis_hash();
-    Arc::new(b.sign(&g, k).unwrap().verify(&g, k.public()).unwrap())
+    Arc::new(b.sign(&g, k).unwrap().msg().verify(&g, k.public(), None).unwrap())
 }
 
 impl Round {
@@ -71,13 +71,12 @@ impl Round {
     }
     pub fn count(&self, l: &Ledger, id: &PaymentId) -> Option<Opened> {
         let slip = self.slips.get(id)?;
-        let c = self.counter.count(l.records(), slip, l.vote_epoch()).ok()?;
-        let keys: BTreeMap<_, _> = c
-            .covers
-            .iter()
-            .filter_map(|c| Some((c.signed.vote.member, l.vote_keys(&c.signed.vote.member)?)))
-            .collect();
-        Some(c.open(slip, l.records(), |k| keys.get(k)).unwrap())
+        let one = std::slice::from_ref(slip);
+        let c = self.counter.count(l.records(), one, l.vote_epoch()).ok()?;
+        let who = c.votes.iter().map(|v| v.vote.member);
+        let keys: BTreeMap<_, _> = who.filter_map(|m| Some((m, l.vote_keys(&m)?))).collect();
+        let find = |id: &PaymentId| self.slips.get(id).cloned();
+        c.open(find, l.records(), |k| keys.get(k)).unwrap().pop()
     }
     /// The reports of all of them, ready for a block with the record.
     pub fn close(mut self, l: &Ledger, payments: &[Tx]) -> Beside {

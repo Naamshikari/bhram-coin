@@ -247,6 +247,8 @@ pub struct Votes {
     parked: BTreeMap<OwnerCommit, (Arc<TrueVote>, Vec<Arc<Packet>>)>,
     /// When a quorum of reports was here first, and for which epoch.
     reports_since: Option<(Epoch, u64)>,
+    /// The last vote sent.
+    said: Option<Arc<TrueVote>>,
     voted_ms: u64,
     reported_ms: u64,
     dirty: bool,
@@ -290,6 +292,7 @@ impl Votes {
             started: None,
             parked: BTreeMap::new(),
             reports_since: None,
+            said: None,
             voted_ms: 0,
             reported_ms: 0,
             dirty: true,
@@ -393,12 +396,10 @@ impl Votes {
             }
         }
         for (vote, packets) in votes {
-            let own = self.key.as_ref().map(|k| vote.clone().verify(&self.genesis, k.public()));
-            let Some(Ok(own)) = own else { continue };
             // The last guard before anything leaves, apart from the book:
             // no vote may take back what the one before it said.
-            let own = Arc::new(own);
-            let full = match self.counter.add(l.records(), own, &packets) {
+            let own = Arc::new(vote);
+            let full = match self.counter.add(l.records(), own.clone(), &packets) {
                 Err(AddError::Backwards { .. }) => {
                     if let Some(m) = &mut self.member {
                         m.retire();
@@ -411,7 +412,14 @@ impl Votes {
             for id in full {
                 self.look(l, &id);
             }
-            let vote = Box::new(vote);
+            // Only what is new since the last one; whoever lacks that one
+            // asks for the whole vote.
+            let changes = self.said.as_ref().and_then(|b| {
+                let same = b.vote().epoch == own.vote().epoch;
+                same.then(|| own.msg_since(b))
+            });
+            let vote = Box::new(changes.unwrap_or_else(|| own.msg()));
+            self.said = Some(own);
             self.out.send.push((None, Gossip::Vote { vote, packets }));
         }
         std::mem::take(&mut self.out)
@@ -579,7 +587,7 @@ impl Votes {
                 if let (Some(v), Some(s)) = (vote, self.counter.streams(epoch)) {
                     let at = usize::try_from(at).unwrap_or(usize::MAX);
                     let packets = s.packets(&packer).get(at..).unwrap_or_default().to_vec();
-                    let vote = Box::new(v.msg().clone());
+                    let vote = Box::new(v.msg());
                     self.out.send.push((Some(from), Gossip::Vote { vote, packets }));
                 }
                 Ok(false)
@@ -608,7 +616,25 @@ impl Votes {
         let Some(keys) = l.vote_keys(&member) else {
             return Ok(false);
         };
-        let vote = vote.verify(&self.genesis, &keys).map_err(|_| "forged vote")?;
+        // The vote its changes start from: the newest one here.
+        let before = match self.parked.get(&member) {
+            Some((v, _)) if v.vote().epoch == epoch => Some(v.clone()),
+            _ => seen.cloned(),
+        };
+        let has = |t| before.as_ref().is_some_and(|b| b.vote().time == t);
+        if vote.since.is_some_and(|t| !has(t)) {
+            let have = self.counter.streams(epoch).map_or(0, |s| s.packets(&member).len());
+            let want = Gossip::WantPackets {
+                epoch,
+                packer: member,
+                from: u32::try_from(have).unwrap_or(u32::MAX),
+            };
+            self.out.send.push((Some(from), want));
+            return Ok(false);
+        }
+        let vote = vote
+            .verify(&self.genesis, &keys, before.as_deref())
+            .map_err(|_| "forged vote")?;
         let vote = Arc::new(vote);
         if self.key.as_ref().is_some_and(|k| k.commit() == member) {
             if let Some(m) = &mut self.member {
@@ -755,7 +781,7 @@ impl Votes {
         let report = self.member.as_ref().and_then(|m| m.report(r));
         if let (true, Some(b), Some(key)) = (again, report, &self.key) {
             if let Ok(vote) = b.sign(&self.genesis, key) {
-                let (vote, packets) = (Box::new(vote), b.packets.clone());
+                let (vote, packets) = (Box::new(vote.msg()), b.packets.clone());
                 self.out.send.push((None, Gossip::Vote { vote, packets }));
             }
             self.reported_ms = now;
@@ -850,7 +876,7 @@ impl Votes {
         }
         let k = self.known.get(id)?;
         let (epoch, _) = self.counter.is_final(l.records(), &k.slip)?;
-        let c = self.counter.count(l.records(), &k.slip, epoch).ok()?;
+        let c = self.counter.count(l.records(), std::slice::from_ref(&k.slip), epoch).ok()?;
         open(l, &c, &k.slip)
     }
     /// Final payments that should stand in the next block, parents first:
@@ -1060,9 +1086,10 @@ impl Votes {
 
 fn open(l: &Ledger, count: &Count, slip: &Arc<Slip>) -> Option<Opened> {
     let mut keys = BTreeMap::new();
-    for c in &count.covers {
-        let m = c.signed.vote.member;
+    for v in &count.votes {
+        let m = v.vote.member;
         keys.insert(m, l.vote_keys(&m)?);
     }
-    count.open(slip, l.records(), |k| keys.get(k)).ok()
+    let find = |id: &PaymentId| (*id == slip.id()).then(|| slip.clone());
+    count.open(find, l.records(), |k| keys.get(k)).ok()?.pop()
 }
