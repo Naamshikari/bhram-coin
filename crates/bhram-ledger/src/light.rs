@@ -5,7 +5,7 @@
 use crate::duty::EpochRecord;
 use crate::error::{Error, Result};
 use crate::module::{Blob, ModuleId, MAX_VALUE_BYTES};
-use crate::paid::only_pays;
+use crate::paid::{claim, only_pays};
 use crate::state::{
     module_leaf, EPOCHS_SECTION, MODULES_SECTION, MODULES_TREE, NOTES_SECTION, STATE_TREE,
     VOTERS_SECTION,
@@ -20,7 +20,7 @@ use bhram_core::params::MAX_TX_INPUTS;
 use bhram_core::{Hash32, Note, NoteId, OwnerCommit, Payload, PublicKeys, Reader, Tx};
 use bhram_vote::count::Count;
 use bhram_vote::list::MemberList;
-use bhram_vote::records::MarkProof;
+use bhram_vote::eras::MarkProof;
 use bhram_vote::types::{Bars, Epoch, Mark, State, MAX_MEMBERS};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -201,7 +201,8 @@ impl Decode for BookedProof {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteMark {
     pub note: NoteId,
-    pub(crate) mark: Mark,
+    /// `None`: it has never been held, or not for two eras.
+    pub(crate) mark: Option<Mark>,
     pub(crate) record: Hash32,
     pub(crate) proof: MarkProof,
     pub(crate) payments: Hash32,
@@ -212,17 +213,17 @@ impl NoteMark {
     /// count would have shown up in the reports.
     pub fn is_free(&self, body: &Hash32) -> Result<bool> {
         if body_hash(&self.record, &self.payments) != *body
-            || !self.proof.verify(&self.record, &self.note.into(), &self.mark)
+            || !self.proof.verify(&self.record, &self.note.into(), self.mark.as_ref())
         {
             return Err(Error::StateRootMismatch);
         }
-        Ok(self.mark.state == State::Nothing)
+        Ok(self.mark.as_ref().is_none_or(|m| m.state == State::Nothing))
     }
 }
 impl Encode for NoteMark {
     fn encode(&self, o: &mut Vec<u8>) {
         self.note.encode(o);
-        self.mark.encode(o);
+        put_option(o, &self.mark);
         self.record.encode(o);
         self.proof.encode(o);
         self.payments.encode(o);
@@ -233,7 +234,7 @@ impl Decode for NoteMark {
     fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
         Ok(Self {
             note: Decode::decode(r)?,
-            mark: Decode::decode(r)?,
+            mark: r.option()?,
             record: Decode::decode(r)?,
             proof: Decode::decode(r)?,
             payments: Decode::decode(r)?,
@@ -251,6 +252,7 @@ pub(crate) struct VoterSheet {
     pub id: Hash32,
     /// How far a vote's time may be from the payee's clock (P3).
     pub day_ms: u64,
+    pub era_records: u64,
     /// Members of the first and of the second epoch after it.
     pub first: MemberList,
     pub second: MemberList,
@@ -266,6 +268,7 @@ impl Encode for VoterSheet {
         self.record.encode(o);
         self.id.encode(o);
         self.day_ms.encode(o);
+        self.era_records.encode(o);
         self.first.encode(o);
         self.second.encode(o);
         self.bars.encode(o);
@@ -278,6 +281,7 @@ impl Decode for VoterSheet {
             record: r.u64()?,
             id: Decode::decode(r)?,
             day_ms: r.u64()?,
+            era_records: r.u64()?,
             first: Decode::decode(r)?,
             second: Decode::decode(r)?,
             bars: Decode::decode(r)?,
@@ -299,7 +303,7 @@ pub struct PaidProof {
     /// Of those who voted. Each hashes to the vote key in the list.
     pub(crate) keys: Vec<PublicKeys>,
     /// What the newest record says about each spent note.
-    pub(crate) marks: Vec<(Mark, MarkProof)>,
+    pub(crate) marks: Vec<(Option<Mark>, MarkProof)>,
     /// The first spent note, if it was there in that block: it says who
     /// pays.
     pub(crate) payer: Option<NoteProof>,
@@ -370,7 +374,14 @@ impl PaidProof {
         }
         let id = tx.hash().into();
         for (at, (i, (mark, proof))) in tx.inputs.iter().zip(&self.marks).enumerate() {
-            if !proof.verify(&s.id, &i.note.into(), mark) || !mark.permits(&id, tx.version(at)) {
+            // E4: one it does not know is as the payment claims, if the
+            // claim reaches far enough. Whether it is true the voters saw.
+            let reach = proof.era().saturating_sub(1);
+            let free = match mark {
+                Some(m) => m.permits(&id, tx.version(at)),
+                None => claim(tx.last_epoch, s.era_records) >= reach,
+            };
+            if !free || !proof.verify(&s.id, &i.note.into(), mark.as_ref()) {
                 return Err(NO);
             }
         }
@@ -423,7 +434,7 @@ impl Encode for PaidProof {
         put_list(o, &self.keys);
         put_length(o, self.marks.len());
         for (m, p) in &self.marks {
-            m.encode(o);
+            put_option(o, m);
             p.encode(o);
         }
         put_option(o, &self.payer);
@@ -442,7 +453,7 @@ impl Decode for PaidProof {
             marks: {
                 let mut marks = Vec::new();
                 for _ in 0..r.length(MAX_TX_INPUTS, "marks")? {
-                    marks.push((Decode::decode(r)?, Decode::decode(r)?));
+                    marks.push((r.option()?, Decode::decode(r)?));
                 }
                 marks
             },

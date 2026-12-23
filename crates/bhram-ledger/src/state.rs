@@ -245,6 +245,9 @@ pub struct Ledger {
     pub(crate) late_block: u32,
     /// The beacon: every block's leader has added its value.
     pub(crate) mix: Hash32,
+    /// Notes that a week set free, and how often. The records forget it
+    /// after two eras.
+    pub(crate) freed: Table<NoteId, u32>,
     pub(crate) recoveries: Table<OwnerCommit, RecoveryRecord>,
     pub(crate) heir_depth: Table<OwnerCommit, u64>,
     pub(crate) chains_block: u32,
@@ -460,6 +463,7 @@ impl Ledger {
             pay_open: BTreeMap::new(),
             late_block: 0,
             mix,
+            freed: Table::new(),
             recoveries: Table::new(),
             heir_depth: Table::new(),
             chains_block: 0,
@@ -1020,6 +1024,7 @@ impl Ledger {
             self.emergency.lock.leaf(),
             self.records_root.0,
             self.voter_sheet().map_or([0; 32], |s| s.leaf()),
+            self.freed.root().0,
         ]
     }
 

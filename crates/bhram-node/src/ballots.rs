@@ -34,6 +34,8 @@ fn epoch_of(e: &BookEntry, last: Epoch) -> Epoch {
         BookEntry::Vote(LogEntry::Retired) => Epoch::MAX,
         // Stands before the echo it belongs to.
         BookEntry::Payment(_) => last,
+        // Until the payment is booked, see `Book::forget`.
+        BookEntry::Count(..) => last,
     }
 }
 
@@ -74,7 +76,8 @@ impl<S: WalStore> Book<S> {
         self.wal.sync()
     }
     /// Drops the epochs before this one, in one step.
-    pub fn forget(&mut self, before: Epoch) -> io::Result<()> {
+    /// A count stays as long as its payment is `open`.
+    pub fn forget(&mut self, before: Epoch, open: impl Fn(&PaymentId) -> bool) -> io::Result<()> {
         if before <= self.kept_from {
             return Ok(());
         }
@@ -83,6 +86,9 @@ impl<S: WalStore> Book<S> {
             let Ok(e) = BookEntry::from_bytes(bytes) else {
                 return true;
             };
+            if let BookEntry::Count(tx, _) = &e {
+                return open(&tx.hash().into());
+            }
             let of = epoch_of(&e, last);
             if of != Epoch::MAX {
                 last = of;
@@ -105,6 +111,8 @@ pub struct Ballots {
     pub weight: HashMap<TxHash, (u64, u64)>,
     /// Outputs of `paid` and of what waits here.
     made: BTreeMap<NoteId, (PaymentId, Note)>,
+    /// Notes that final payments spend, and those that wait here.
+    spent: BTreeMap<NoteId, TxHash>,
     /// Final payments by who gets them.
     to: BTreeMap<OwnerCommit, BTreeSet<TxHash>>,
     /// Wallets that ask for a count, answered by the voting thread.
@@ -143,7 +151,15 @@ impl Ballots {
     pub fn is_paid(&self, h: &TxHash) -> Option<&Arc<Tx>> {
         self.paid.iter().find(|t| t.hash() == *h)
     }
+    /// Another payment that is final or waits already spends one of these.
+    pub fn rival(&self, tx: &Tx) -> bool {
+        let me = tx.hash();
+        tx.inputs.iter().any(|i| self.spent.get(&i.note).is_some_and(|t| *t != me))
+    }
     pub fn add(&mut self, tx: &Tx) {
+        for i in &tx.inputs {
+            self.spent.entry(i.note).or_insert_with(|| tx.hash());
+        }
         if only_pays(tx) {
             let id = PaymentId::from(tx.hash());
             for n in tx.output_notes() {
@@ -155,6 +171,7 @@ impl Ballots {
     pub fn renew(&mut self, paid: Vec<Arc<Tx>>, waiting: &[Arc<Tx>]) {
         self.made.clear();
         self.to.clear();
+        self.spent.clear();
         for tx in paid.iter().filter(|t| only_pays(t)) {
             for o in &tx.outputs {
                 self.to.entry(o.owner).or_default().insert(tx.hash());
@@ -216,7 +233,7 @@ mod tests {
         let (mut b, all, disk) = Book::open(MemWal::default(), g, false).unwrap();
         assert!(all.is_empty() && disk == Disk::Newest);
         b.write(&[open(1), open(2), open(3)]).unwrap();
-        b.forget(2).unwrap();
+        b.forget(2, |_| false).unwrap();
         b.write(&[open(4)]).unwrap();
         let store = b.wal.into_store();
         let (_, all, disk) = Book::open(store.clone(), g, true).unwrap();

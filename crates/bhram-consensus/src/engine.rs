@@ -1165,12 +1165,25 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         }
     }
 
+    /// Rounds nobody can have reached. The engine counts on from a round it
+    /// is told of by enough votes, and must not come to the end of the
+    /// numbers.
+    fn too_far(m: &Msg) -> bool {
+        const MOST: u32 = 1 << 30;
+        match m {
+            Msg::Proposal(v, _) | Msg::Vote(v) => v.round >= MOST,
+            Msg::Here(h) => h.round >= MOST,
+            Msg::Polka(v) | Msg::Round { votes: v, .. } => v.0.iter().any(|v| v.round >= MOST),
+            _ => false,
+        }
+    }
+
     fn consensus_msg(&mut self, m: Msg) -> Res {
         let Some((height, who)) = Self::about(&m) else {
             return Ok(());
         };
         let next = self.app.tip().height + 1;
-        if height < next {
+        if height < next || Self::too_far(&m) {
             return Ok(());
         }
         if height > next {

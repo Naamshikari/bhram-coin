@@ -14,6 +14,7 @@ use bhram_core::{
 use bhram_ledger::{evidence_bytes, only_pays, record_bytes, Beside, Error as LedgerError, Ledger};
 use bhram_vote::count::{payee_accepts, Count, Evidence, Opened};
 use bhram_vote::counter::{AddError, Counter};
+use bhram_vote::fate::Fate;
 use bhram_vote::list::MemberList;
 use bhram_vote::member::{Disk, Echo, LogEntry, Member};
 use bhram_vote::records::{BookError, CloseError, Report};
@@ -136,6 +137,9 @@ impl Decode for Gossip {
 pub enum BookEntry {
     Vote(LogEntry),
     Payment(Arc<Tx>),
+    /// Final, but the record of its epoch was made without it. Kept until
+    /// it is booked: whoever was paid may be away.
+    Count(Arc<Tx>, Arc<Count>),
 }
 impl Encode for BookEntry {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -148,6 +152,11 @@ impl Encode for BookEntry {
                 o.push(1);
                 tx.encode(o);
             }
+            Self::Count(tx, c) => {
+                o.push(2);
+                tx.encode(o);
+                c.encode(o);
+            }
         }
     }
 }
@@ -157,6 +166,7 @@ impl Decode for BookEntry {
         match r.u8()? {
             0 => Decode::decode(r).map(Self::Vote),
             1 => Decode::decode(r).map(|t| Self::Payment(Arc::new(t))),
+            2 => Ok(Self::Count(Arc::new(Decode::decode(r)?), Arc::new(Decode::decode(r)?))),
             _ => Err(CoreError::Invalid("book entry")),
         }
     }
@@ -222,6 +232,18 @@ pub enum Refused {
     Crowded,
 }
 
+/// A count that is kept, as it travels and checked.
+struct Kept {
+    raw: Arc<Count>,
+    opened: Opened,
+}
+/// What a vote waits for.
+enum Lack {
+    /// Of this packer, from this packet on.
+    Packets(OwnerCommit, u32),
+    /// Payments in this packer's stream.
+    Payments(OwnerCommit),
+}
 struct Known {
     tx: Arc<Tx>,
     slip: Arc<Slip>,
@@ -235,9 +257,10 @@ pub struct Votes {
     known: BTreeMap<PaymentId, Known>,
     /// Outputs of known payments, and who made them.
     made: BTreeMap<NoteId, (PaymentId, Note)>,
-    /// Valid counts seen, in the order they came, and where they are not
-    /// from our own counter the count itself.
-    paid: BTreeMap<PaymentId, (Epoch, Option<Arc<Opened>>)>,
+    /// Final payments that no block has yet, and from which epoch. With the
+    /// count where it is not from our own counter, or where the record of
+    /// that epoch was made without the payment.
+    paid: BTreeMap<PaymentId, (Epoch, Option<Arc<Kept>>)>,
     early: VecDeque<Arc<Tx>>,
     rivals: BTreeMap<Spend, usize>,
     asked: BTreeSet<PaymentId>,
@@ -269,10 +292,12 @@ impl Votes {
     ) -> Self {
         let mut log = Vec::new();
         let mut txs = Vec::new();
+        let mut counts = Vec::new();
         for e in book {
             match e {
                 BookEntry::Vote(e) => log.push(e),
                 BookEntry::Payment(tx) => txs.push(tx),
+                BookEntry::Count(tx, c) => counts.push((tx, c)),
             }
         }
         let member = key
@@ -303,6 +328,15 @@ impl Votes {
         for tx in txs {
             // Ours once: the signatures were checked before it was written.
             let _ = v.learn(ledger, tx, true);
+        }
+        for (tx, raw) in counts {
+            let Ok(slip) = v.learn(ledger, tx, true) else {
+                continue;
+            };
+            if let Some(opened) = open(ledger, &raw, &slip) {
+                let kept = Arc::new(Kept { raw, opened });
+                v.paid.insert(slip.id(), (kept.opened.epoch(), Some(kept)));
+            }
         }
         v
     }
@@ -410,7 +444,9 @@ impl Votes {
             // The last guard before anything leaves, apart from the book:
             // no vote may take back what the one before it said.
             let own = Arc::new(vote);
-            let full = match self.counter.add(l.records(), own.clone(), &packets) {
+            let known = &self.known;
+            let has = |id: &PaymentId| known.contains_key(id) || l.records().is_spent_by(id);
+            let full = match self.counter.add(l.records(), own.clone(), &packets, has) {
                 Err(AddError::Backwards { .. }) => {
                     if let Some(m) = &mut self.member {
                         m.retire();
@@ -446,9 +482,13 @@ impl Votes {
             return Ok(false);
         }
         let new = !self.known.contains_key(&id);
+        let asked = self.asked.contains(&id);
         let slip = self.learn(l, tx, false)?;
         self.echo(l, &slip, pack);
         self.look(l, &id);
+        if asked {
+            self.unpark(l);
+        }
         // Something may have waited for its outputs.
         if new {
             self.try_early(l);
@@ -495,6 +535,7 @@ impl Votes {
             slip: slip.clone(),
         };
         self.known.insert(id, known);
+        self.counter.delivered(&id);
         Ok(slip)
     }
     fn try_early(&mut self, l: &Ledger) {
@@ -543,7 +584,7 @@ impl Votes {
         }
         self.finish(l, *id, epoch, None);
     }
-    fn finish(&mut self, l: &Ledger, id: PaymentId, epoch: Epoch, count: Option<Arc<Opened>>) {
+    fn finish(&mut self, l: &Ledger, id: PaymentId, epoch: Epoch, count: Option<Arc<Kept>>) {
         self.paid.insert(id, (epoch, count));
         self.out.is_final.push(id);
         if let Some(m) = &mut self.member {
@@ -653,54 +694,82 @@ impl Votes {
             }
         }
         match self.add(l, vote.clone(), &packets) {
-            Some((packer, have)) => {
-                let want = Gossip::WantPackets {
-                    epoch,
-                    packer,
-                    from: have,
-                };
-                self.out.send.push((Some(from), want));
+            Some(lack) => {
+                match lack {
+                    Lack::Packets(packer, from_there) => {
+                        let want = Gossip::WantPackets {
+                            epoch,
+                            packer,
+                            from: from_there,
+                        };
+                        self.out.send.push((Some(from), want));
+                    }
+                    Lack::Payments(packer) => {
+                        let here = self.counter.streams(epoch).map(|s| s.packets(&packer));
+                        let all = here.into_iter().flatten().chain(&packets);
+                        let missing = self.missing(l, all);
+                        self.want(Some(from), &missing);
+                    }
+                }
                 self.parked.insert(member, (vote, packets));
             }
             None => {
                 self.parked.remove(&member);
-                let missing: Vec<PaymentId> = packets
-                    .iter()
-                    .flat_map(|p| p.ids.iter().copied())
-                    .filter(|id| !self.known.contains_key(id) && !l.records().is_spent_by(id))
-                    .collect();
-                if self.asked.len() < MAX_ASKED {
-                    self.asked.extend(&missing);
-                }
-                for ids in missing.chunks(MAX_WANTED) {
-                    let want = Gossip::WantPayments(ids.to_vec());
-                    self.out.send.push((Some(from), want));
-                }
+                let missing = self.missing(l, &packets);
+                self.want(Some(from), &missing);
                 // Others may have waited for just these packets.
                 if !packets.is_empty() {
-                    for (_, (v, p)) in std::mem::take(&mut self.parked) {
-                        if self.add(l, v.clone(), &p).is_some() {
-                            self.parked.insert(v.vote().member, (v, p));
-                        }
-                    }
+                    self.unpark(l);
                 }
             }
         }
         Ok(true)
     }
+    /// Tries the votes again that wait for something.
+    fn unpark(&mut self, l: &Ledger) {
+        for (_, (v, p)) in std::mem::take(&mut self.parked) {
+            if self.add(l, v.clone(), &p).is_some() {
+                self.parked.insert(v.vote().member, (v, p));
+            }
+        }
+    }
+    fn missing<'p>(
+        &self,
+        l: &Ledger,
+        packets: impl IntoIterator<Item = &'p Arc<Packet>>,
+    ) -> Vec<PaymentId> {
+        let ids = packets.into_iter().flat_map(|p| p.ids.iter().copied());
+        ids.filter(|id| !self.known.contains_key(id) && !l.records().is_spent_by(id))
+            .collect()
+    }
+    fn want(&mut self, from: To, missing: &[PaymentId]) {
+        if self.asked.len() < MAX_ASKED {
+            self.asked.extend(missing);
+        }
+        for ids in missing.chunks(MAX_WANTED) {
+            let want = Gossip::WantPayments(ids.to_vec());
+            self.out.send.push((from, want));
+        }
+    }
     /// Counts a vote and gives its packets to this member's book. Returns
-    /// whose packets are missing, and from which number on.
+    /// what is missing for it.
     fn add(
         &mut self,
         l: &Ledger,
         vote: Arc<TrueVote>,
         packets: &[Arc<Packet>],
-    ) -> Option<(OwnerCommit, u32)> {
+    ) -> Option<Lack> {
         let r = l.records();
-        let full = match self.counter.add(r, vote.clone(), packets) {
+        let known = &self.known;
+        let has = |id: &PaymentId| known.contains_key(id) || r.is_spent_by(id);
+        let full = match self.counter.add(r, vote.clone(), packets, has) {
             Ok(full) => full,
+            // He has echoed payments that are not here. He has them.
+            Err(AddError::Stream(StreamError::NoRoom { packer })) => {
+                return Some(Lack::Payments(packer));
+            }
             Err(AddError::Stream(StreamError::Missing { packer, have })) => {
-                return Some((packer, have));
+                return Some(Lack::Packets(packer, have));
             }
             Err(AddError::Backwards { before }) => {
                 self.accuse(l, &before, &vote);
@@ -758,12 +827,34 @@ impl Votes {
         if !good {
             return Ok(false);
         }
+        let kept = Arc::new(Kept {
+            raw: Arc::new(count.clone()),
+            opened,
+        });
+        if passed {
+            if let Some(tx) = self.known.get(&id).map(|k| k.tx.clone()) {
+                self.keep(tx, &kept, false);
+            }
+        }
+        let epoch = kept.opened.epoch();
         if let (Some(p), true) = (self.paid.get_mut(&id), passed) {
-            *p = (opened.epoch(), Some(Arc::new(opened)));
+            *p = (epoch, Some(kept));
             return Ok(true);
         }
-        self.finish(l, id, opened.epoch(), Some(Arc::new(opened)));
+        self.finish(l, id, epoch, Some(kept));
         Ok(true)
+    }
+    fn keep(&mut self, tx: Arc<Tx>, c: &Kept, tell: bool) {
+        if tell {
+            let both = Box::new((tx.as_ref().clone(), c.raw.as_ref().clone()));
+            self.out.send.push((None, Gossip::Count(both)));
+        }
+        self.out.write.push(BookEntry::Count(tx, c.raw.clone()));
+    }
+    /// Is this payment final and still in no block? Its count has to stay
+    /// in the book.
+    pub fn is_open(&self, id: &PaymentId) -> bool {
+        self.paid.contains_key(id)
     }
 
     // ---- time and blocks ----
@@ -843,20 +934,27 @@ impl Votes {
     /// The ledger has moved on by a block. `closed`: with a record.
     pub fn on_block(&mut self, l: &Ledger, closed: bool) {
         let r = l.records();
-        self.paid.retain(|id, _| !r.is_spent_by(id));
+        let known = &self.known;
+        self.paid.retain(|id, _| {
+            let p = known.get(id).map(|k| k.slip.payment());
+            let dead = p.is_some_and(|p| r.fate(id, p.last, &p.spends) == Some(Fate::Dead));
+            !dead && !r.is_spent_by(id)
+        });
         if closed {
-            // P4: what was final and is only *held* there keeps its count,
-            // and goes into a block with it.
-            let keep: Vec<PaymentId> = self
-                .paid
-                .iter()
-                .filter(|(_, (_, c))| c.is_none())
-                .map(|(id, _)| *id)
-                .collect();
+            // P4, for whoever was paid and is away: what was final and is
+            // only *held* in the record of its epoch keeps its count, on
+            // disk as well. It goes to the others, for any of them may lead,
+            // and into the next block that somebody makes who has it.
+            let e = l.vote_epoch();
+            let left = |p: &&PaymentId| self.paid.get(p).is_some_and(|p| p.0 < e && p.1.is_none());
+            let keep: Vec<PaymentId> = self.paid.keys().filter(left).copied().collect();
             for id in keep {
-                let c = self.opened(l, &id).map(Arc::new);
+                let (Some(c), Some(k)) = (self.kept(l, &id).map(Arc::new), self.known.get(&id)) else {
+                    continue;
+                };
+                self.keep(k.tx.clone(), &c, true);
                 if let Some(p) = self.paid.get_mut(&id) {
-                    p.1 = c;
+                    p.1 = Some(c);
                 }
             }
             self.counter.forget(r);
@@ -864,12 +962,14 @@ impl Votes {
             self.parked.retain(|_, (v, _)| v.vote().epoch > newest);
         }
         let newest = r.newest();
+        let paid = &self.paid;
         self.known.retain(|id, k| {
-            let open = r.is_waiting(id) || k.slip.payment().last > newest;
+            let open = paid.contains_key(id) || r.is_waiting(id) || k.slip.payment().last > newest;
             let spent = k.slip.payment().spends.iter().any(|s| {
-                let m = r.current(&s.note);
-                m.version > s.version
-                    || matches!(m.state, bhram_vote::types::State::Spent(p) if p != *id)
+                r.current(&s.note).is_some_and(|m| {
+                    m.version > s.version
+                        || matches!(m.state, bhram_vote::types::State::Spent(p) if p != *id)
+                })
             });
             open && !spent && !r.is_spent_by(id)
         });
@@ -896,12 +996,20 @@ impl Votes {
 
     fn opened(&self, l: &Ledger, id: &PaymentId) -> Option<Opened> {
         if let Some((_, Some(c))) = self.paid.get(id) {
-            return Some(c.as_ref().clone());
+            return Some(c.opened.clone());
         }
+        self.kept(l, id).map(|k| k.opened)
+    }
+    /// The count of a final payment, from our own counter.
+    fn kept(&self, l: &Ledger, id: &PaymentId) -> Option<Kept> {
         let k = self.known.get(id)?;
         let (epoch, _) = self.counter.is_final(l.records(), &k.slip)?;
         let c = self.counter.count(l.records(), std::slice::from_ref(&k.slip), epoch).ok()?;
-        open(l, &c, &k.slip)
+        let opened = open(l, &c, &k.slip)?;
+        Some(Kept {
+            raw: Arc::new(c),
+            opened,
+        })
     }
     /// Final payments that should stand in the next block, parents first:
     /// those that do more than pay, those that a record only holds, and
@@ -913,9 +1021,9 @@ impl Votes {
         let mut todo: Vec<PaymentId> = self
             .paid
             .iter()
-            .filter(|(id, (_, kept))| {
+            .filter(|(id, (epoch, _))| {
                 let acts = self.known.get(id).is_some_and(|k| !only_pays(&k.tx));
-                acts || kept.is_some()
+                acts || *epoch < l.vote_epoch()
             })
             .map(|(id, _)| *id)
             .rev()
@@ -1000,7 +1108,7 @@ impl Votes {
                         self.out.send.push((None, Gossip::WantPayments(vec![id])));
                         return None;
                     }
-                    reports.iter().find(|r| r.echoed().contains(&id))?.member()
+                    reports.iter().find(|r| r.echoed().any(|e| *e == id))?.member()
                 }
                 Err(_) => return None,
             };
@@ -1028,7 +1136,7 @@ impl Votes {
             ..Beside::default()
         };
         let mut todo: Vec<PaymentId> =
-            b.reports.iter().flat_map(|r| r.echoed().iter().copied()).collect();
+            b.reports.iter().flat_map(|r| r.echoed().copied()).collect();
         loop {
             while let Some(id) = todo.pop() {
                 if b.payments.contains_key(&id) {

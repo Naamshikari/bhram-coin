@@ -161,6 +161,7 @@ impl Ledger {
         }
         for note in &spent {
             self.notes.remove(&note.id);
+            self.freed.remove(&note.id);
             self.totals.notes = sub(self.totals.notes, note.value.micro(), "notes")?;
         }
         Ok(spent)

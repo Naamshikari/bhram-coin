@@ -372,7 +372,7 @@ impl Api for NodeApi {
                     .filter_map(|id| l.note(&NoteId(*id)))
                     .chain(new.filter(|n| after.is_none() && n.owner == a.0))
                     .filter(|n| !gone.contains(&n.id))
-                    .map(|n| noted(&n, l.records().current(&n.id.into()).version))
+                    .map(|n| noted(&n, l.note_version(&n.id)))
                     .collect()
             },
         })

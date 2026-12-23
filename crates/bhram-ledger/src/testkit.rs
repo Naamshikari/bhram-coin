@@ -63,7 +63,7 @@ impl Round {
             assert!(m.vote(r, now));
             let b = m.take().written().pop().unwrap();
             let v = signed(l, k, &b);
-            round.counter.add(r, v.clone(), &b.packets).unwrap();
+            round.counter.add(r, v.clone(), &b.packets, |_| true).unwrap();
             first.get_or_insert((v, b));
             round.members.push((k.clone(), m));
         }
@@ -90,7 +90,7 @@ impl Round {
             assert!(m.turn(r, later, 0));
             for b in m.take().written().iter().filter(|b| b.vote.report) {
                 let v = signed(l, k, b);
-                self.counter.add(r, v.clone(), &b.packets).unwrap();
+                self.counter.add(r, v.clone(), &b.packets, |_| true).unwrap();
                 votes.push(v);
             }
         }

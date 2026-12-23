@@ -349,7 +349,7 @@ impl Core {
             desk.book.write(out.write()).map_err(|e| Fatal::Storage(e.to_string()))?;
         }
         let old = out.forget_before();
-        desk.book.forget(old).map_err(|e| Fatal::Storage(e.to_string()))?;
+        desk.book.forget(old, |id| app.votes.is_open(id)).map_err(|e| Fatal::Storage(e.to_string()))?;
         let done = out.written();
         for (to, g) in done.send {
             let bytes = Msg::Pay(g).to_bytes();
@@ -362,6 +362,9 @@ impl Core {
                 }
                 Some(Err(_)) => {}
             }
+        }
+        for id in &done.is_final {
+            self.shared.feed.paid(bhram_core::TxHash(id.0 .0));
         }
         for bytes in done.evidence {
             if app.free(Payload::EchoEvidence(bytes)) {
@@ -415,7 +418,7 @@ impl Core {
                 let known = set.is_some_and(|s| s.get(validator).is_some());
                 let mine = self.shared.voter == Some(*validator);
                 if known && !mine && paths.question(nonce, m.from, Instant::now()) {
-                    self.net.relay_consensus(m);
+                    self.net.relay_again(m);
                 }
                 return;
             }

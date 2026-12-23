@@ -346,7 +346,7 @@ fn a_note_signed_twice_to_two_halves_is_held_and_never_final() {
     assert_eq!((w.final_at(&x), w.final_at(&y)), (0, 0));
     w.close();
     let mark = |w: &World| w.nodes[0].ledger.records().current(&n.id.into());
-    assert!(matches!(mark(&w).state, State::Held(s) if s.len() == 2));
+    assert!(matches!(mark(&w).unwrap().state, State::Held(s) if s.len() == 2));
     w.same();
 }
 
@@ -416,4 +416,52 @@ fn a_bond_is_paid_by_votes_and_a_block_carries_it_out() {
     w.same();
     let bonds: Vec<u64> = w.nodes[0].ledger.validator_info().iter().map(|v| v.bond).collect();
     assert!(bonds.contains(&(150 * COIN)));
+}
+
+/// P4 for somebody who is away: three of four made a payment final, one of
+/// them is gone and the fourth never heard of it, so the record only holds
+/// it. Whoever has the votes keeps them, over a restart too, and the next
+/// block takes the payment.
+#[test]
+fn what_a_record_leaves_out_goes_into_a_block_without_the_payee() {
+    let mut w = World::new(4);
+    let (a, b) = (key(3, 0), key(3, 1));
+    let n = w.fund(&a);
+    w.run(500);
+    let x = w.tx(&a, &n, b.commit(), COIN, 0);
+    let id = x.hash().into();
+    w.cut = Some(3);
+    w.pay(0, &x);
+    w.run(2_000);
+    assert_eq!(w.final_at(&x), 3);
+    w.nodes[2].on = false;
+    w.run(EPOCH + 1_000);
+    w.cut = None;
+    w.run(8_000);
+    let mut r = None;
+    for _ in 0..3 {
+        w.now += 11_000;
+        let made = w.block(vec![]);
+        if made.body.is_some() {
+            r = Some(made);
+            break;
+        }
+        w.run(1_000);
+    }
+    assert!(r.expect("a record").paid.is_empty());
+    let l = &w.nodes[0].ledger;
+    assert!(!l.records().is_spent_by(&id) && l.records().is_waiting(&id));
+    for i in 0..2 {
+        let node = &mut w.nodes[i];
+        assert!(node.book.iter().any(|e| matches!(e, BookEntry::Count(t, _) if t.hash() == x.hash())));
+        let (key, book) = (w.keys[i].clone(), node.book.clone());
+        node.votes = Votes::new(Some(key), book, Disk::Newest, &node.ledger);
+        assert!(node.votes.is_open(&id));
+    }
+    w.run(2_500);
+    w.now += 11_000;
+    let r = w.block(vec![]);
+    assert!(r.txs.iter().any(|t| t.hash == x.hash()));
+    assert!(w.nodes[3].ledger.records().is_spent_by(&id));
+    w.same();
 }

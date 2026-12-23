@@ -22,7 +22,7 @@ use bhram_script::{check_spends, BlockContext};
 use bhram_vote::count::{Count, Evidence, Opened};
 use bhram_vote::list::{Change, Member as Seat, MemberList};
 use bhram_vote::records::{CloseError, Closing, Judged, Orders, Records, Report};
-use bhram_vote::types::{Bars, Epoch, Payment, PaymentId, Slip, Spend, Times};
+use bhram_vote::types::{Bars, Epoch, Era, Payment, PaymentId, Slip, Spend, Times};
 use bhram_vote::vote::SignedVote;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -159,6 +159,15 @@ pub fn times(epoch_ms: u64) -> Times {
     }
 }
 
+/// E3, the claim that a payment makes for each of its notes: what is true
+/// now was so in all eras before this one. It follows from the last epoch,
+/// so the id covers it and nobody has to write it. A payment lives one era
+/// at most: the claim then speaks of closed eras only, and reaches far
+/// enough for every record that can permit the payment (E4).
+pub(crate) fn claim(last: Epoch, era_records: u64) -> Era {
+    last.checked_div(era_records).unwrap_or(0).saturating_sub(1)
+}
+
 /// Does it only move money? Its outputs can then be spent on before any
 /// block. Those of any other exist once a block has carried it out.
 pub fn only_pays(tx: &Tx) -> bool {
@@ -184,7 +193,7 @@ impl Ledger {
         let (record, key) = (body.closing.number(), (*note).into());
         Some(NoteMark {
             note: *note,
-            mark: self.records.mark(record, &key)?,
+            mark: self.records.mark(record, &key),
             record: body.closing.id(),
             proof: self.records.prove(record, &key)?,
             payments: body.payments_root(),
@@ -196,6 +205,7 @@ impl Ledger {
             record: n,
             id: r.id(),
             day_ms: r.times().day_ms,
+            era_records: r.times().era_records,
             first: r.list(n.checked_add(1)?)?.as_ref().clone(),
             second: r.list(n.checked_add(2)?)?.as_ref().clone(),
             bars: r.bars(n).map(|b| b.as_ref().clone()).unwrap_or_default(),
@@ -209,7 +219,7 @@ impl Ledger {
         let mut marks = Vec::with_capacity(tx.inputs.len());
         for i in &tx.inputs {
             let key = i.note.into();
-            marks.push((self.records.mark(record, &key)?, self.records.prove(record, &key)?));
+            marks.push((self.records.mark(record, &key), self.records.prove(record, &key)?));
         }
         let voters = count.votes.iter().map(|v| self.vote_keys(&v.vote.member));
         Some(PaidProof {
@@ -237,6 +247,14 @@ impl Ledger {
     /// The hash of the rules in force: zero for those of the genesis file.
     pub fn rules(&self) -> Hash32 {
         Hash32::default()
+    }
+
+    /// How often this note was held and set free again; a payment of it
+    /// names that. The records know it for two eras, after that this
+    /// ledger does.
+    pub fn note_version(&self, id: &NoteId) -> u32 {
+        let known = self.records.current(&(*id).into()).map(|m| m.version);
+        known.unwrap_or_else(|| self.freed.get(id).copied().unwrap_or(0))
     }
 
     /// Is this for the vote? `Ok(None)`: it belongs into a block as it is,
@@ -315,6 +333,15 @@ impl Ledger {
         if matches!(tx.payload, Payload::CancelRecovery { .. }) && self.locked() {
             return Err(Error::Emergency("only backup keys count now"));
         }
+        // E3: every claim has to be true. All of a note's past before the
+        // era of the payment's end is what this ledger has of it now: it
+        // is not spent, and its version is this one.
+        for (at, i) in tx.inputs.iter().enumerate() {
+            let known = self.records.current(&i.note.into()).is_some();
+            if !known && tx.version(at) != self.freed.get(&i.note).copied().unwrap_or(0) {
+                return Err(Error::Votes("another version of this note"));
+            }
+        }
         if !checked {
             tx.check_signatures()?;
             let now = BlockContext {
@@ -341,6 +368,9 @@ impl Ledger {
         let payment = Payment {
             rules: tx.rules,
             last: tx.last_epoch,
+            until: vec![claim(tx.last_epoch, self.records.times().era_records); v.spends.len()],
+            // Proofs of the private pool are checked before a block yet.
+            proof_later: false,
             spends: v.spends.clone(),
             parents,
         };
@@ -572,9 +602,16 @@ impl Ledger {
         for tx in &body.payments {
             receipts.push(self.book(tx, false)?);
         }
-        Arc::make_mut(&mut self.records)
+        let record = Arc::make_mut(&mut self.records)
             .apply(body.closing.clone())
             .map_err(|e| Error::Record(format!("{e:?}")))?;
+        for n in &record.freed {
+            let note = NoteId(n.0 .0);
+            if self.notes.contains(&note) {
+                let version = self.records.current(n).map_or(0, |m| m.version);
+                self.freed.insert(note, version);
+            }
+        }
         if self.records.list(note.epoch.saturating_add(2)).map(AsRef::as_ref) != Some(next) {
             return Err(Error::Block("the record names other members"));
         }

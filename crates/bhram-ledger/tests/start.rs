@@ -309,5 +309,7 @@ fn nobody_tops_up_and_the_chain_goes_on() {
     }
     let e = day(&mut c).epoch.unwrap();
     let part = emission::open_part(e.pool, 2);
-    assert_eq!(e.issued, part - share(part, POOL_DUTY_BPS));
+    // An equal part for each seat; what does not divide is not issued.
+    let seats = set(&c).members().len() as u64;
+    assert_eq!(e.issued, (part - share(part, POOL_DUTY_BPS)) / seats * seats);
 }

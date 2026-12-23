@@ -33,6 +33,7 @@ impl Ledger {
         self.stakes.encode(&mut o);
         self.answered.encode(&mut o);
         self.faucet.encode(&mut o);
+        self.freed.encode(&mut o);
         self.recoveries.encode(&mut o);
         self.heir_depth.encode(&mut o);
         self.last_set.encode(&mut o);
@@ -107,6 +108,7 @@ impl Ledger {
             stakes: Table::read(r)?,
             answered: Table::read(r)?,
             faucet: Table::read(r)?,
+            freed: Table::read(r)?,
             recoveries: Table::read(r)?,
             heir_depth: Table::read(r)?,
             faucet_block,

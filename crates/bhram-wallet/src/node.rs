@@ -269,7 +269,10 @@ impl<N: Node> Chain for HttpChain<N> {
             // The others were booked by the record in this block.
             for id in ids {
                 let Some(note) = &b.record else { return Err(bad("a transaction that is not in its block")) };
-                let p: ProofJ = self.get(&format!("/v1/block/{height}/booked/{id}")).await?;
+                let p: ProofJ = match self.get(&format!("/v1/block/{height}/booked/{id}")).await {
+                    Err(WalletError::Node { code, .. }) if code == "NOT_FOUND" => return Err(bad("a transaction that is not in its block")),
+                    r => r?,
+                };
                 let p = BookedProof::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("a proof that cannot be read"))?;
                 let tx = p.verify(&note.body).map_err(|_| bad("a proof that proves nothing"))?;
                 if tx.hash().0 != id.0 { return Err(bad("another transaction than asked for")); }

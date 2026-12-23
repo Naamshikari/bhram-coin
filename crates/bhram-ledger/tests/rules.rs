@@ -1100,3 +1100,33 @@ fn a_wallet_counts_the_votes_against_a_final_block() {
     let late = c.ledger.prove_paid(&tx, count).unwrap();
     assert!(late.verify(&net, &c.ledger.state_root(), now).is_err());
 }
+
+/// The records forget a note after two eras. A payment then claims that
+/// nothing has happened to it since, and the ledger knows whether.
+#[test]
+fn a_note_that_slept_for_three_eras_can_be_spent() {
+    let mut c = Chain::new(1, HEARTBEAT_MS);
+    let (a, b) = (key(3, 0), key(3, 1));
+    c.fund(&a, 2);
+    let era = c.ledger.records().times().era_records;
+    while c.ledger.vote_epoch() < 3 * era + 10 {
+        c.beat();
+        let n = c.blocks.len();
+        c.blocks.drain(..n - 1);
+    }
+    let note = c.ledger.notes_of(&a.commit())[0].id;
+    assert_eq!(c.ledger.records().current(&note.into()), None);
+    let tx = c.pay(&a, &b, 1_000_000);
+    let mut wrong = tx.clone();
+    wrong.set_versions(vec![1]);
+    wrong.signers.clear();
+    wrong.sign(&a).unwrap();
+    assert!(matches!(c.why(&wrong), Error::Votes(_)));
+    // Also in the eyes of a wallet that counts.
+    let round = testkit::Round::vote(&c.ledger, &c.awake(), std::slice::from_ref(&tx));
+    let count = round.raw_count(&c.ledger, &tx.hash().into()).unwrap();
+    let p = c.ledger.prove_paid(&tx, count).unwrap();
+    p.verify(&c.net(), &c.ledger.state_root(), c.ledger.time_ms()).unwrap();
+    c.block(MIN_BLOCK_MS, &[tx]);
+    assert_eq!(c.balance(&b), 1_000_000);
+}

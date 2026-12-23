@@ -121,7 +121,7 @@ impl Net {
         let (p, q) = path.split_once('?').unwrap_or((path, ""));
         let q: BTreeMap<&str, &str> = q.split('&').filter_map(|x| x.split_once('=')).collect();
         let note = |n: &Note| json!({ "id": n.id.to_string(), "owner": Address(n.owner).to_string(),
-            "value": n.value.micro().to_string(), "version": l.records().current(&n.id.into()).version, "lock": n.lock.as_ref().map(|l| json!({ "kind": "x", "raw": hx(l) })) });
+            "value": n.value.micro().to_string(), "version": l.note_version(&n.id), "lock": n.lock.as_ref().map(|l| json!({ "kind": "x", "raw": hx(l) })) });
         let limit: usize = q.get("limit").map_or(50, |l| l.parse().unwrap());
         Some(match p.split('/').skip(2).collect::<Vec<_>>().as_slice() {
             ["status"] => json!({ "genesis": l.genesis_hash().to_string(), "height": l.height(), "block_time_ms": l.time_ms(), "vote_epoch": l.vote_epoch() }),
