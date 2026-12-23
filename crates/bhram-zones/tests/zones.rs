@@ -73,7 +73,13 @@ impl World {
             }
             out
         });
-        self.main.block(MIN_BLOCK_MS, txs);
+        // An empty block comes only as a heartbeat.
+        let gap = if txs.is_empty() {
+            HEARTBEAT_MS
+        } else {
+            MIN_BLOCK_MS
+        };
+        self.main.block(gap, txs);
         self.books = books;
         for b in &self.books {
             // The witness of the whole thing: what the network keeps is
@@ -223,6 +229,7 @@ impl World {
         };
         let mut d = StepData::from_bytes(bytes).unwrap();
         f(&mut m.step, &mut d);
+        m.least_fee = FEE * (d.asked.len() + d.txs.len()).max(1) as u64;
         m.proof = ModuleProof::Raw(d.to_bytes());
         m.step.data = m.proof.commitment().unwrap();
         m.payload = Payload::Module {
