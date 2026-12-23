@@ -305,7 +305,7 @@ fn no_coin_leaves_its_owner_without_his_rule() {
     t.before.issued += 5 * B;
     t.before.insurance = 5 * B;
     t.after.issued += 5 * B;
-    assert!(own(&t));
+    assert!(t.check().is_err());
     // After a recovery only the new owner; before its time only the old.
     for (from, by, ok) in [
         (T, &heir, true),
