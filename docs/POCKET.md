@@ -6,16 +6,17 @@
 
 ## Rules
 `W` all bonds of the pocket's member list, `a` the share of `W` a payee asks for (more than a third, chosen at opening), `D` the cover.
-- **Open.** One owned note becomes the cover, in a block, while the network is whole. The pocket names its owner key, `D`, `a`, the member list of that epoch, and a **last hour** at most 6 days away. The list never changes for this pocket.
+- **Open.** One owned note becomes the cover, in a block, while the network is whole. The pocket names its owner key, `D`, `a`, the member list of that epoch, and a **last hour** at most 3 days away (the wallet closes quickly and opens a new one, usually every day). The list never changes for this pocket.
 - **Cap.** Each member signs payments of one pocket up to `c = floor(D * (a - 1/3) / (2/3))` in all, by the sum he has signed himself. Written on disk before the signature leaves. This does not use the ten-minute epochs, so it goes on when no record can be made.
 - **Pay.** The owner signs: pocket, running number, payee (hash), amount. The payee accepts with signatures of members of that list weighing at least `a * W`, before the last hour by his own clock.
 - **End.** After the last hour, by his own clock, no member signs any more.
+  An epoch would not do as the end: up to a third honest members may lag in an old epoch for weeks, and together with the crooks they reach a share below two thirds.
 - **Lost disk.** The new vote key (M4) is not in the pocket's list, so that member is silent here.
 - **Claim.** Whoever holds a count shows it in a block and gets a normal note out of the cover. Before that it cannot be spent on.
 - **Freeze.** On the owner's wish to close, members report all payments they signed and sign nothing more for this pocket.
 - **Close quickly.** Reports weighing more than `4/3 - a` of `W` in one block: every payment seen in them is paid, the rest goes back to the owner at once. If more was seen than the cover holds (the owner cheated), only the slow way is left.
 - **Close slowly.** Seven days and 900 records after the last hour: counts shown until then are paid, the rest goes back.
-- **Punish.** Signatures of one member above `c` in one pocket cost his bond, and so does a payment he signed and left out of his freeze report. The exit wait of bonds stays as it is (seven days after record `r+2`): a pocket ends at most six days after its list was in force, so about a day is left to bring such evidence.
+- **Punish.** Signatures of one member above `c` in one pocket cost his bond, and so does a payment he signed and left out of his freeze report. The exit wait of bonds stays as it is (seven days after record `r+2`): a pocket ends at most three days after its list was in force, so about four days are left to bring such evidence.
 - A cover for the pocket is never at the same time the bond of offline notes.
 
 | Payee asks for | May be silent | Spendable of 100 | Reports for quick closing |
@@ -50,4 +51,4 @@ All 8 planted faults were caught: signing up to the whole cover; signing after t
 **Not checked:** the program, clocks as numbers (the last hour and the week are events), several pockets, claims that change the cover while payments go on in blocks that stand still.
 
 ## What it costs
-Locked money: four times what one wants to spend at 50%. Payments of one pocket are linked to each other and to its cover, visible to all members: **less private than the pool.** Offline and island notes are still needed below `a`.
+Locked money: four times what one wants to spend at 50%. Payments of one pocket are linked to each other and to its cover, visible to all members: **less private than the pool.** Offline and island notes are still needed below `a`, and when the network is down for more than three days.
