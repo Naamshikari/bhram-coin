@@ -328,3 +328,181 @@ fn an_island_payment_on_a_real_network() {
     assert_eq!(b.run(&["island", "sales"])[0]["state"], "paid");
     assert_eq!(keepers[0].run(&["island", "keeper"])["office"]["earned"], "2000");
 }
+
+/// The table of the vault (savings.bhs) with real programs and days that
+/// pass: who has which key, and who gets the coins. All vaults live side by
+/// side on one network, so the days pass once.
+#[test]
+#[ignore = "needs BHRAM_BIN, cc and several processes; about half an hour"]
+fn vaults_with_stolen_and_lost_keys_on_a_real_network() {
+    let _one = ONE.lock();
+    let d = tempfile::tempdir().unwrap();
+    let k = Clock::new(d.path());
+    let (_net, genesis) = network(d.path(), Some(&k));
+    let who = |name: &'static str| {
+        let p = Person { dir: d.path(), name, genesis: genesis.clone(), clock: Some(&k) };
+        let a = p.run(&["create"])["address"].as_str().unwrap().to_string();
+        (p, a)
+    };
+    // The same words on somebody else's device.
+    let stolen = |p: &Person, name: &'static str| {
+        let t = Person { dir: d.path(), name, genesis: genesis.clone(), clock: Some(&k) };
+        let words = p.run(&["words"]).as_str().unwrap().to_string();
+        assert_eq!(t.say(&["restore"], &words).0, Some(0));
+        t.run(&["sync"]);
+        t
+    };
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    let vault = |p: &Person| p.run(&["vault", "list"])[0].clone();
+    let act = |p: &Person, args: &[&str]| p.pay(&[&["vault"], args].concat());
+    let no = |p: &Person, args: &[&str]| {
+        let (c, v) = p.raw(PORT, &[&["vault"], args, &["--yes"]].concat());
+        assert_ne!(c, Some(0), "{} {args:?}: {v}", p.name);
+    };
+    // Both sign: made on the first, seen, signed and sent on the second.
+    let agree = |one: &Person, two: &Person, v: &str, to: &str| {
+        let t = text(&one.run(&["vault", "agree", v, to, "--yes"]));
+        let seen = two.run(&["joint", "show", &t]);
+        assert_eq!((seen["call"].as_str(), seen["values"][0]["value"].as_str(), seen["complete"].as_bool(), &seen["refused_now"]),
+            (Some("agree"), Some(format!("@{to}").as_str()), Some(false), &Value::Null), "{seen}");
+        assert_ne!(two.raw(PORT, &["joint", "send", &t]).0, Some(0), "one signature is missing");
+        let full = text(&two.run(&["joint", "sign", &t]));
+        let id = text(&two.run(&["joint", "send", &full])["id"]);
+        let end = Instant::now() + Duration::from_secs(120);
+        for p in [one, two] {
+            loop {
+                p.run(&["sync"]);
+                let x = p.run(&["payments"]).as_array().unwrap().iter().find(|x| x["id"] == id.as_str()).cloned().unwrap();
+                if x["state"] == "final" { break; }
+                assert!(Instant::now() < end, "{}: {x}", p.name);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    };
+    // Every wallet that is still in use looks at least once a week.
+    let mut all: Vec<&Person> = Vec::new();
+
+    let names: [[&'static str; 2]; 7] = [["a1", "a2"], ["b1", "b2"], ["c1", "c2"], ["d1", "d2"], ["e1", "e2"], ["f1", "f2"], ["g1", "g2"]];
+    let mut pairs = Vec::new();
+    for (i, [one, two]) in names.into_iter().enumerate() {
+        let ((o, oa), (r, ra)) = (who(one), who(two));
+        for p in [&o, &r] { p.pay(&["faucet", "100"]); }
+        if i == 0 { act(&o, &["rules"]); }
+        act(&o, &["start", "50", &ra]);
+        let v = vault(&o);
+        assert_eq!((v["stage"].as_str(), v["is_owner"].as_bool(), v["amount"].as_str()), (Some("quiet"), Some(true), Some("50000000")), "{v}");
+        // The recovery wallet finds it without having done anything.
+        let w = vault(&r);
+        assert_eq!((&w["vault"], w["is_recovery"].as_bool(), w["is_owner"].as_bool()), (&v["vault"], Some(true), Some(false)), "{w}");
+        pairs.push((o, oa, r, ra, text(&v["vault"])));
+    }
+    let [a, b, c, e, f, g, h] = &pairs[..] else { panic!() };
+    let (thief, ta) = who("thief");
+    let ((safe, sa), (fresh, _)) = (who("safe"), who("fresh"));
+    fresh.pay(&["faucet", "100"]);
+    let (a_thief, b_thief, c_thief, e_thief, h_thief) =
+        (stolen(&a.0, "a-thief"), stolen(&b.0, "b-thief"), stolen(&c.2, "c-thief"), stolen(&e.2, "e-thief"), stolen(&h.2, "h-thief"));
+    all.extend([&a.0, &a.2, &b.2, &b_thief, &c.0, &c.2, &c_thief, &e.0, &e_thief, &f.2, &g.0, &h.0, &h_thief, &thief, &safe, &fresh]);
+    let pass = |hours: u64| { k.pass(hours * HOUR + 60_000); for p in &all { p.run(&["sync"]); } };
+
+    // A, B: the owner's key is stolen. C, E, H: the recovery key.
+    // F: the owner's key is lost. G: the recovery key is lost.
+    act(&a_thief, &["ask", &a.4, "50", "--to", &ta]);
+    act(&b_thief, &["ask", &b.4, "50", "--to", &ta]);
+    for (t, v) in [(&c_thief, &c.4), (&e_thief, &e.4), (&h_thief, &h.4)] { act(t, &["fetch", v]); }
+    act(&f.2, &["fetch", &f.4]);
+    act(&g.0, &["ask", &g.4, "50"]);
+
+    pass(20);
+    for (p, to) in [(&a.0, &ta), (&b.2, &ta), (&c.0, &c.3), (&e.0, &e.3)] {
+        let v = vault(p);
+        assert_eq!((v["alarm"].as_bool(), &v["leaving"]["to"], v["leaving"]["asked_here"].as_bool()), (Some(true), &Value::from(to.as_str()), Some(false)), "{}: {v}", p.name);
+    }
+    // A has both keys and sends all to safety. B says no once.
+    let before = a.2.has("available");
+    act(&a.0, &["rescue", &a.4]);
+    a.2.run(&["sync"]);
+    assert!(a.2.has("available") >= before + 50_000_000);
+    act(&b.2, &["refuse", &b.4]);
+
+    pass(5);
+    for v in [&a.4, &b.4] { no(&b_thief, &["finish", v]); }
+    no(&b_thief, &["ask", &b.4, "1", "--to", &ta]);
+    assert_eq!(vault(&b.2)["stage"], "dispute");
+    act(&b.2, &["fetch", &b.4]);
+    // G: only the owner is left and nobody interferes: a day.
+    let before = g.0.has("available");
+    act(&g.0, &["finish", &g.4]);
+    assert!(g.0.has("available") > before + 49_000_000);
+
+    // C has both keys: a no, then both sign for a new address. The thief
+    // asks again and cannot stop it. H's words start to take the key back.
+    act(&c.0, &["refuse-fetch", &c.4]);
+    act(&c_thief, &["fetch", &c.4]);
+    agree(&c.0, &c.2, &c.4, &sa);
+    no(&c_thief, &["fetch", &c.4]);
+    no(&c_thief, &["refuse", &c.4]);
+    act(&h.0, &["refuse-fetch", &h.4]);
+    let words = text(&h.2.run(&["words"]));
+    let recover = || {
+        let (code, x) = fresh.say(&["recover", "--yes", "--wait", "90"], &words);
+        assert_eq!((code, x["state"].as_str()), (Some(0), Some("final")), "{x}");
+    };
+    // A thief who looks can stop that too, each time.
+    recover();
+    assert_eq!(h_thief.run(&["sync"])["taken_over"]["state"], "waiting");
+    h_thief.pay(&["cancel-recovery"]);
+    recover();
+    assert_eq!(fresh.run(&["vault", "list"]), Value::Array(vec![]), "not before its time");
+
+    pass(25);
+    act(&c.2, &["finish", &c.4]);
+    safe.run(&["sync"]);
+    assert_eq!(safe.has("available"), 50_000_000);
+
+    // Six days after the thief's first fetch E says no, on the last day.
+    pass(94);
+    act(&e.0, &["refuse-fetch", &e.4]);
+    act(&e_thief, &["fetch", &e.4]);
+
+    // F: seven days, and the coins are there without the owner's key.
+    pass(25);
+    let before = f.2.has("available");
+    act(&f.2, &["finish", &f.4]);
+    assert!(f.2.has("available") > before + 49_000_000);
+
+    // H: a week later the new wallet has the stolen key's rights in the
+    // vault, the thief has none, and with the owner it is free again.
+    pass(30);
+    let v = vault(&fresh);
+    assert_eq!((v["is_recovery"].as_bool(), &v["inherited"], v["stage"].as_str()), (Some(true), &Value::from(h.3.as_str()), Some("dispute")), "{v}");
+    assert_eq!(h_thief.run(&["vault", "list"]), Value::Array(vec![]));
+    no(&h_thief, &["fetch", &h.4]);
+    agree(&h.0, &fresh, &h.4, &sa);
+    pass(25);
+    act(&h.0, &["finish", &h.4]);
+    safe.run(&["sync"]);
+    assert_eq!(safe.has("available"), 100_000_000);
+
+    // B: nobody said no to the recovery key for thirty days. E: the owner
+    // says no again in time; the thief gets nothing.
+    for _ in 0..3 { pass(160); }
+    pass(60);
+    let v = vault(&e.0);
+    assert_eq!((v["alarm"].as_bool(), v["stage"].as_str()), (Some(true), Some("recovery")), "{v}");
+    assert!(v["leaving"]["left_ms"].as_u64().unwrap() > 0);
+    no(&e_thief, &["finish", &e.4]);
+    act(&e.0, &["refuse-fetch", &e.4]);
+    pass(100);
+    no(&e_thief, &["finish", &e.4]);
+    let v = vault(&e.0);
+    assert_eq!((v["stage"].as_str(), v["amount"].as_str()), (Some("dispute"), Some("50000000")), "{v}");
+    let before = b.2.has("available");
+    act(&b.2, &["finish", &b.4]);
+    assert!(b.2.has("available") > before + 49_000_000);
+    thief.run(&["sync"]);
+    assert_eq!(thief.has("available"), 0, "in no case");
+
+    // Every node tells the same.
+    for i in 0..4 { assert_eq!(e.0.raw(PORT + i, &["vault", "list"]).1[0]["stage"], "dispute", "node {i}"); }
+}
