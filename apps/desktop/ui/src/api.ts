@@ -48,6 +48,10 @@ export interface NodeView {
   address: string | null;
   /** Through Tor or a proxy: someone else's node is asked instead. */
   remote: boolean;
+  /** Which ways others may come by. */
+  visitors: string[];
+  /** Way and address, once Tor or Nym is ready. */
+  hiddenAddresses: [string, string][];
 }
 
 export interface NetworkView {
@@ -469,6 +473,7 @@ export interface Settings {
   remote: string;
   /** On the normal route: also send openly what was given to Tor or Nym before. */
   openWaiting: boolean;
+  visitors: ("tor" | "nym")[];
   peers: string[];
   zoom: number;
   lockAfterMinutes: number;
@@ -549,7 +554,7 @@ export interface Commands {
   settings: { args: Record<string, never>; result: Settings };
   settings_save: {
     args: { change: Partial<Pick<Settings,
-      "startAtLogin" | "route" | "proxy" | "remote" | "openWaiting" | "peers" | "zoom" | "lockAfterMinutes">> };
+      "startAtLogin" | "route" | "proxy" | "remote" | "openWaiting" | "visitors" | "peers" | "zoom" | "lockAfterMinutes">> };
     result: Settings;
   };
   wallet_words: { args: Record<string, never>; result: { words: string[]; ask: number[] } };

@@ -84,3 +84,5 @@ By hand, with two computers:
 * Anyone can keep an onion service busy; Arti's proof-of-work defence is an experiment and is off.
 * Where Tor itself is blocked, bridges are needed; they are not offered yet.
 * Zones, the event feed and becoming a validator need the normal connection.
+
+In the app the visitors' side is the switch "Let others reach my node by Tor or Nym" under Nodes: off at first, by Tor, by Nym or by both. The addresses stand below it once the way is ready.

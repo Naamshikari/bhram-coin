@@ -50,7 +50,7 @@ const view: View = {
     target: state === "syncing" ? 48_211 : state === "synced" ? 48_211 : null, diskBytes: 1_840_000_000,
     lastBlockMs: now - Number(q.get("ago") ?? 2) * 1000, version: "0.2.0",
     message: state === "failed" ? "There is no disk space left. Free some space, then try again." : null,
-    address: "7f3c9a5be21d04c86aa1f7e93b5d20c4418e6f7ab9d3c50217e8a4f6bc09d312@203.0.113.5:8644", remote: false,
+    address: "7f3c9a5be21d04c86aa1f7e93b5d20c4418e6f7ab9d3c50217e8a4f6bc09d312@203.0.113.5:8644", remote: false, visitors: [], hiddenAddresses: [],
   },
   network: q.get("net") === "none" ? null : { id: "bhram-testnet-4", validators: 7, epoch: 132,
     minted: "1482901337000", burned: "24118500", cap: "369000000000000" },
@@ -101,7 +101,7 @@ const view: View = {
   update: { configured: q.get("update") === "1", available: null, installing: false },
   faucet: true,
 };
-let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", openWaiting: false, peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
+let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", openWaiting: false, visitors: [], peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
   lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: (q.get("os") ?? "linux") as "linux" };
 
 const heard: [string, (e: { payload: unknown }) => void][] = [];
@@ -204,7 +204,13 @@ const CODE: CodeView = { id: "c0".repeat(32), name: "Escrow", bytes: 1840, promi
   actions: [{ name: "release", needs: [], fee: "2100" }, { name: "refund", needs: [], fee: "2100" }], openAssets: [], publishFee: "184000" };
 const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]["result"] } = {
   view: () => view, settings: () => settings,
-  settings_save: (a) => (settings = { ...settings, ...a.change }),
+  settings_save: (a) => {
+    settings = { ...settings, ...a.change };
+    view.node.visitors = settings.visitors;
+    view.node.hiddenAddresses = settings.visitors.includes("tor") ? [["tor", `${"k7q2".repeat(14)}.onion`]] : [];
+    push();
+    return settings;
+  },
   wallet_words: () => ({ words: WORDS, ask: [3, 11, 19] }),
   wallet_check: (a) => {
     [3, 11, 19].forEach((i, n) => {

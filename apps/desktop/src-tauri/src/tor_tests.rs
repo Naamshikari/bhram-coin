@@ -66,12 +66,17 @@ fn a_wallet_lives_behind_tor() {
     // The person chooses Tor before anything else was sent.
     let mut c = Core::new(&d.path().join("app"), Some(program.clone()), Some(one.join("genesis.bhram")), UpdateView::default(), Box::new(|_| {}), Live::new(Box::new(|_| {}))).unwrap();
     assert!(c.view().ready.nym);
+    // The switch for visitors, with the own node running.
+    assert!(c.view().node.visitors.is_empty());
+    c.save(c.settings.with(crate::settings::Change { visitors: Some(vec![Route::Tor]), ..Default::default() }).unwrap()).unwrap();
+    let v = until(&mut c, "an onion address of its own", |v| !v.node.hidden_addresses.is_empty());
+    assert!(v.node.hidden_addresses[0].0 == "tor" && v.node.hidden_addresses[0].1.contains(".onion") && v.node.hidden_addresses[0].1 != onion);
     c.save(c.settings.with(crate::settings::Change { route: Some(Route::Tor), remote: Some(onion), ..Default::default() }).unwrap()).unwrap();
     let (words, ask) = c.desk.words().unwrap();
     c.desk.check_words(&ask.map(|i| words[i].clone())).unwrap();
     c.desk.create(PW).unwrap();
     let v = until(&mut c, "a balance through Tor", |v| v.node.phase == Phase::Synced && v.balance.is_some());
-    assert!(v.node.remote && v.node.address.is_none());
+    assert!(v.node.remote && v.node.address.is_none() && v.node.hidden_addresses.is_empty());
     // Only the program for Tor runs, and no socket of it could reach a
     // peer: it has none for UDP, which the network of nodes uses.
     let id = c.runner.as_ref().unwrap().id().unwrap();

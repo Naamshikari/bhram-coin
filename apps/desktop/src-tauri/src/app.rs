@@ -325,11 +325,14 @@ impl Core {
     }
 
     pub fn save(&mut self, next: Settings) -> Result<(), String> {
-        let network = |s: &Settings| (s.route, s.proxy.clone(), s.remote.clone(), s.peers.clone(), s.helping, s.open_waiting);
+        let network = |s: &Settings| (s.route, s.proxy.clone(), s.remote.clone(), s.peers.clone(), s.helping, s.open_waiting, s.visitors.clone());
         if next.hidden() && next.route != self.settings.route && !self.can_hide() {
             return Err("This copy cannot reach Tor or Nym. Your connection was not changed.".into());
         }
         let reconnect = self.held || network(&next) != network(&self.settings);
+        if !next.visitors.is_empty() && !self.runner.as_ref().is_some_and(Runner::has_route) {
+            return Err("The program for Tor and Nym is missing from this installation. Install BHRAM again.".into());
+        }
         self.store.save(&next)?;
         self.held = false;
         self.settings = next;
@@ -439,6 +442,8 @@ impl Core {
         if let Some(t) = &self.no_network {
             v.node = NodeView { phase: Phase::Nonet, message: Some(t.clone()), helping: self.settings.helping, ..Default::default() };
         }
+        v.node.visitors = self.settings.visitors.iter().filter_map(|r| serde_json::to_value(r).ok()?.as_str().map(str::to_owned)).collect();
+        v.node.hidden_addresses = crate::link::hidden_addresses(&self.node_dir, &self.settings);
         v.update = self.updates.clone();
         v.ready = READY.on(&self.parts);
         v.ready.nym &= self.can_hide();

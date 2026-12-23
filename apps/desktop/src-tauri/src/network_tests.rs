@@ -127,6 +127,8 @@ fn every_part_works() {
     let d = tempfile::tempdir().unwrap();
     let mut a = start(d.path());
     let me = wallet(&mut a);
+    // Nobody touches this window for longer than the lock allows.
+    a.settings.lock_after_minutes = 0;
     a.found(PW).unwrap();
     until(&mut [&mut a], "the first blocks", |v| v[0].node.height > 0 && has(&v[0]).is_some());
     a.desk.faucet(link::FAUCET).unwrap();
@@ -138,7 +140,9 @@ fn every_part_works() {
         let d = a.prepare(&act).unwrap_or_else(|e| panic!("{what}: {e}"));
         let p = a.confirm(&d.draft).unwrap_or_else(|e| panic!("{what}: {e}"));
         let v = until(&mut [a], what, |v| state(&v[0], &p.id) == Some(PaymentState::Final));
-        eprintln!("{what}: {} s", begun.elapsed().as_secs());
+        let look = Instant::now();
+        a.tick();
+        eprintln!("{what}: {} s; one look at everything takes {} ms", begun.elapsed().as_secs(), look.elapsed().as_millis());
         (d, v.into_iter().next().unwrap())
     }
     let hidden = |v: &View| v.hidden.as_ref().map_or(0, |h| h.balance.0);

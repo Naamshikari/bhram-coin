@@ -124,9 +124,11 @@ pub fn node_config(s: &Settings, api: u16) -> String {
         "# Written by the BHRAM app at every start.\n\
          [network]\nlisten = [{listen}]\nseeds = [{}]\nmax_inbound = {inbound}\n\
          [api]\nlisten = \"127.0.0.1:{api}\"\n\
-         [route]\nopen_waiting = {}\n",
+         [route]\nopen_waiting = {}\nvisitors = {}\n",
         seeds.join(", "),
-        s.open_waiting
+        s.open_waiting,
+        // Written as TOML writes them too: ["tor","nym"].
+        serde_json::json!(s.visitors)
     )
 }
 
@@ -141,6 +143,15 @@ pub fn prepare_route(dir: &Path, s: &Settings, api: u16) -> Result<Vec<String>, 
     let at = route_dir(dir);
     write_atomic(&at.join("config.json"), c.to_string().as_bytes()).map_err(|e| format!("The settings for Tor and Nym could not be saved: {e}"))?;
     Ok(vec!["run".into(), "--dir".into(), at.display().to_string(), "--stop-with-stdin".into()])
+}
+
+/// Where others reach this node by the ways that are on; the same for as
+/// long as the node's folder lasts. Empty until Tor or Nym is ready.
+pub fn hidden_addresses(dir: &Path, s: &Settings) -> Vec<(String, String)> {
+    let read = |way: &str| std::fs::read_to_string(route_dir(dir).join(format!("{way}-address"))).ok().map(|t| t.trim().to_string());
+    [(crate::settings::Route::Tor, "tor"), (crate::settings::Route::Nym, "nym")].into_iter()
+        .filter(|(r, _)| s.visitors.contains(r) && !s.away())
+        .filter_map(|(_, way)| Some((way.to_string(), read(way).filter(|t| !t.is_empty() && t.len() < 300)?))).collect()
 }
 
 fn unlock_file(dir: &Path) -> Option<PathBuf> {
@@ -273,6 +284,9 @@ mod tests {
         assert!(off.contains("max_inbound = 4") && off.contains("0.0.0.0:0"));
         assert!(off.contains(r#"seeds = ["ab@h.example:1", "cd@[::1]:2"]"#));
         assert!(off.contains(r#"listen = "127.0.0.1:8655""#), "never reachable from outside");
+        assert!(off.contains("visitors = []"));
+        s.visitors = vec![crate::settings::Route::Tor, crate::settings::Route::Nym];
+        assert!(node_config(&s, 1).contains("visitors = [\"tor\",\"nym\"]"));
         s.helping = true;
         assert!(node_config(&s, 1).contains("max_inbound = 32"));
         let six = std::net::UdpSocket::bind("[::]:0").is_ok();

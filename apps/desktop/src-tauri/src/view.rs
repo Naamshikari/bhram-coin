@@ -104,6 +104,9 @@ pub struct NodeView {
     pub address: Option<String>,
     /// Someone else's node is asked instead of running one here.
     pub remote: bool,
+    /// Which ways, "tor" and "nym", others may come by, and where.
+    pub visitors: Vec<String>,
+    pub hidden_addresses: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

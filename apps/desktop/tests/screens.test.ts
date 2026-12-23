@@ -150,6 +150,18 @@ test("Tor asks for a node inside Tor, and going back into the open asks first", 
   assert.equal(await way.inputValue(), "direct");
 }));
 
+test("others reach the node by Tor or Nym only after the person says so", () => open("wallet=open&pays=1&all=1", async (p) => {
+  await go(p, "Nodes");
+  const s = p.getByLabel("Let others reach my node by Tor or Nym");
+  assert.equal(await s.inputValue(), "", "off at first");
+  await p.getByText("They can read the chain and send payments, nothing of yours.").waitFor();
+  await s.selectOption({ label: "By both" });
+  await p.getByText("Your node's Tor address").waitFor();
+  await p.getByText("Nym is getting ready.").waitFor();
+  await s.selectOption({ label: "Off" });
+  await p.getByText("Your node's Tor address").waitFor({ state: "detached" });
+}));
+
 test("a note that was copied can only be refused", () => open("wallet=open&pays=1&all=1", async (p) => {
   await go(p, "Offline");
   await p.getByRole("button", { name: "Accept", exact: true }).click();

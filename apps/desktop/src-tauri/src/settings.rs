@@ -25,6 +25,8 @@ pub struct Settings {
     /// Back on the normal route: also send those payments openly that were
     /// given to Tor or Nym and are not final yet.
     pub open_waiting: bool,
+    /// The ways, Tor or Nym, by which others may ask this node.
+    pub visitors: Vec<Route>,
     pub peers: Vec<String>,
     pub zoom: u16,
     pub lock_after_minutes: u16,
@@ -40,6 +42,7 @@ impl Default for Settings {
             proxy: String::new(),
             remote: String::new(),
             open_waiting: false,
+            visitors: Vec::new(),
             peers: Vec::new(),
             zoom: 100,
             lock_after_minutes: 15,
@@ -57,6 +60,7 @@ pub struct Change {
     pub proxy: Option<String>,
     pub remote: Option<String>,
     pub open_waiting: Option<bool>,
+    pub visitors: Option<Vec<Route>>,
     pub peers: Option<Vec<String>>,
     pub zoom: Option<u16>,
     pub lock_after_minutes: Option<u16>,
@@ -155,6 +159,9 @@ impl Settings {
         if let Some(v) = c.open_waiting {
             s.open_waiting = v;
         }
+        if let Some(v) = c.visitors {
+            s.visitors = v;
+        }
         if let Some(v) = c.route {
             s.route = v;
         }
@@ -184,6 +191,9 @@ impl Settings {
             Route::Direct => {}
             Route::Proxy => check_remote(&self.remote)?,
             way => check_hidden(way, &self.remote)?,
+        }
+        if ![&[][..], &[Route::Tor], &[Route::Nym], &[Route::Tor, Route::Nym]].contains(&self.visitors.as_slice()) {
+            return Err("Others can reach your node by Tor, by Nym or by both.".into());
         }
         if self.peers.len() > MAX_PEERS {
             return Err(format!("At most {MAX_PEERS} computers can be listed."));
@@ -326,5 +336,9 @@ mod tests {
     #[test]
     fn unknown_changes_are_refused() {
         assert!(serde_json::from_str::<Change>("{\"helping\":true}").is_err());
+        let visit = |v: Vec<Route>| Settings::default().with(Change { visitors: Some(v), ..Default::default() });
+        assert_eq!(visit(vec![Route::Tor]).unwrap().visitors, [Route::Tor]);
+        assert!(Settings::default().visitors.is_empty(), "off at first");
+        for bad in [vec![Route::Direct], vec![Route::Proxy], vec![Route::Tor, Route::Tor]] { assert!(visit(bad).is_err()); }
     }
 }
