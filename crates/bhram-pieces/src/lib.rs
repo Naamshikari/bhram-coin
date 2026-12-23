@@ -21,7 +21,7 @@ mod error;
 mod restore;
 mod seal;
 
-pub use assign::{columns_of, load, COPIES};
+pub use assign::{base, columns_of, load, COPIES};
 pub use code::{cut, COLUMNS, DATA};
 pub use error::{Error, Result};
 pub use restore::{repair, restore, Restored};

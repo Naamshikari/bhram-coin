@@ -72,7 +72,8 @@ impl Ledger {
         let (epoch_opened_ms, min_bond) = (r.u64()?, r.u64()?);
         let (old_min_bond, raised_ms) = (r.u64()?, r.u64()?);
         let seed = r.option()?;
-        let (duty_stake, duty_stake_before, proofs_from) = (r.u64()?, r.u64()?, r.u64()?);
+        let duty_stake = r.u64()?;
+        let (load_base_next, load_base, proofs_from) = (r.u64()?, r.u64()?, r.u64()?);
         let (faucet_block, evidence_block) = (r.u64()?, r.u32()?);
         let (module_notes, free_module_txs, verify_units) = (r.u32()?, r.u32()?, r.u32()?);
         let totals = Totals::decode(r)?;
@@ -106,7 +107,8 @@ impl Ledger {
             raised_ms,
             seed,
             duty_stake,
-            duty_stake_before,
+            load_base_next,
+            load_base,
             proofs_from,
             totals,
             notes: Table::read(r)?,

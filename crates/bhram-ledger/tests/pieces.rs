@@ -159,24 +159,27 @@ fn how_much_a_stake_keeps() {
     assert_eq!(c.ledger.duty_load(&ids[1]), Some(32));
     c.until_epoch(c.ledger.epoch() + 1);
     assert_eq!(c.ledger.duty_load(&ids[0]), Some(32));
-    // 10 of 310 of 768 columns are 24.8.
-    assert_eq!(c.ledger.duty_load(&ids[1]), Some(32));
+    assert_eq!(c.ledger.duty_load(&ids[1]), Some(32), "too few to share");
     let k = key(3, 9);
-    c.fund(&k, 9);
-    let p = Payload::Stake {
-        owner: k.commit(),
-        amount: bhram(800),
-    };
-    let tx = c.act(&k, p, &[], &[]);
-    c.block(MIN_BLOCK_MS, &[tx]);
+    c.fund(&k, 7);
     let now = c.ledger.epoch();
+    for _ in 0..60 {
+        let p = Payload::Stake {
+            owner: k.commit(),
+            amount: bhram(10),
+        };
+        let tx = c.act(&k, p, &[], &[]);
+        c.block(MIN_BLOCK_MS, &[tx]);
+    }
+    assert_eq!(c.ledger.epoch(), now);
     c.until_epoch(now + 1);
     assert_eq!(c.ledger.duty_load(&ids[1]), Some(32), "an epoch of grace");
     c.until_epoch(now + 2);
-    // 10 of 1,110: 6.9 columns.
-    assert_eq!(c.ledger.duty_load(&ids[1]), Some(8));
+    // 61 small ones: 12.6 columns each. The large one keeps everything.
+    assert_eq!(c.ledger.duty_load(&ids[1]), Some(16));
+    assert_eq!(c.ledger.duty_load(&ids[0]), Some(32));
     let e = c.ledger.epoch_of(1).unwrap();
-    assert_eq!(e.columns_of(&ids[1], 8), e.columns_of(&ids[1], 32)[..8]);
+    assert_eq!(e.columns_of(&ids[1], 16), e.columns_of(&ids[1], 32)[..16]);
     assert_eq!(c.ledger.duty_load(&Hash32([1; 32])), None);
 }
 

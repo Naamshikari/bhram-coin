@@ -61,8 +61,9 @@ seven hashes beside it.
 ## 4. Who keeps what
 
 - **How many**: a stake's share of 8 x 96 columns, rounded up to a power of
-  two, at most 32 (`load`). So all members together keep at least 8 copies as
-  long as no stake is above a 24th; above that a stake simply has everything.
+  two, at most 32 (`load`). A stake above a 24th of all keeps everything and is
+  left out when the shares are worked out (`base`), so the others promise 8
+  copies without it: one machine is one copy however rich it is.
 - **Which**: the first ones of the member's own random order for that epoch
   (`columns_of`). The order comes from the stake's id and the hashes of the
   epoch's blocks, known only when it is over.
@@ -85,6 +86,37 @@ copies.
 chance that one epoch cannot be restored is about 10^-88 if half are gone,
 10^-23 if 80% are gone, 6 in a million if 90% are gone (over a year of hourly
 epochs: 5% that at least one is lost), and about one in two if 95% are gone.
+
+**When somebody silences chosen members.** Who keeps what is public, so an
+attacker can aim. Simulated: he takes out members with a third of all stake,
+always the column that is cheapest to wipe out next; of the rest some have
+quietly deleted everything. Least number of columns left in 60 runs (150 in the
+last rows); 32 are needed:
+
+| Members | nobody lazy | 30% lazy | 50% lazy | 70% lazy |
+|---|---|---|---|---|
+| 50 equal | 88 | 86 | 74 | 58 |
+| 100 equal | 83 | 81 | 76 | 52 |
+| 768 equal (worst count) | 49 | 48 | 49 | 46 |
+| 1,000 equal | 51 | 50 | 50 | 50 |
+| 300, stakes by a Pareto law, exponent 2 | 76 | 32 | 77 | |
+| 300, exponent 1.5 (some very large) | 32 | 63 | **15** | |
+
+With 768 equal members 40% silenced leave 43, half leave 34, and at 60% (26 left)
+an epoch can be lost. **The weak case is very uneven stake:** if the small ones
+together are less than a third and all silenced, everything hangs on whether the
+few large ones kept their full copies. Before large stakes were left out of the
+count, exponent 1.2 went down to 24 in 60 runs; now it stayed at 32 in 150, that
+is, one full copy. No placement by stake cures that one owner has most of it.
+
+**Placing anew** needs no message: when members leave, the shares of the others
+grow, their loads double, and they have one epoch to fetch.
+
+**An honest member does not fail because others withhold.** Who has its columns
+answers from its own disk and needs nobody. Only who is new, or whose load has just
+doubled, must fetch; it needs one honest keeper of the column or any 32 columns.
+If it gets neither, it loses that epoch's pay and nothing else: the storage duty
+never punishes.
 
 ## 5. The question
 
@@ -125,9 +157,9 @@ proof system. **Not yet wired into the ledger**, see section 11.
    it does not use day to day, and claims a hash over every value the check
    computed until it accepted or refused.
 3. The next seed picks one claim in sixteen. Its maker shows the proof (its hash
-   is on the chain), every node repeats the check. A false claim, or none, costs
-   48 epochs of duty pay. A lie saves less than one epoch's pay and costs three
-   on average.
+   is on the chain), every node repeats the check. A false claim, or one not
+   shown, costs 48 epochs of duty pay. Who could not get the proof makes no claim
+   and loses only that epoch's pay: others who withhold can cost no more.
 4. If a damaged proof is accepted or a sound one refused, that is an **alarm**
    about the verifier, not about the member. It goes to the module's stop rule.
 
@@ -136,6 +168,29 @@ only by checking. It cannot be so: the draw is public, so everybody can work out
 which items are damaged, and a lazy member would know the right yes or no
 without work. A secret planter would have to be trusted. So the claim is not the
 verdict but the values on the way, different for every member.
+
+**Nothing to copy.** The hash begins with a key made of the seed and the member's
+id. An outside reviewer asked for this, and the first version lacked it: everybody
+who drew the same undamaged proof had the same hash, so one could give it to all,
+or keep it from the day of the payment. Now a copier needs every value of the
+check, not one hash. Members run by one person can still share that work.
+
+**Does skipping pay?** Skipping pays if the check costs more than a lie loses. A
+lie is found with certainty when picked, so the rate of planted faults does not
+enter; the loss is 48/16 = 3 epochs of duty pay.
+
+- Cost [C]: 17 to 25 ms on a computer (FOLD-CHOICE.md, another proof system than
+  today's pool). Taken ten times slower for the cheapest board, 0.25 s at 10 W are
+  0.7 millionths of a kWh; at 0.30 dollars per kWh 0.0000002 dollars, and 160 KB
+  of download.
+- Loss [C]: in the first year with a full pool about 310 BHRAM an hour go to the
+  duty. With 100 million staked, the smallest stake of 10 BHRAM gets 0.000031 an
+  hour, so a lie costs it 0.000093 BHRAM.
+- So checking is the better choice for the smallest stake while a BHRAM is worth
+  more than about 0.002 dollars, and for a stake of 1,000 above 0.00002. Below
+  that, and in the first epochs with a small pool, it is not, and only goodwill
+  makes people check. Download is left out, it costs many people nothing extra.
+  Emission falls with the years and the border rises with it.
 
 An alarm is only as good as the proof format is strict: if any byte of a proof
 may change without harm, a planted fault there raises a false alarm and would
@@ -157,7 +212,7 @@ every single changed byte of a real proof is refused.
 |---|---|
 | **One disk for many stakes** | Works, and nothing on a chain can tell. It earns nothing more, since pay and load both go by stake. The harm: copies counted as eight may be fewer real ones. Whoever holds a part `a` of all stake can fake at most that part. |
 | **Fetching on demand** | Works. A cell is 256 bytes and there is a whole epoch to fetch it. If everybody did it, nobody would have it, nobody could answer and nobody would be paid, so some must keep it; who, the rule cannot say. Honest nodes should hand out whole columns and not single cells that are being asked for right now; that makes it dearer, not impossible. Real proof of separate copies needs slow sealing as in Filecoin: heavy hardware, against "everybody can take part". Not taken. |
-| **Withholding** | Whoever keeps 32 columns of an epoch among them can restore it, so an attacker must stop 65 of 96 columns, each with about 8 keepers. Below 80% of the stake that is hopeless [C]. It gains no pay (section 6). It can annoy: a refused cell costs somebody the pay of one epoch. |
+| **Withholding** | Whoever keeps 32 columns of an epoch among them can restore it, so an attacker must stop 65 of 96 columns, each with about 8 keepers. With a third of the stake it failed in every run with even stakes (section 4). It gains no pay (section 6). It can annoy: a refused cell costs somebody the pay of one epoch. |
 | **Choosing a stake's id to get certain columns** | For one past epoch possible, for all of them not. It takes nothing from the honest keepers. |
 | **Copying an answer from the mempool** | Useful only to a stake with the same question. |
 | **Keeping answers out of blocks** | Needs the leaders of a whole epoch. Gains nothing any more. |

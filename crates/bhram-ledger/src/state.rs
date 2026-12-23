@@ -224,11 +224,12 @@ pub struct Ledger {
     pub(crate) raised_ms: u64,
     /// Where this epoch's duty questions come from; none in the first.
     pub(crate) seed: Option<Hash32>,
-    /// Stake on duty when this epoch opened, and when the one before did.
-    /// The first one divides the pay. The second says how many columns a
-    /// stake must keep, so everybody has an epoch to fetch more.
+    /// Stake on duty when this epoch opened: it divides the pay.
     pub(crate) duty_stake: u64,
-    pub(crate) duty_stake_before: u64,
+    /// What loads are measured by ([`bhram_pieces::base`]) from the next
+    /// epoch on, and in this one: everybody has an epoch to fetch more.
+    pub(crate) load_base_next: u64,
+    pub(crate) load_base: u64,
     /// First height of the oldest epoch whose raw proofs are still kept.
     pub(crate) proofs_from: u64,
     pub(crate) totals: Totals,
@@ -435,7 +436,8 @@ impl Ledger {
             raised_ms: 0,
             seed: None,
             duty_stake: 0,
-            duty_stake_before: 0,
+            load_base_next: 0,
+            load_base: 0,
             proofs_from: 1,
             totals: Totals::default(),
             notes: Table::new(),
@@ -610,7 +612,7 @@ impl Ledger {
     /// [`EpochRecord::columns_of`] says. `None` for an unknown stake.
     pub fn duty_load(&self, stake: &Hash32) -> Option<usize> {
         let s = self.stakes.get(stake)?;
-        Some(load(s.amount, self.duty_stake_before))
+        Some(load(s.amount, self.load_base))
     }
     /// The first height whose raw proofs members still keep.
     pub fn proofs_kept_from(&self) -> u64 {
@@ -1168,7 +1170,8 @@ impl Ledger {
         self.raised_ms.encode(o);
         put_option(o, &self.seed);
         self.duty_stake.encode(o);
-        self.duty_stake_before.encode(o);
+        self.load_base_next.encode(o);
+        self.load_base.encode(o);
         self.proofs_from.encode(o);
         self.faucet_block.encode(o);
         self.evidence_block.encode(o);

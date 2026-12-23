@@ -68,13 +68,20 @@ impl Task {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trace {
     pub accepted: bool,
-    /// Over every value from the first to the deciding one, in the order
-    /// the specification names, so that two independent verifiers agree.
+    /// A hash, begun with the member's [`key`], over every value from the
+    /// first to the deciding one, in the order the specification names, so
+    /// that two independent verifiers agree. Without the key, everybody
+    /// who drew the same undamaged proof would have the same hash, and one
+    /// could hand it to all others or keep it from the day of the payment.
     pub values: Hash32,
 }
 /// A proof verifier that says what it computed. It must not use a cache.
 pub trait Examiner {
-    fn examine(&self, statement: &[u8], proof: &[u8]) -> Trace;
+    fn examine(&self, key: &Hash32, statement: &[u8], proof: &[u8]) -> Trace;
+}
+/// What this member's trace begins with.
+pub fn key(seed: &Hash32, member: &Hash32) -> Hash32 {
+    Hash32(tagged_hash("check-key", &[&seed.0, &member.0]))
 }
 
 /// What the member puts on the chain.
@@ -114,7 +121,7 @@ pub fn judge(
     (statement, proof): (&[u8], &[u8]),
     claimed: &Hash32,
 ) -> Judged {
-    let trace = by.examine(statement, &task.plant(proof));
+    let trace = by.examine(&key(seed, member), statement, &task.plant(proof));
     Judged {
         honest: claim(seed, member, &trace) == *claimed,
         alarm: trace.accepted == task.fault.is_some(),
@@ -141,9 +148,9 @@ mod tests {
         out
     }
     impl Examiner for Toy {
-        fn examine(&self, statement: &[u8], proof: &[u8]) -> Trace {
+        fn examine(&self, key: &Hash32, statement: &[u8], proof: &[u8]) -> Trace {
             let mut want = tagged_hash("toy", &[statement]);
-            let mut values = tagged_hash("toy-trace", &[&want]);
+            let mut values = tagged_hash("toy-trace", &[&key.0, &want]);
             let mut accepted = proof.len() == 32 * LINKS;
             for link in proof.chunks(32) {
                 values = tagged_hash("toy-trace", &[&values, link]);
@@ -174,7 +181,7 @@ mod tests {
             let t = Task::draw(&seed, &m, 1).unwrap();
             planted += u32::from(t.fault.is_some());
             assert_eq!(t.fault.is_some(), t.plant(&proof) != proof);
-            let c = claim(&seed, &m, &toy.examine(&statement, &t.plant(&proof)));
+            let c = claim(&seed, &m, &toy.examine(&key(&seed, &m), &statement, &t.plant(&proof)));
             let work = (&statement[..], &proof[..]);
             let j = judge(&toy, &seed, &m, &t, work, &c);
             assert_eq!(
@@ -197,6 +204,17 @@ mod tests {
         assert!(Task::draw(&seed, &id(1), 0).is_none());
     }
 
+    /// The same undamaged proof gives each member another trace.
+    #[test]
+    fn a_trace_is_no_use_to_another_member() {
+        let toy = Toy { blind: false };
+        let seed = id(1 << 43);
+        let trace = |m| toy.examine(&key(&seed, &id(m)), b"x", &prove(b"x"));
+        assert!(trace(1).accepted && trace(2).accepted);
+        assert_ne!(trace(1).values, trace(2).values);
+        assert_ne!(key(&seed, &id(1)), key(&id(1), &id(1)));
+    }
+
     #[test]
     fn a_verifier_that_misses_faults_raises_the_alarm() {
         let blind = Toy { blind: true };
@@ -206,7 +224,7 @@ mod tests {
             let (m, statement) = (id(n), n.to_le_bytes());
             let proof = prove(&statement);
             let t = Task::draw(&seed, &m, 1).unwrap();
-            let c = claim(&seed, &m, &blind.examine(&statement, &t.plant(&proof)));
+            let c = claim(&seed, &m, &blind.examine(&key(&seed, &m), &statement, &t.plant(&proof)));
             let j = judge(&blind, &seed, &m, &t, (&statement[..], &proof[..]), &c);
             assert_eq!((j.honest, j.alarm), (true, t.fault.is_some()));
             alarms += u32::from(j.alarm);

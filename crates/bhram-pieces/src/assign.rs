@@ -12,15 +12,31 @@ use bhram_core::Hash32;
 /// Copies of every column all members together are asked to keep.
 pub const COPIES: u64 = 8;
 
-/// Columns of each epoch a stake must keep: its share of 8 x 96, rounded
-/// up to a power of two. 32 are the whole history, so never more.
+/// What a stake is measured against: all stakes, less those above a 24th
+/// of them. Such a large one keeps everything anyway, and one machine is
+/// one copy however rich it is; the others make the 8 copies without it.
+pub fn base(stakes: impl Iterator<Item = u64> + Clone) -> u64 {
+    let sum = |least: u64| {
+        let few = stakes.clone().filter(|s| *s <= least);
+        few.fold(0u64, u64::saturating_add)
+    };
+    let all = sum(u64::MAX);
+    match sum(all / (COPIES * COLUMNS as u64 / DATA as u64)) {
+        0 => all,
+        small => small,
+    }
+}
+
+/// Columns of each epoch a stake must keep: its share of 8 x 96 by
+/// [`base`], rounded up to a power of two. 32 are the whole history, so
+/// never more.
 ///
 /// By stake and not by head: a crowd of small stakes keeps, and can lose,
 /// no more than one large one, and the work is in step with the pay.
-pub fn load(stake: u64, total: u64) -> usize {
+pub fn load(stake: u64, base: u64) -> usize {
     let all = u128::from(COPIES) * COLUMNS as u128;
     let share = (u128::from(stake) * all)
-        .div_ceil(u128::from(total.max(1)))
+        .div_ceil(u128::from(base.max(1)))
         .clamp(1, DATA as u128);
     // 1 to 32, and 32 is a power of two.
     (share as usize).next_power_of_two()
@@ -69,6 +85,24 @@ mod tests {
         for total in 1..3_000u64 {
             let l = load(1, total) as u64;
             assert!(l == 32 || l * total >= COPIES * 96);
+        }
+    }
+
+    /// However the stake is spread, those without the large ones promise
+    /// eight copies, or each of them keeps everything.
+    #[test]
+    fn large_stakes_do_not_stand_in_for_many() {
+        let of = |s: &[u64]| base(s.iter().copied());
+        assert_eq!(of(&[]), 0);
+        assert_eq!(of(&[5, 5]), 10, "only large ones: all count");
+        assert_eq!(of(&[9_000, 10, 10]), 20);
+        assert_eq!(of(&[u64::MAX, u64::MAX]), u64::MAX);
+        for whale in [1, 1_000, 1_000_000] {
+            let mut stakes = vec![10u64; 500];
+            stakes.push(whale);
+            let b = of(&stakes);
+            assert_eq!(load(10, b), 2);
+            assert_eq!(load(whale, b) == 32, whale > 1);
         }
     }
 

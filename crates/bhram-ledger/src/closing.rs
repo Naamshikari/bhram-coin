@@ -77,8 +77,10 @@ impl Ledger {
             .stakes
             .iter()
             .filter(|(_, s)| s.from_epoch <= self.epoch && s.ready.is_none())
-            .fold(0u64, |sum, (_, s)| sum.saturating_add(s.amount));
-        self.duty_stake_before = std::mem::replace(&mut self.duty_stake, on_duty);
+            .map(|(_, s)| s.amount);
+        let base = bhram_pieces::base(on_duty.clone());
+        self.duty_stake = on_duty.fold(0, u64::saturating_add);
+        self.load_base = std::mem::replace(&mut self.load_base_next, base);
         // An epoch's proofs go once all of them are old enough, that is
         // when the next one opened long enough ago.
         while let Some(next) = self
