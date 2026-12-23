@@ -80,7 +80,7 @@ impl Only {
             c.network.listen = self.listen.clone();
         }
         if !self.seed.is_empty() {
-            c.network.seeds = self.seed.clone();
+            c.network.seeds = config::whole_peers(&self.seed);
         }
         if !self.origin.is_empty() {
             c.api.origins = self.origin.clone();

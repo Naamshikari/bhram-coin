@@ -25,15 +25,26 @@ pub struct Net {
 }
 
 pub fn free_base(n: u16) -> u16 {
-    // A run of free ports for the API and, 1000 higher, for peers.
-    for _ in 0..200 {
+    // A run of free ports for the API and, 1000 higher, for peers. They are
+    // used only later, so other tests of this program must not get them.
+    static TAKEN: std::sync::Mutex<Vec<(u16, u16)>> = std::sync::Mutex::new(Vec::new());
+    let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..2_000 {
         let p = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let base = 10_000 + p % 40_000;
+        // Both runs of this one against both runs of every earlier one.
+        let clash = |(b, m): &(u16, u16)| {
+            [base, base + 1000].iter().any(|x| [*b, *b + 1000].iter().any(|y| *x < *y + *m && *y < *x + n))
+        };
+        if taken.iter().any(clash) {
+            continue;
+        }
         let ok = (0..n).all(|i| {
             TcpListener::bind(("127.0.0.1", base + i)).is_ok()
                 && std::net::UdpSocket::bind(("127.0.0.1", base + 1000 + i)).is_ok()
         });
         if ok {
+            taken.push((base, n));
             return base;
         }
     }

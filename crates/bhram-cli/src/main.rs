@@ -520,7 +520,7 @@ impl App {
         let x = block_on(self.w.confirm(&p.draft))?;
         if x.joint.is_some() {
             let t = self.w.joint_text(x.id)?;
-            return self.show(&t, |t| format!("Nothing was sent. The other wallet has to sign it within a day:\n{t}"));
+            return self.show(&t, |t| format!("Nothing was sent. The other wallet has to sign it within 23 hours:\n{t}"));
         }
         self.follow(x.id, go)
     }

@@ -83,7 +83,7 @@ export function safe(ctx: Ctx): Screen {
       dialog("Move with both keys", (shut) => {
         const p = problem();
         return [h("p", { class: "lead" }, `All ${amount(s.amount)} BHRAM go to`), addressBlock(to.input.value.trim()),
-          h("p", null, "The other wallet of this vault has to sign as well, on its own device, within 24 hours."),
+          h("p", null, "The other wallet of this vault has to sign as well, on its own device, within 23 hours."),
           h("dl", { class: "facts" }, h("div", null, h("dt", null, "Fee"), h("dd", null, `${amount(d.fee)} BHRAM`))), p.el,
           h("div", { class: "actions" }, button("Sign", "primary", async () => {
             const paid = await call("confirm", { draft: d.draft });

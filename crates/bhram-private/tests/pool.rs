@@ -418,7 +418,7 @@ fn nothing_can_be_changed_in_transit() {
         "height limit",
         before,
         &Tx {
-            valid_until: 501,
+            valid_until_ms: 501,
             ..pay.clone()
         },
         bad,
