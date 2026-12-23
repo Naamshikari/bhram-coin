@@ -14,7 +14,8 @@ contract Auction<Lot> {
 
   create(seller: Key, least: Amount<BHRAM>, end: Time, lot: Coin<Lot>)
     needs least > 0.0 BHRAM
-    needs before(end)
+    // A slip in the date must not lock the lot for ever.
+    needs before(end) and end <= now() + 366 days
     needs value(lot) > amount<Lot>(0)
   {
     leader = seller;
@@ -76,4 +77,8 @@ test "without a bid the lot goes back" {
   wait 1 days;
   call finish();
   expect paid<Lot>(shop) == amount<Lot>(100);
+}
+
+test "an end far away is a slip" {
+  fails create(key("shop"), 1.0 BHRAM, now() + 367 days, amount<Lot>(100));
 }

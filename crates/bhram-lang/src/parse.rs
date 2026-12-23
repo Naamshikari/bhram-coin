@@ -335,13 +335,14 @@ impl<'s> Parser<'s> {
                     self.next();
                     let p = self.param()?;
                     self.sign("=")?;
-                    let value = self.expr()?;
+                    let Claim { expr: value, text } = self.claim()?;
                     self.sign(";")?;
                     c.consts.push(Const {
                         name: p.name,
                         pos: p.pos,
                         ty: p.ty,
                         value,
+                        text,
                     });
                 }
                 "enum" => {
@@ -451,11 +452,7 @@ impl<'s> Parser<'s> {
         let from = self.at;
         let expr = self.expr()?;
         let tokens = self.tokens.get(from..self.at).unwrap_or(&[]);
-        let mut text = crate::format::join(tokens);
-        if text.len() > bhram_vm::MAX_TEXT_BYTES {
-            text = text.chars().take(bhram_vm::MAX_TEXT_BYTES - 3).collect();
-            text.push_str("...");
-        }
+        let text = crate::format::join(tokens);
         Ok(Claim { expr, text })
     }
 

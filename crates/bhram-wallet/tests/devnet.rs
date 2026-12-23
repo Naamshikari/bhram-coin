@@ -42,6 +42,9 @@ fn leads(k: &KeyPair, number: u32, first: u64) -> std::sync::Arc<ChainSecret> {
     MADE.lock().unwrap().entry((k.commit(), number, first)).or_insert_with(|| k.leader_chain(number, first).into()).clone()
 }
 
+/// A secret of 32 bytes.
+const TEA: &[u8] = b"tea with milk, 32 bytes, no less";
+
 fn modules() -> Vec<std::sync::Arc<dyn bhram_ledger::Module>> {
     vec![std::sync::Arc::new(bhram_private::module::PrivatePool), std::sync::Arc::new(bhram_offline::module::Offline::default()),
         std::sync::Arc::new(bhram_programs::Programs), std::sync::Arc::new(bhram_island::module::Islands::new(bhram_island::Params::V1))]
@@ -54,7 +57,7 @@ impl Dev {
     fn new(validators: u8) -> Self {
         let keys: Vec<KeyPair> = (0..validators).map(|i| KeyPair::from_seed(&[100 + i; 32], KeyRole::Validator).unwrap()).collect();
         let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), zone: None, outside: 0, time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
-            .map(|k| GenesisValidator { keys: k.public().clone(), chain: *leads(k, 1, 1).public(), owner: k.commit() }).collect() };
+            .map(|k| GenesisValidator { keys: k.public().clone(), chain: *leads(k, 30_000_000, 1).public(), owner: k.commit() }).collect() };
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
         Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, blocks: vec![], sets,
@@ -372,13 +375,13 @@ fn the_four_locks_on_the_real_ledger() {
 
     // Hashlock: B claims one with the secret, A gets the other back.
     let now = d.0.borrow().now;
-    let t = Template::Hashlock { to: bb.clone(), hash: secret_hash(b"tea"), refund_to: None, refund_at_ms: now + 60_000 };
+    let t = Template::Hashlock { to: bb.clone(), hash: secret_hash(TEA).unwrap(), refund_to: None, refund_at_ms: now + 60_000 };
     act(&mut a, &d, lock(t.clone(), 3 * B));
     act(&mut a, &d, lock(t, 4 * B));
     block_on(b.sync()).unwrap();
     let ours = |w: &W, v: u64| w.notes().unwrap().into_iter().find(|n| n.value == v && n.lock.is_some()).unwrap();
     let claim = ours(&b, 3 * B).id;
-    act(&mut b, &d, open(claim, How::Claim { preimage: hex(b"tea") }));
+    act(&mut b, &d, open(claim, How::Claim { preimage: hex(TEA) }));
     d.mine_after(60_000);
     block_on(a.sync()).unwrap();
     let back = ours(&a, 4 * B);

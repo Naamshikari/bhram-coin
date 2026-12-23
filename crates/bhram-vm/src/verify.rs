@@ -47,6 +47,11 @@ pub struct Bounds {
     pub cells: u64,
     pub effects: u8,
     pub depth: usize,
+    /// Most payments and changes of map entries of one call. A call that
+    /// needs more than the limits allow stops, so this is for the
+    /// compiler to warn about; the network does not refuse the code.
+    pub payments: u64,
+    pub writes: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +118,8 @@ struct Fun<'p> {
     done: &'p [Bounds],
     out: Bounds,
     instr: usize,
+    /// Payments and map changes so far on the worst way.
+    many: (u64, u64),
 }
 
 /// Check a whole package. Returns the bounds of `create` and of each
@@ -159,6 +166,7 @@ fn check_type(p: &Package, sizes: &Sizes, t: &Type, linear: bool) -> Check<()> {
         Type::Right(a) if !is_own(p, *a) => return Err("only an own asset has a mint right"),
         Type::Enum(i) if usize::from(*i) >= p.enums.len() => return Err("unknown enum"),
         Type::List(t, _) => check_type(p, sizes, t, false)?,
+        Type::Bytes(n) if !(1..=MAX_BYTES).contains(n) => return Err("bytes are 1 to 1024 long"),
         _ => {}
     }
     let m = sizes.measure(t);
@@ -185,6 +193,10 @@ fn declarations(p: &Package, sizes: &Sizes) -> Check<()> {
         distinct(e.variants.iter())?;
     }
     for s in &p.structs {
+        // Its values would take no bytes and so cost nothing to load.
+        if s.fields.is_empty() {
+            return Err("a struct needs a field");
+        }
         distinct(s.fields.iter().map(|f| &f.name))?;
         for f in &s.fields {
             check_type(p, sizes, &f.ty, false)?;
@@ -204,6 +216,13 @@ fn declarations(p: &Package, sizes: &Sizes) -> Check<()> {
         Asset::Native => None,
         Asset::Own { symbol: n, .. } | Asset::Param { name: n } => Some(n),
     }))?;
+    let native = |a: &Asset| match a {
+        Asset::Native => false,
+        Asset::Own { symbol: n, .. } | Asset::Param { name: n } => n.eq_ignore_ascii_case("BHRAM"),
+    };
+    if p.assets.iter().any(native) {
+        return Err("only BHRAM itself is called BHRAM");
+    }
     distinct(
         p.terms
             .iter()
@@ -254,6 +273,9 @@ fn declarations(p: &Package, sizes: &Sizes) -> Check<()> {
         }
     }
     distinct(p.funcs.iter().map(|f| &f.name))?;
+    if p.actions.iter().any(|f| f.name == "create") {
+        return Err("no action is called create");
+    }
     distinct(p.actions.iter().map(|f| &f.name))
 }
 
@@ -294,6 +316,7 @@ impl<'p> Fun<'p> {
             done,
             out: Bounds::default(),
             instr: 0,
+            many: (0, 0),
         }
     }
     fn whole(&mut self) -> Check<Bounds> {
@@ -328,6 +351,7 @@ impl<'p> Fun<'p> {
         }
         let frame = self.cells.iter().fold(0u64, |a, b| a.saturating_add(*b));
         let (cost, ended) = self.block(&f.body)?;
+        (self.out.payments, self.out.writes) = self.many;
         if !ended {
             return Err("the code can run past its end");
         }
@@ -449,9 +473,12 @@ impl<'p> Fun<'p> {
                         return Err("condition must be a Bool");
                     }
                     let before = self.live.clone();
+                    let start = self.many;
                     let (c1, e1) = self.block(yes)?;
+                    let first = std::mem::replace(&mut self.many, start);
                     let after_yes = std::mem::replace(&mut self.live, before);
                     let (c2, e2) = self.block(no)?;
+                    self.many = (self.many.0.max(first.0), self.many.1.max(first.1));
                     match (e1, e2) {
                         (_, true) => self.live = after_yes,
                         (true, false) => {}
@@ -473,7 +500,10 @@ impl<'p> Fun<'p> {
                     }
                     let before = self.live.clone();
                     self.write(*i)?;
+                    let start = std::mem::take(&mut self.many);
                     let (c, ended) = self.block(body)?;
+                    let all = |a: u64, b: u64| a.saturating_add(b.saturating_mul(u64::from(*max)));
+                    self.many = (all(start.0, self.many.0), all(start.1, self.many.1));
                     // Linear values must be as they were, because the
                     // body may run again, or never.
                     let moved = |((t, a), b): ((&&Type, &bool), &bool)| t.linear() && a != b;
@@ -524,6 +554,11 @@ impl<'p> Fun<'p> {
             Op::Paid | Op::PaidFor | Op::Pay | Op::Settle | Op::Burn => effect::PAY,
             _ => 0,
         };
+        match op {
+            Op::Pay | Op::Settle => self.many.0 = self.many.0.saturating_add(1),
+            Op::MapPut | Op::MapDel => self.many.1 = self.many.1.saturating_add(1),
+            _ => {}
+        }
         match (op, regs) {
             (Op::Add | Op::Sub, [r, a, b]) => {
                 need(match (op, self.ty(*r)?, self.data(*a)?, self.data(*b)?) {
@@ -774,6 +809,8 @@ impl<'p> Fun<'p> {
                     need(t == self.ty(*r)?)?;
                     self.write(*r)?;
                 }
+                self.many.0 = self.many.0.saturating_add(b.payments);
+                self.many.1 = self.many.1.saturating_add(b.writes);
                 self.out.effects |= b.effects;
                 self.out.cells = self.out.cells.max(b.cells);
                 self.out.depth = self.out.depth.max(b.depth.saturating_add(1));

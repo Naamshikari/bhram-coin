@@ -94,8 +94,7 @@ impl Http {
     fn ask(&self, path: &str, body: Option<&str>) -> Result<Reply, Unreachable> {
         let Target { base, mut agent, way } = self.to.read().map_err(|_| Unreachable)?.clone().ok_or(Unreachable)?;
         if about_a_payment(path) {
-            let mut b = [0u8; 8];
-            getrandom::fill(&mut b).map_err(|_| Unreachable)?;
+            let b = bhram_random::bytes::<8>().map_err(|_| Unreachable)?;
             agent = way.agent(&format!("{:016x}", u64::from_le_bytes(b))).ok_or(Unreachable)?;
         }
         let url = format!("{base}{path}");

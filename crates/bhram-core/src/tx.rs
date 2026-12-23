@@ -90,6 +90,27 @@ impl Decode for TxOut {
     }
 }
 
+/// Bytes a note takes in the ledger: its id, value, owner and lock.
+pub fn note_bytes(lock: &Option<Lock>) -> u64 {
+    let mut out = Vec::new();
+    put_option(&mut out, lock);
+    (32 + 8 + 32 + out.len()) as u64
+}
+/// The least fee of a transaction that leaves notes of `left` bytes and
+/// removes notes of `removed` bytes. Bytes that stay are paid for, so
+/// filling every node's memory costs more than it is worth to anybody,
+/// and cleaning up is free.
+pub fn state_fee(left: u64, removed: u64) -> u64 {
+    let more = left.saturating_sub(removed);
+    let priced = more.saturating_sub(FREE_STATE_BYTES);
+    MIN_FEE_MICRO.saturating_add(priced.saturating_mul(STATE_BYTE_MICRO))
+}
+/// [`state_fee`] of a transaction that spends `spent`.
+pub fn notes_fee(spent: &[Note], outputs: &[TxOut]) -> u64 {
+    let left = outputs.iter().map(|o| note_bytes(&o.lock)).sum();
+    state_fee(left, spent.iter().map(|n| note_bytes(&n.lock)).sum())
+}
+
 /// Wire numbers of the transaction kinds, see [`TxKind::number`]. The
 /// numbers in [`MODULE_KINDS`] belong to ledger modules and always
 /// decode; any other number without a definition here does not.
@@ -897,8 +918,8 @@ impl Tx {
         for i in &self.inputs {
             if let Unlock::Claim { preimage } = &i.unlock {
                 rule(
-                    (1..=MAX_PREIMAGE_BYTES).contains(&preimage.len()),
-                    "preimage must be 1 to 64 bytes",
+                    preimage.len() == PREIMAGE_BYTES,
+                    "a secret must be 32 bytes",
                 )?;
             }
         }

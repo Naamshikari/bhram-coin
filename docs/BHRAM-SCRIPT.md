@@ -95,7 +95,9 @@ Assets of a contract: `BHRAM`; the assets it declares (`asset`), of which each i
 3. the body;
 4. at `keep;`: every `ensures`, then every `invariant`. At `close;`: every `ensures`, where a held coin counts as 0. The invariants of a closed contract are not checked.
 
-Every path ends with `keep;` (the instance lives on; every held coin must be in its place) or `close;` (it ends; everything must be paid out, burned or retired, and every map must be empty, which the network checks).
+Every path ends with `keep;` (the instance lives on; every held coin must be in its place) or `close;` (it ends; everything must be paid out, burned or retired, entries left in a map can be cleared by anybody afterwards, see section 8).
+
+An invariant speaks only about what the contract keeps: time, signatures and payments are refused in it, because they are true in one call and not in the next.
 
 `ensures` and `invariant` are checked by the network on every call. A broken promise refuses the call; it never happens and is then reported.
 
@@ -121,7 +123,7 @@ Expressions are evaluated left to right, each operand once. `and` and `or` do no
 | `put(c, d);` | d is added to c |
 | `burn(c);` | the money is gone and the supply is smaller |
 | `discard(c);` | ends an empty coin; stops if it is not empty |
-| `retire(r);` | the asset can never be minted again |
+| `retire(r);` | the asset can never be minted again. Every mint right has to be in its place at `keep;`, so this is only possible in a call that ends with `close;` |
 | `settle(o, c);` | pays the debt o; c must be exactly the amount |
 | `push(l, x);` `remove(l, i);` | list; stops when full or absent |
 | `remove(m, k);` | map; stops when absent |
@@ -159,11 +161,15 @@ The library `std.math`, `std.time`, `std.keys` is source text copied into the pa
 
 ## 6. Core
 
-A package is one contract in canonical bytes: format version (u16, now 1), name, enums, structs, assets, terms, state, maps, holds, upgrade path, messages, claims, functions, create, actions. Integers are little-endian of fixed width, lengths u32, texts printable ASCII. A value has exactly one encoding, and only that one is accepted. The package's identity is `SHA3-256` over the bytes with the tag `program-package`.
+A package is one contract in canonical bytes: format version (u16, now 1), name, enums, structs, assets, terms, state, maps, holds, upgrade path, messages, claims, functions, create, actions. Integers are little-endian of fixed width, lengths u32, texts printable ASCII. A value has exactly one encoding, and only that one is accepted. The compiler refuses a promise too long to be shown whole, and writes the value of a constant in the place of its name. It also refuses an action that could make more payments or change more entries than one call may. The package's identity is `SHA3-256` over the bytes with the tag `program-package`.
 
 Code works on numbered registers with fixed types: for an action the terms, state, held values, parameters, then local ones. Instructions are listed with their operands and exact meaning in `crates/bhram-vm/src/code.rs`; the wording there belongs to this document. `If` and `Loop` contain blocks. There are no jumps.
 
 **The verifier** works from the bytes alone. It checks: every type, index and literal; that a register is written before it is read, on every path; that each linear register is filled only when empty and emptied exactly once, that both sides of an `If` and every round of a `Loop` leave them alike, and that none is full when a function or action ends, except held places at `Keep`; that terms do not change; that calls go to earlier functions; that `Mint` has the right of that asset; that nothing follows the end of a path and every path ends; and that the stated effects and cost are exactly its own count.
+
+**Promises are text, and the network does not compare them with the code.** Whoever shows them to a person has to read them back first: `bhram_lang::promises` compiles each text again and finds it in the code before every end of its action, with the values of the start taken before anything changes. If one is not there, none is shown. `bhram_lang::conditions` finds the `needs` in the same way; there may be more than it finds. A function in a promise is marked, because its name proves nothing.
+
+The names `BHRAM` (in any letters) for an asset and `create` for an action, structs without fields, and bytes longer than 1024 are refused.
 
 **The interpreter** repeats the checks on coins with the actual values, and at the end adds up, for each asset: before + brought in + minted = held + paid + burned. The network adds up a third time over all instances and notes.
 
@@ -221,7 +227,7 @@ Kinds: 56 publish, 57 run, 58 upgrade. 59 to 62 are reserved, 63 is reserved for
 
 - The transaction spends at least one BHRAM note, which is why it cannot happen twice. `owner` signs.
 - `deposit` and the asset notes, whose owners all sign, go into the **purse** of the transaction. What programs pay to `owner` goes into the purse too, so one step can use what the step before earned. What is left at the end becomes notes of `owner`.
-- A step is one of: *create* (package, an asset for each open place, lent signatures, arguments), *call* (contract, package, action, optionally the expected change number, lent signatures, arguments), *send* (asset, amount, receiver). Arguments are the encoded values of the parameters; a coin is the amount to take from the purse.
+- A step is one of (*clear* is below under Storage): *create* (package, an asset for each open place, lent signatures, arguments), *call* (contract, package, action, optionally the expected change number, lent signatures, arguments), *send* (asset, amount, receiver). Arguments are the encoded values of the parameters; a coin is the amount to take from the purse.
 - `signed(k)` is true in a step only if k signed the transaction and is in the step's list.
 - `before` must be later than the block's time and at most 7 days after it.
 
@@ -231,13 +237,13 @@ A signer whose address was recovered counts as its new key everywhere here. A lo
 
 **Before signing.** `bhram_programs::preview` tries a run on a copy of the ledger and says what each account would end with; `Preview::guarantees` turns exactly that into the limits to sign. It is a forecast: another call may come first, and then the guarantees refuse the run. `bhram-script args` and `bhram_lang::read_arguments` turn typed values into argument bytes.
 
-**Fees.** At least 0.001 BHRAM + 1 micro-BHRAM per 100 units of cost + 0.02 BHRAM for each asset a new contract makes. Cost is the sum of the actions' costs, 20,000 per step and per transaction, 4 per byte of package, state and arguments, 3,000 per asset note and per send. Fees are divided like all others: 50 % burned, 10 % insurance, 40 % validators. `bhram-script cost` shows them.
+**Fees.** At least 0.001 BHRAM + 1 micro-BHRAM per 100 units of cost + 0.02 BHRAM for each asset a new contract makes. Cost is the sum of the actions' costs, 20,000 per step and per transaction, 4 per byte of package, terms, state and arguments, 12 per cell of terms, state and arguments (all at their largest, except the arguments' bytes), 3,000 per asset note and per send. A run that makes more than four notes beyond those it spends, for whomever, pays 0.00105 BHRAM for each further one; a preview says so before anybody signs. Fees are divided like all others: 50 % burned, 10 % insurance, 40 % validators. `bhram-script cost` shows them.
 
-**Limits.** 100,000 units of cost are one unit of the ledger's checking work, about a millisecond. A transaction may use 60, all programs in a block 150 of the 300 there are for all modules. A refused transaction pays nothing; a proposer therefore stops trying module transactions after 300 units of refused work.
+**Limits.** 100,000 units of cost are one unit of the ledger's checking work, about a millisecond. A transaction may use 60, all programs in a block 150 of the 300 there are for all modules. A refused transaction pays nothing (the other way, that a refused run or publication pays its fee and does nothing else, is written and switched off: `REFUSED_RUNS_PAY` in `bhram-programs`); a proposer therefore stops trying module transactions after 300 units of refused work.
 
-**Storage.** A contract and each map entry lay down 100 micro-BHRAM for each byte they can ever need, plus 200 bytes a record (400 for a contract). It goes back to whoever paid it when the contract closes or the entry is removed. A contract with map entries cannot close.
+**Storage.** A contract and each map entry lay down 100 micro-BHRAM for each byte they can ever need, plus 200 bytes a record (400 for a contract). It goes back to whoever paid it when the contract closes or the entry is removed. A contract that closes with entries left pays out and ends at once; its record stays, marked as ended, and nobody can call it. Anybody can then remove the entries with a *clear* step (contract, up to 64 places in the table); each entry's money goes to who paid it, and with the last one the record and its money go too.
 
-**Records** (values of the module's table; all start with a tag byte): package, its costs, contract, map entry, asset, asset note, work of the current block. A contract holds: format version (1), mode (0, public), package hash, asset ids, state commitment, terms, state, held amounts, change number, number of map entries, deposit, who paid it, announced code. The state commitment is `SHA3-256` with the tag `program-state` over the format byte 1, the terms and the state. Ids: contract = hash of transaction id and step; asset = hash of contract id and place; BHRAM = 32 zero bytes. Every record can be proven from a block header with the ledger's module proof.
+**Records** (values of the module's table; all start with a tag byte): package, its costs, contract, map entry, asset, asset note, work of the current block. A contract holds: format version (1), mode (0 public, 2 ended; 1 is kept for private ones), package hash, asset ids, state commitment, terms, state, held amounts, change number, number of map entries, deposit, who paid it, announced code. The state commitment is `SHA3-256` with the tag `program-state` over the format byte 1, the terms and the state. Ids: contract = hash of transaction id and step; asset = hash of contract id and place; BHRAM = 32 zero bytes. Every record can be proven from a block header with the ledger's module proof.
 
 **Counting again.** While a run is applied, the module keeps its own books of what was placed into and taken out of contracts, deposits and notes, and compares them with the change of each supply and of its own BHRAM. At every epoch it counts all records from the start: BHRAM against its bucket, and each asset's notes and holdings against its supply. A difference stops the block, not only the transaction.
 

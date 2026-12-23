@@ -256,6 +256,8 @@ struct Machine<'p, 'e> {
     out: Outcome,
     limit: u64,
     memory: u64,
+    /// Room each function needs, added up when it is first called.
+    rooms: Vec<Option<u64>>,
 }
 
 /// Run one action. `args` must have the types of its parameters, as
@@ -331,9 +333,11 @@ pub fn run(p: &Package, entry: Entry<'_>, args: Vec<Value>, env: &Env<'_>) -> Re
         },
         limit: f.cost.min(MAX_ACTION_COST),
         memory: 0,
+        rooms: vec![None; p.funcs.len()],
     };
     m.charge(cost::START)?;
-    m.enter(&types)?;
+    let room = m.room(&types);
+    m.enter(room)?;
     let mut frame = Frame { types, slots };
     match m.block(&mut frame, &f.body, 0)? {
         Flow::Keep => {
@@ -416,18 +420,19 @@ impl<'p> Machine<'p, '_> {
         }
         Ok(())
     }
-    /// Reserve room for every register at its largest. Exact and the
-    /// same on every machine.
-    fn enter(&mut self, types: &[&Type]) -> Res<u64> {
-        let n = types
+    /// Every register at its largest. Exact and the same on every machine.
+    fn room(&self, types: &[&Type]) -> u64 {
+        types
             .iter()
-            .fold(0u64, |s, t| s.saturating_add(self.sizes.cells(t)));
-        self.memory = self.memory.saturating_add(n);
+            .fold(0u64, |s, t| s.saturating_add(self.sizes.cells(t)))
+    }
+    fn enter(&mut self, room: u64) -> Res<()> {
+        self.memory = self.memory.saturating_add(room);
         if self.memory > MAX_MEMORY_CELLS {
             return Err(Trap::OutOfMemory);
         }
         self.out.cells = self.out.cells.max(self.memory);
-        Ok(n)
+        Ok(())
     }
 
     fn block(&mut self, f: &mut Frame<'p>, b: &'p Block, calls: usize) -> Res<Flow> {
@@ -825,7 +830,12 @@ impl<'p> Machine<'p, '_> {
         let types = registers(self.p, g, true);
         self.charge(cost::of(Op::Call, 1, types.len(), |_| size))?;
         slots.resize(types.len(), None);
-        let reserved = self.enter(&types)?;
+        let known = self.rooms.get(usize::from(imm)).copied().flatten();
+        let reserved = known.unwrap_or_else(|| self.room(&types));
+        if let Some(r) = self.rooms.get_mut(usize::from(imm)) {
+            *r = Some(reserved);
+        }
+        self.enter(reserved)?;
         let mut inner = Frame { types, slots };
         let Flow::Return(values) = self.block(&mut inner, &g.body, calls + 1)? else {
             return bug("function without a result");

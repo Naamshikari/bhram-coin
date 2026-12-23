@@ -20,6 +20,7 @@ mod shared;
 mod warnings;
 
 use bhram_core::{Address, Decode, Encode, NETWORK_ID};
+use bhram_ledger::params::chain_number;
 use bhram_ledger::{Genesis, GenesisValidator};
 use bhram_store::{ArchiveWriter, StoreError, StoredBlock};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -228,6 +229,10 @@ enum KeysCmd {
         /// Address that owns the bond and receives the earnings.
         #[arg(long)]
         owner: String,
+        /// When the network starts, in minutes since 1970. All cards of one
+        /// network need the same. Without it: now, for a network of one.
+        #[arg(long, value_name = "MINUTES")]
+        start: Option<u32>,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
         #[command(flatten)]
@@ -375,18 +380,19 @@ fn run(cli: Cli) -> Res {
                 println!("validator  {}", k.ok_or("the key was not saved")?.commit());
                 Ok(())
             }
-            KeysCmd::Card { owner, out, pass } => {
+            KeysCmd::Card { owner, start, out, pass } => {
+                let start = start.unwrap_or_else(|| chain_number(api::now_ms()));
                 let owner = Address::from_str(&owner).map_err(text)?;
                 let k = voting_key(&dir, &pass)?;
                 let card = Card {
                     network: NETWORK_ID.into(),
                     keys: hex::encode(k.public().to_bytes()),
-                    chain: hex::encode(k.leader_chain(0, 1).public().to_bytes()),
+                    chain: hex::encode(k.leader_chain(start, 1).public().to_bytes()),
                     owner: owner.to_string(),
                 };
                 let json = serde_json::to_vec_pretty(&card).map_err(text)?;
                 std::fs::write(&out, json).map_err(|e| format!("{}: {e}", out.display()))?;
-                println!("wrote {} (public, safe to share)", out.display());
+                println!("wrote {} (public, safe to share), for a start at minute {start}", out.display());
                 Ok(())
             }
         },
@@ -717,7 +723,7 @@ fn validator(dir: &Path, c: &Client, cmd: ValidatorCmd) -> Res {
                 None => {
                     let s: bhram_rpc::Status = c.get("/v1/status").map_err(text)?;
                     let ahead = bhram_ledger::params::CHAIN_LEAD_HEIGHTS.saturating_add(120);
-                    (0, s.height.saturating_add(ahead))
+                    (chain_number(api::now_ms()), s.height.saturating_add(ahead))
                 }
             };
             report(w.send(
@@ -884,8 +890,14 @@ fn new_genesis(cards: &[PathBuf], epoch_seconds: u64, out: &Path) -> Res {
             owner: Address::from_str(&c.owner).map_err(|e| at(text(e)))?.commit(),
         });
     }
+    // The start is in the cards: with old ones a network started again
+    // would show the same leaders' values as before.
+    let start = validators.first().map_or(0, |v: &GenesisValidator| v.chain.number);
+    if start.saturating_add(24 * 60) < chain_number(api::now_ms()) {
+        return Err("these cards are more than a day old: make them again".into());
+    }
     let g = Genesis {
-        time_ms: api::now_ms(),
+        time_ms: u64::from(start).saturating_mul(60_000),
         epoch_ms: epoch_seconds.saturating_mul(1000),
         validators,
         modules: modules::versions(),

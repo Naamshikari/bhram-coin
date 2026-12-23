@@ -161,7 +161,7 @@ enum Cmd {
     Export { file: PathBuf },
     /// Read a backup file.
     Import { file: PathBuf },
-    /// Hash for a hashlock, from its secret in hex.
+    /// Hash for a hashlock, from its secret: 32 random bytes in hex.
     SecretHash { preimage: String },
     /// Compute known answers on this machine.
     SelfTest,
@@ -707,7 +707,7 @@ fn run(a: Args) -> Res<()> {
         return Ok(());
     }
     if let Cmd::SecretHash { preimage } = &a.cmd {
-        println!("{}", secret_hash(&from_hex(preimage, 1024).map_err(|e| Fail::Other(e.to_string()))?));
+        println!("{}", secret_hash(&from_hex(preimage, 1024).map_err(|e| Fail::Other(e.to_string()))?)?);
         return Ok(());
     }
     let passwords = a.password_file.as_ref().map(|f| {

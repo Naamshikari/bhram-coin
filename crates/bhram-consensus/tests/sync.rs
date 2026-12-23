@@ -34,7 +34,7 @@ struct Chain {
 /// set (its random seed, that is) has changed.
 fn chain() -> Chain {
     let key = Arc::new(KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap());
-    let secret = key.leader_chain(0, 1);
+    let secret = key.leader_chain(30_000_000, 1);
     let genesis = Genesis {
         time_ms: 1_800_000_000_000,
         epoch_ms: 10 * HEARTBEAT_MS,

@@ -22,7 +22,7 @@ pub fn check_json(source: &str) -> Value {
         Err(e) => return error(&e, source),
     };
     let p = &c.package;
-    let state = fees::state_bytes(p);
+    let load = fees::load_cost(p);
     let action = |f: &bhram_vm::Func, assets: u64| {
         let params: Vec<Value> = f
             .params
@@ -35,9 +35,9 @@ pub fn check_json(source: &str) -> Value {
             .iter()
             .fold(0u64, |s, q| s.saturating_add(sizes.measure(&q.ty).bytes));
         let args = usize::try_from(args).unwrap_or(usize::MAX);
-        let all = fees::run_cost(0)
-            .saturating_add(fees::step_cost(c.bytes.len() as u64, state, args))
-            .saturating_add(f.cost);
+        let all = fees::run_cost(fees::notes_needed(p, f))
+            .saturating_add(fees::step_cost(c.bytes.len() as u64, load, args))
+            .saturating_add(fees::call_cost(p, f));
         json!({"name": f.name, "params": params, "cost": f.cost.to_string(),
             "fee": fees::run(all, assets).to_string()})
     };

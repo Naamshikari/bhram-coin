@@ -15,7 +15,8 @@ contract Escrow {
   create(buyer: Key, seller: Key, judge: Key, deadline: Time, pot: Coin<BHRAM>)
     needs value(pot) > 0.0 BHRAM
     needs buyer != seller and judge != buyer and judge != seller
-    needs before(deadline)
+    // A slip in the date must not lock the money for ever.
+    needs before(deadline) and deadline <= now() + 366 days
   {
     keep;
   }
@@ -67,4 +68,8 @@ test "the judge decides" {
 test "nobody is judge in their own case" {
   fails create(key("buyer"), key("seller"), key("seller"), now() + 7 days, 5.0 BHRAM);
   fails create(key("buyer"), key("seller"), key("judge"), now() + 7 days, 0.0 BHRAM);
+}
+
+test "a deadline far away is a slip" {
+  fails create(key("buyer"), key("seller"), key("judge"), now() + 367 days, 5.0 BHRAM);
 }

@@ -3,7 +3,9 @@ language 1;
 // A coin flip for two. The first player hides a number, the second
 // guesses whether it is odd. The hidden number is random only if its
 // owner made it so; a guess against a careless player can be good, but
-// nobody can change their mind or run away with the money.
+// nobody can change their mind or run away with the money: the host's stake
+// stays until the time for a guess is over, or a host could see the right
+// guess coming and leave before it.
 contract Flip {
   enum Phase { Waiting, Guessed }
 
@@ -61,8 +63,9 @@ contract Flip {
     close;
   }
 
+  // Nobody guessed in time. Anyone may send the stake back.
   action cancel()
-    needs phase == Phase.Waiting and signed(host)
+    needs phase == Phase.Waiting and after(join_by)
     ensures paid(host) == stake
   {
     pay(pot, host);
@@ -93,4 +96,15 @@ test "a host who hides loses" {
   fails call show("0123456789abcdef1");
   call timeout();
   expect paid(key("ana")) == 2.0 BHRAM;
+}
+
+test "a host who sees the right guess coming cannot leave" {
+  let host1 = key("host");
+  create(host1, sha3("0123456789abcdef1"), 1.0 BHRAM);
+  fails call cancel() by host1;
+  wait 1 days;
+  fails call guess(key("ana"), true, 1.0 BHRAM);
+  call cancel();
+  expect paid(host1) == 1.0 BHRAM;
+  expect close;
 }

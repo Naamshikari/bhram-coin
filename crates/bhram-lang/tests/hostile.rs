@@ -728,10 +728,22 @@ fn every_rule_of_the_verifier_refuses_its_own_case() {
             p.structs[0].fields.push(field("c", Type::Coin(0)))
         }),
         ("cannot be here", |p| p.maps[0].value = Type::Coin(0)),
+        ("1 to 1024", |p| p.state.push(field("b", Type::Bytes(1_025)))),
+        ("1 to 1024", |p| p.state.push(field("b", Type::Bytes(0)))),
+        ("needs a field", |p| p.structs[0].fields.clear()),
+        ("called BHRAM", |p| {
+            p.assets[2] = Asset::Param {
+                name: "bHRAM".into(),
+            }
+        }),
+        ("called create", |p| p.actions[0].name = "create".into()),
         ("simple value", |p| p.maps[0].key = Type::Bytes(3)),
         ("map values", |p| p.maps[0].value = Type::Bytes(1_024)),
         ("terms or state", |p| {
-            p.state.push(field("b", Type::Bytes(12_290)))
+            for name in ["b", "c"] {
+                p.state
+                    .push(field(name, Type::List(Box::new(Type::Int), 1_023)));
+            }
         }),
         ("nested too deeply", |p| {
             p.structs[0].fields.push(field("s", Type::Struct(0)))
