@@ -109,3 +109,12 @@ Owner's idea, 22 Dec, 19:32: "make each coin in pieces that everybody holds, che
 - Neighbour phones, state 07:35: text and core written (phones2 c398ff3, docs/NEIGHBOUR.md). Needed: the "instead" rule in the offline ledger module; from the node: page hash in blocks, a door for sealed envelopes, answers kept, pool root proof. Until the "instead" rule is in, the app gives no offline note once a slip is signed. Helper's fee: open to the owner.
 - Before a release in the USA: patent US 7,729,204 (Microsoft, acoustic ranging) is listed as active until October 2027; somebody who knows patents must read its claims before the melody is in a public build.
 - Wallet: number of keepers by amount (three of 100 with 33 crooks are all crooked about 1 in 30).
+
+## Owner's decisions, 23 Dec 07:35 (popup)
+1. Emergency lock, offline money not yet claimed: one receiver shown is paid; two shown, nothing goes back to the payer, the money waits for the release. Holds for offline, island and self-naming notes.
+2. Time to claim an offline note: 3 days (was 24 h).
+3. Penalty beside the bond: one note.
+4. A refused contract call pays its small fee.
+5. Neighbour phones help free of charge at the start; no helper's fee is built.
+6. Light one-time keys for public payments (more speed): yes, after everything else is joined and tested.
+7. Small change offline: talk only, he prefers notes split beforehand while online. Nothing is built from the list of 36 ideas before his clear yes.
