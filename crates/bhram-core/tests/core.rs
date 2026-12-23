@@ -550,7 +550,7 @@ fn a_block_whose_body_was_changed_does_not_decode() {
         parent: BlockHash::ZERO,
         time_ms: 1,
         proposer: val(1).commit(),
-        body: Block::body_hash(&None, &txs),
+        body: Block::body_hash(&None, &None, &txs),
         tx_root: Block::tx_root(&txs),
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,

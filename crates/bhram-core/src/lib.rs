@@ -30,7 +30,7 @@ pub use address::Address;
 pub use amount::Amount;
 pub use backup::{BackupKeyPair, BackupPublic, BackupSig};
 pub use block::{
-    Block, BlockHeader, Commit, CommitSig, CommitSigs, OutsideValue, ParentCommit, Vote, VoteKind,
+    Block, BlockHeader, Commit, CommitSig, CommitSigs, ParentCommit, RecordNote, Vote, VoteKind,
 };
 pub use canary::{Canary, CanaryClaim, CanaryScheme};
 pub use chain::{ChainPoint, ChainSecret, LeaderChain};

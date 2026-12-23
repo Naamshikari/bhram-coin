@@ -291,7 +291,7 @@ fn build() -> Value {
         parent: BlockHash([1; 32]),
         time_ms: 1_800_000_000_000,
         proposer: v.commit(),
-        body: Block::body_hash(&parent_commit, &txs_in_block),
+        body: Block::body_hash(&parent_commit, &None, &txs_in_block),
         tx_root: Block::tx_root(&txs_in_block),
         state_root: id(2),
         next_validators: id(3),

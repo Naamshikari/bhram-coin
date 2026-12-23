@@ -364,7 +364,7 @@ impl Chain {
             .map(|h| at(h).header.body)
             .collect();
         let b = at(c.height);
-        let answer = c.answer(&Block::body_bytes(&b.parent_commit, &b.txs), &bodies)?;
+        let answer = c.answer(&Block::body_bytes(&b.parent_commit, &b.record, &b.txs), &bodies)?;
         let p = Payload::DutyAnswer {
             stake,
             epoch: self.ledger.epoch(),

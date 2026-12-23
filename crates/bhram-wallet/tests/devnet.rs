@@ -493,7 +493,7 @@ fn a_lying_node_is_caught() {
         let n = d.0.borrow();
         let (mut b, _) = n.blocks.last().unwrap().clone();
         change(&mut b);
-        b.header.body = Block::body_hash(&b.parent_commit, &b.txs);
+        b.header.body = Block::body_hash(&b.parent_commit, &b.record, &b.txs);
         let v = Vote::sign(&n.keys[0], &n.ledger.genesis_hash(), VoteKind::Precommit, b.header.height, 0, Some(b.hash()), None).unwrap();
         (hx(&b), hx(&Commit::from_votes(b.header.height, 0, b.hash(), [v]).unwrap()))
     };

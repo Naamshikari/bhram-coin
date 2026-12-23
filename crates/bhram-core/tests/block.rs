@@ -25,7 +25,7 @@ fn block(parent_commit: ParentCommit, txs: Vec<Tx>) -> Block {
         parent: BlockHash([1; 32]),
         time_ms: 1,
         proposer: val(1).commit(),
-        body: Block::body_hash(&parent_commit, &txs),
+        body: Block::body_hash(&parent_commit, &None, &txs),
         tx_root: Block::tx_root(&txs),
         state_root: Hash32::ZERO,
         next_validators: Hash32::ZERO,

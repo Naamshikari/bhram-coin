@@ -151,7 +151,7 @@ fn a_block_without_its_raw_proofs_is_not_taken_from_others() {
     tx.proof = ModuleProof::Raw(vec![7; 100]);
     let mut full = (**first).clone();
     full.txs = vec![tx];
-    full.header.body = Block::body_hash(&full.parent_commit, &full.txs);
+    full.header.body = Block::body_hash(&full.parent_commit, &full.record, &full.txs);
     full.header.tx_root = Block::tx_root(&full.txs);
     let pruned = full.pruned();
     assert_eq!(pruned.hash(), full.hash());

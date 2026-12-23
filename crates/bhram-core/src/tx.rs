@@ -113,6 +113,8 @@ pub enum TxKind {
     EmergencyVote,
     BackupTransfer,
     ChainCatchUp,
+    EchoEvidence,
+    LateReport,
     /// A module's kind, by number.
     Module(u8),
 }
@@ -137,6 +139,9 @@ impl TxKind {
             Self::EmergencyVote => 14,
             Self::BackupTransfer => 15,
             Self::ChainCatchUp => 16,
+            // 17 to 19 belong to the law kernel.
+            Self::EchoEvidence => 20,
+            Self::LateReport => 21,
             Self::Module(kind) => kind,
         }
     }
@@ -261,6 +266,13 @@ pub enum Payload {
         kind: u8,
         body: Vec<u8>,
     },
+    /// Two votes of one member for one epoch that echo rival payments
+    /// (S6 of docs/CHRONOFOLD-VOTE.md): encoded `bhram_vote` evidence and
+    /// the two payments. Free and unsigned: the votes are the proof.
+    EchoEvidence(Vec<u8>),
+    /// A report that was left out of its record: the encoded signed vote.
+    /// It pays its member what he would have had. Free and unsigned.
+    LateReport(Vec<u8>),
 }
 
 /// See [`Payload::BackupTransfer`].
@@ -362,6 +374,8 @@ impl Payload {
             Self::BackupTransfer(_) => TxKind::BackupTransfer,
             Self::ChainCatchUp { .. } => TxKind::ChainCatchUp,
             Self::Module { kind, .. } => TxKind::Module(*kind),
+            Self::EchoEvidence(_) => TxKind::EchoEvidence,
+            Self::LateReport(_) => TxKind::LateReport,
         }
     }
     /// Value that leaves the notes for a bond or stake.
@@ -481,7 +495,9 @@ impl Encode for Payload {
                 height.encode(out);
                 value.encode(out);
             }
-            Self::Module { body, .. } => put_bytes(out, body),
+            Self::Module { body, .. } | Self::EchoEvidence(body) | Self::LateReport(body) => {
+                put_bytes(out, body)
+            }
         }
     }
 }
@@ -547,6 +563,8 @@ impl Decode for Payload {
                 height: r.u64()?,
                 value: Decode::decode(r)?,
             },
+            20 => Self::EchoEvidence(r.bytes(MAX_VOTE_PROOF_BYTES, "evidence")?),
+            21 => Self::LateReport(r.bytes(MAX_VOTE_PROOF_BYTES, "report")?),
             kind if MODULE_KINDS.contains(&kind) => Self::Module {
                 kind,
                 body: r.bytes(MAX_TX_BYTES, "module body")?,
@@ -651,13 +669,16 @@ pub struct Tx {
     pub inputs: Vec<TxIn>,
     pub outputs: Vec<TxOut>,
     pub fee: Amount,
-    /// Last vote epoch in which it can become final; once the record of
-    /// that epoch is written it never can. A payment that is voted on
-    /// always names one; 0 (no limit) is for block matters only.
+    /// Last block height that may include it; 0 means no limit. For what
+    /// goes into a block alone; a payment that is voted on has
+    /// `last_epoch` in its place.
     pub valid_until: u64,
+    /// Last vote epoch in which it can become final (docs/VOTE-NODE.md).
+    /// A payment that is voted on always names one; 0 for all others.
+    pub last_epoch: u64,
     /// How often each spent note was freed before (docs/VOTE-NODE.md):
-    /// the notes of `inputs` in order, then those the module payload
-    /// spends. Zeros at the end are left out, so it is usually empty.
+    /// the notes of `inputs` in order. Zeros at the end are left out, so
+    /// it is usually empty.
     pub versions: Vec<u32>,
     /// The rules it was made under; zero for those of the genesis file.
     pub rules: Hash32,
@@ -684,6 +705,7 @@ impl Tx {
             outputs,
             fee,
             valid_until,
+            last_epoch: 0,
             versions: Vec::new(),
             rules: Hash32::default(),
             signers: Vec::new(),
@@ -761,6 +783,7 @@ impl Tx {
         put_list(out, &self.outputs);
         self.fee.encode(out);
         self.valid_until.encode(out);
+        self.last_epoch.encode(out);
         put_list(out, &self.versions);
         self.rules.encode(out);
     }
@@ -896,7 +919,7 @@ impl Tx {
         }
         self.total_out()?;
         rule(
-            self.versions.last() != Some(&0) && self.versions.len() <= MAX_TX_INPUTS,
+            self.versions.last() != Some(&0) && self.versions.len() <= self.inputs.len(),
             "the versions are not in their shortest form",
         )?;
 
@@ -913,13 +936,16 @@ impl Tx {
                 self.inputs.is_empty() && self.outputs.is_empty() && self.fee.is_zero(),
                 "a faucet claim carries no notes and no fee",
             )?;
-        } else if matches!(self.kind(), TxKind::Evidence | TxKind::CanaryClaim) {
+        } else if matches!(
+            self.kind(),
+            TxKind::Evidence | TxKind::CanaryClaim | TxKind::EchoEvidence | TxKind::LateReport
+        ) {
             rule(
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
                     && self.fee.is_zero()
                     && self.valid_until == 0
-                    && self.versions.is_empty()
+                    && self.last_epoch == 0
                     && self.signers.is_empty(),
                 "evidence carries only its proof",
             )?;
@@ -982,7 +1008,9 @@ impl Tx {
             | Payload::Module { .. }
             | Payload::CanaryClaim(_)
             | Payload::EmergencyVote { .. }
-            | Payload::ChainCatchUp { .. } => Ok(()),
+            | Payload::ChainCatchUp { .. }
+            | Payload::EchoEvidence(_)
+            | Payload::LateReport(_) => Ok(()),
             Payload::RegisterChain { chain, .. } => {
                 rule(chain.first_height > 0, "a leader chain starts above 0")
             }
@@ -1031,7 +1059,12 @@ impl Tx {
         }
         let optional = matches!(
             self.kind(),
-            TxKind::Evidence | TxKind::Module(_) | TxKind::CanaryClaim | TxKind::BackupTransfer
+            TxKind::Evidence
+                | TxKind::Module(_)
+                | TxKind::CanaryClaim
+                | TxKind::BackupTransfer
+                | TxKind::EchoEvidence
+                | TxKind::LateReport
         );
         if optional && commits.is_empty() {
             return Ok(());
@@ -1078,6 +1111,7 @@ impl Decode for Tx {
             outputs: r.list(MAX_TX_OUTPUTS, "outputs")?,
             fee: Decode::decode(r)?,
             valid_until: r.u64()?,
+            last_epoch: r.u64()?,
             versions: r.list(MAX_TX_INPUTS, "versions")?,
             rules: Decode::decode(r)?,
             signers: r.list(MAX_TX_SIGNERS, "signers")?,

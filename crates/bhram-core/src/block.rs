@@ -31,32 +31,38 @@ pub struct BlockHeader {
     /// share of the randomness. Checked by the ledger with
     /// [`crate::LeaderChain::verify`].
     pub reveal: Hash32,
-    /// A value from an outside beacon, as the proposer saw it. Means
-    /// nothing here: the ledger knows the sources and which one counts.
-    pub outside: Option<OutsideValue>,
 }
 
-/// One value of a public randomness beacon outside BHRAM.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutsideValue {
-    pub source: u8,
-    pub round: u64,
-    pub value: Hash32,
+/// Closes a vote epoch. The reports, counts and the body it names do not
+/// stand in the block: nobody votes for the block without having them, and
+/// everybody else needs the body only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordNote {
+    /// The epoch it closes.
+    pub epoch: u64,
+    /// Members whose reports it rests on, strictly ascending by vote key.
+    pub reporters: Vec<OwnerCommit>,
+    /// Merkle root of those reports, in the same order.
+    pub reports: Hash32,
+    /// Hash of what follows from them.
+    pub body: Hash32,
 }
-impl Encode for OutsideValue {
+impl Encode for RecordNote {
     fn encode(&self, out: &mut Vec<u8>) {
-        out.push(self.source);
-        self.round.encode(out);
-        self.value.encode(out);
+        self.epoch.encode(out);
+        put_list(out, &self.reporters);
+        self.reports.encode(out);
+        self.body.encode(out);
     }
 }
-impl Decode for OutsideValue {
-    const MAX_BYTES: usize = 41;
+impl Decode for RecordNote {
+    const MAX_BYTES: usize = 8 + 4 + 32 * MAX_VALIDATORS + 64;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
-            source: r.u8()?,
-            round: r.u64()?,
-            value: Decode::decode(r)?,
+            epoch: r.u64()?,
+            reporters: r.list(MAX_VALIDATORS, "reporters")?,
+            reports: Decode::decode(r)?,
+            body: Decode::decode(r)?,
         })
     }
 }
@@ -78,11 +84,10 @@ impl Encode for BlockHeader {
         self.state_root.encode(out);
         self.next_validators.encode(out);
         self.reveal.encode(out);
-        put_option(out, &self.outside);
     }
 }
 impl Decode for BlockHeader {
-    const MAX_BYTES: usize = 2 + 8 + 8 + 8 * 32 + 1 + OutsideValue::MAX_BYTES;
+    const MAX_BYTES: usize = 2 + 8 + 8 + 8 * 32;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         if r.u16()? != PROTOCOL_VERSION {
             return Err(CoreError::Invalid("block version"));
@@ -98,7 +103,6 @@ impl Decode for BlockHeader {
             state_root: Decode::decode(r)?,
             next_validators: Decode::decode(r)?,
             reveal: Decode::decode(r)?,
-            outside: r.option()?,
         })
     }
 }
@@ -113,22 +117,33 @@ pub struct Block {
     pub header: BlockHeader,
     /// What finalised the parent; `None` only in block 1.
     pub parent_commit: Option<ParentCommit>,
+    /// Closes a vote epoch.
+    pub record: Option<RecordNote>,
     pub txs: Vec<Tx>,
 }
 impl Block {
     pub fn hash(&self) -> BlockHash {
         self.header.hash()
     }
-    pub fn body_hash(parent_commit: &Option<ParentCommit>, txs: &[Tx]) -> Hash32 {
-        body_root(&Self::body_bytes(parent_commit, txs))
+    pub fn body_hash(
+        parent_commit: &Option<ParentCommit>,
+        record: &Option<RecordNote>,
+        txs: &[Tx],
+    ) -> Hash32 {
+        body_root(&Self::body_bytes(parent_commit, record, txs))
     }
-    /// What the body commits to: the parent commit and each
+    /// What the body commits to: the parent commit, the record and each
     /// transaction's [`Tx::committed_bytes`], in which a module proof
     /// stands as its hash. [`crate::BodyProof`] proves pieces of it, so
     /// duty answers still work after raw proofs were dropped.
-    pub fn body_bytes(parent_commit: &Option<ParentCommit>, txs: &[Tx]) -> Vec<u8> {
+    pub fn body_bytes(
+        parent_commit: &Option<ParentCommit>,
+        record: &Option<RecordNote>,
+        txs: &[Tx],
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         put_option(&mut out, parent_commit);
+        put_option(&mut out, record);
         u32::try_from(txs.len())
             .unwrap_or(u32::MAX)
             .encode(&mut out);
@@ -182,7 +197,7 @@ impl Block {
         }
         rule(self.header.height > 0, "block height 0 is genesis")?;
         rule(
-            self.header.body == Self::body_hash(&self.parent_commit, &self.txs)
+            self.header.body == Self::body_hash(&self.parent_commit, &self.record, &self.record, &self.txs)
                 && self.header.tx_root == Self::tx_root(&self.txs),
             "block body does not match its header",
         )?;
@@ -201,6 +216,7 @@ impl Encode for Block {
     fn encode(&self, out: &mut Vec<u8>) {
         self.header.encode(out);
         put_option(out, &self.parent_commit);
+        put_option(out, &self.record);
         put_list(out, &self.txs);
     }
 }
@@ -210,6 +226,7 @@ impl Decode for Block {
         let block = Self {
             header: Decode::decode(r)?,
             parent_commit: r.option()?,
+            record: r.option()?,
             txs: r.list(MAX_BLOCK_TXS, "transactions")?,
         };
         block.check_shape()?;

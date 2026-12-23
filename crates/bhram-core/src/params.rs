@@ -49,6 +49,10 @@ pub const RECOVERY_WAIT_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// alone must not be able to spend anything else before the wait is over.
 pub const MAX_RECOVERY_FEE_MICRO: u64 = 100 * MIN_FEE_MICRO;
 
+/// Evidence about votes on payments: two opened votes and the two
+/// payments, or one report.
+pub const MAX_VOTE_PROOF_BYTES: usize = 64 * 1024;
+
 pub const MAX_TX_INPUTS: usize = 64;
 pub const MAX_TX_OUTPUTS: usize = 64;
 pub const MAX_TX_SIGNERS: usize = 16;

@@ -730,7 +730,7 @@ fn faucet_limits() {
         .cloned()
         .collect();
     fat.txs.push(left[0].clone());
-    fat.header.body = Block::body_hash(&fat.parent_commit, &fat.txs);
+    fat.header.body = Block::body_hash(&fat.parent_commit, &fat.record, &fat.txs);
     fat.header.tx_root = Block::tx_root(&fat.txs);
     assert!(matches!(c.try_block(&fat), Err(Error::BlockFull(_))));
     c.push(b);
@@ -812,7 +812,7 @@ fn commits_need_more_than_two_thirds_of_the_weight() {
     let (kept, sigs) = few.split();
     let mut thin = good.clone();
     thin.parent_commit = Some(kept);
-    thin.header.body = Block::body_hash(&thin.parent_commit, &thin.txs);
+    thin.header.body = Block::body_hash(&thin.parent_commit, &thin.record, &thin.txs);
     for p in [Parent::Proven, Parent::Signed(Some(&sigs))] {
         assert_eq!(
             c.ledger.after_block(&thin, p).map(|_| ()),
@@ -832,7 +832,7 @@ fn a_refused_block_changes_nothing() {
     let (block, _) = c.build(MIN_BLOCK_MS, &txs);
     let block = block.unwrap();
     let remake = |mut b: Block| {
-        b.header.body = Block::body_hash(&b.parent_commit, &b.txs);
+        b.header.body = Block::body_hash(&b.parent_commit, &b.record, &b.txs);
         b.header.tx_root = Block::tx_root(&b.txs);
         b
     };

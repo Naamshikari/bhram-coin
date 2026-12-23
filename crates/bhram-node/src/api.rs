@@ -812,7 +812,7 @@ impl NodeApi {
             .collect();
         let (b, _) = self.block_at(c.height).ok()?;
         c.answer(
-            &bhram_core::Block::body_bytes(&b.parent_commit, &b.txs),
+            &bhram_core::Block::body_bytes(&b.parent_commit, &b.record, &b.txs),
             &bodies?,
         )
     }
