@@ -1029,7 +1029,11 @@ fn pocket_and_vault_do_what_their_five_sentences_say() {
             let (owner, cold) = (signs(1), signs(3));
             let to = [1, 3, 4, 5][r.below(4) as usize];
             let n = r.below(70);
-            let k = r.below(NAMES.len() as u64) as usize;
+            let k = match r.below(3) {
+                // The heir needs luck to come at the right time.
+                0 if pace > DAY => 12 + r.below(2) as usize,
+                _ => r.below(NAMES.len() as u64) as usize,
+            };
             let name = NAMES[k];
             // Closing presses are rare, or no life would be long.
             if ["rescue", "agree"].contains(&name) && r.below(6) > 0 {
