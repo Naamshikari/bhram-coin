@@ -254,12 +254,10 @@ mod service {
             let mut now = self.service.status_events();
             let already = self.service.status().state().is_fully_reachable();
             async move {
-                while !already {
-                    match now.next().await {
-                        Some(s) if !s.state().is_fully_reachable() => {}
-                        _ => return,
-                    }
+                if already {
+                    return;
                 }
+                while now.next().await.is_some_and(|s| !s.state().is_fully_reachable()) {}
             }
         }
     }
