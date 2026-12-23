@@ -295,6 +295,7 @@ fn the_emergency_lock_stops_claims_and_the_note_goes_home() {
     };
     go(&mut c, at);
     assert!(c.ledger.locked());
+    let tx = call(&c, &payer, &claim, 0, &[]);
     assert!(c.why(&tx).to_string().contains("only backup keys"));
     go(&mut c, lock.claim_until_ms + HALT_MS);
     assert_eq!(c.balance(&key(3, 9)), 0);
