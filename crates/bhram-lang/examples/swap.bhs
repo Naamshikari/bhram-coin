@@ -1,5 +1,5 @@
 language 1;
-use std.math;
+use std.time;
 
 // The balance swap: one side keeps a value in a currency, the other
 // takes the swing. docs/SWAP.md explains it and lists what must be true
