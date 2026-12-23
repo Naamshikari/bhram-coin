@@ -1691,3 +1691,91 @@ fn a_joint_transaction_is_bound_and_ends() {
     assert_eq!(me.balance().unwrap().available, truth(&d, &a));
     assert_eq!(seen(&mut cold, v).stage, Stage::Quiet);
 }
+
+// ---- after a restore ----
+
+/// The old device signed a payment that no block has yet, and is lost.
+#[test]
+fn a_restored_wallet_waits_before_it_pays_again() {
+    let d = Dev::new(1);
+    let ((mut old, a), (_, shop)) = (wallet(&d), wallet(&d));
+    assert_eq!(old.info().unwrap().restore_wait, None, "a new wallet waits for nothing");
+    act(&mut old, &d, Action::Faucet { amount: 100 * B });
+    act(&mut old, &d, Action::PrivateIn { amount: 30 * B });
+    act(&mut old, &d, send(&shop, 7 * B));
+    act(&mut old, &d, Action::PrivateSend { to: private_address(&old), amount: 3 * B, note: None });
+    act(&mut old, &d, Action::PrivateOut { amount: 5 * B, to: Some(shop.clone()) });
+    let p = block_on(old.prepare(send(&shop, 20 * B))).unwrap();
+    d.0.borrow_mut().refuse = true;
+    let lost = block_on(old.confirm(&p.draft)).unwrap();
+    d.0.borrow_mut().refuse = false;
+
+    let g = d.genesis_hash();
+    let mut new = Wallet::new(Mem::default(), HttpChain::new(d.clone(), g), Bhram::new(g), d.clone());
+    let w = block_on(new.restore(PW, words(&old))).unwrap().restore_wait.unwrap();
+    assert_eq!((w.until_ms, w.left_ms), (None, None));
+    assert_eq!(sync(&mut new).private_error, None);
+    let w = new.info().unwrap().restore_wait.unwrap();
+    assert!(w.left_ms.unwrap() <= DAY && w.left_ms.unwrap() > DAY - 60_000 && w.why.contains("in 24 hours"), "{w:?}");
+    let refused = |w: &mut W, a: Action| matches!(block_on(w.prepare(a)), Err(WalletError::RestoredWait(_)));
+    let private = private_address(&old);
+    let waits = [send(&shop, 20 * B), Action::PrivateSend { to: private.clone(), amount: B, note: None }, Action::PrivateOut { amount: B, to: Some(shop.clone()) }];
+    for a in &waits { assert!(refused(&mut new, a.clone()), "{a:?}"); }
+    // Money of its own may move.
+    assert!(block_on(new.prepare(send(&a, B))).is_ok());
+    // Closing, opening and reading everything again change nothing.
+    let until = w.until_ms;
+    new.lock();
+    block_on(new.open(PW)).unwrap();
+    block_on(new.resync()).unwrap();
+    assert_eq!(new.info().unwrap().restore_wait.unwrap().until_ms, until);
+
+    // Half an hour later the forgotten payment goes through after all.
+    wait(&d, HOUR / 2);
+    let raw = bhram_core::hash::from_hex(&lost.raw, 1 << 20).unwrap();
+    d.0.borrow_mut().pool.push(Tx::from_bytes(&raw).unwrap());
+    d.mine();
+    sync(&mut new);
+    assert!(refused(&mut new, waits[0].clone()));
+    wait(&d, DAY);
+    assert!(refused(&mut new, waits[0].clone()), "time alone is not enough, it has to look");
+    sync(&mut new);
+    assert_eq!(new.info().unwrap().restore_wait, None);
+    // Now it can pay, and is asked about the ones that look the same.
+    let p = block_on(new.prepare(send(&shop, 20 * B))).unwrap();
+    assert_eq!(p.paid_before.iter().map(|p| (p.id, p.private)).collect::<Vec<_>>(), [(lost.id, false)]);
+    let p = block_on(new.prepare(Action::PrivateOut { amount: 5 * B, to: Some(shop.clone()) })).unwrap();
+    assert_eq!((p.paid_before.len(), p.paid_before[0].private), (1, true));
+    assert_eq!(block_on(new.prepare(send(&shop, 21 * B))).unwrap().paid_before, []);
+    act(&mut new, &d, Action::PrivateSend { to: private, amount: B, note: None });
+    act(&mut new, &d, send(&shop, B));
+    assert_eq!(truth(&d, &shop), (7 + 5 + 20 + 1) * B);
+    d.0.borrow().ledger.audit().unwrap();
+}
+
+/// Saying no to a thief must not wait, and needs a few coins.
+#[test]
+fn a_restored_or_empty_recovery_wallet() {
+    let d = Dev::new(1);
+    let ((mut me, _), (cold, c)) = (wallet(&d), wallet(&d));
+    act(&mut me, &d, Action::Faucet { amount: 100 * B });
+    vault_act(&mut me, &d, Act::Rules {});
+    assert!(block_on(me.vault_recovery_poor(&c)).unwrap());
+    vault_act(&mut me, &d, Act::Start { amount: 50 * B, recovery: c.clone() });
+    let v = me.vaults().unwrap()[0].clone();
+    assert!(v.recovery_empty && v.can.contains(&Move::Feed));
+    let mut late = stolen(&d, &cold);
+    let x = seen(&mut late, v.vault);
+    assert!(x.recovery_empty && !x.can.contains(&Move::Feed));
+    vault_act(&mut me, &d, Act::Ask { vault: v.vault, amount: 50 * B, to: None });
+    sync(&mut late);
+    assert!(block_on(late.prepare_vault(&Act::Refuse { vault: v.vault })).is_err(), "nothing to pay the fee with");
+    vault_act(&mut me, &d, Act::Feed { vault: v.vault });
+    assert!(!seen(&mut me, v.vault).recovery_empty && !block_on(me.vault_recovery_poor(&c)).unwrap());
+    // Restored a moment ago, and in time.
+    assert!(late.restore_wait().unwrap().is_some());
+    vault_act(&mut late, &d, Act::Refuse { vault: v.vault });
+    vault_act(&mut late, &d, Act::Fetch { vault: v.vault });
+    assert_eq!(seen(&mut me, v.vault).stage, Stage::Recovery);
+    assert!(matches!(block_on(late.prepare(send(&v.owner, 1_000))), Err(WalletError::RestoredWait(_))));
+}
