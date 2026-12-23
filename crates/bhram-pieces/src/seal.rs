@@ -32,15 +32,55 @@ fn seal_root(len: u64, columns: &Hash32) -> Hash32 {
         &[&len.to_le_bytes(), &columns.0],
     ))
 }
-fn cell_hashes(column: &[u8]) -> Vec<[u8; 32]> {
-    column.chunks(CELL_BYTES).map(cell_hash).collect()
-}
 fn raw(h: &[Hash32]) -> Vec<[u8; 32]> {
     h.iter().map(|h| h.0).collect()
 }
 
+/// The cell hashes of one column, read a part at a time: 32 bytes of
+/// memory for every 256 of the column.
+#[derive(Debug, Clone, Default)]
+pub struct Cells {
+    open: Vec<u8>,
+    hashes: Vec<[u8; 32]>,
+    len: u64,
+}
+impl Cells {
+    pub fn of(column: &[u8]) -> Self {
+        let mut c = Self::default();
+        c.push(column);
+        c
+    }
+    pub fn push(&mut self, mut part: &[u8]) {
+        self.len = self.len.saturating_add(part.len() as u64);
+        if !self.open.is_empty() {
+            let missing = CELL_BYTES.saturating_sub(self.open.len());
+            let (first, rest) = part.split_at(missing.min(part.len()));
+            self.open.extend_from_slice(first);
+            part = rest;
+            if self.open.len() < CELL_BYTES {
+                return;
+            }
+            self.hashes.push(cell_hash(&self.open));
+            self.open.clear();
+        }
+        let whole = part.chunks_exact(CELL_BYTES);
+        self.open.extend_from_slice(whole.remainder());
+        self.hashes.extend(whole.map(cell_hash));
+    }
+    fn all(&self) -> Vec<[u8; 32]> {
+        let mut all = self.hashes.clone();
+        if !self.open.is_empty() {
+            all.push(cell_hash(&self.open));
+        }
+        all
+    }
+    pub fn root(&self) -> Hash32 {
+        merkle_root(COLUMN_TREE, &self.all())
+    }
+}
+
 pub fn column_root(column: &[u8]) -> Hash32 {
-    merkle_root(COLUMN_TREE, &cell_hashes(column))
+    Cells::of(column).root()
 }
 pub fn column_roots(columns: &[Vec<u8>]) -> Vec<Hash32> {
     columns.iter().map(|c| column_root(c)).collect()
@@ -99,10 +139,14 @@ impl Seal {
     /// Is this whole column what was sealed? Asked of everything that
     /// comes from somebody else, before it is kept or used.
     pub fn check_column(&self, at: u8, column: &[u8], beside: &[Hash32]) -> Result<()> {
-        if column.len() as u64 != self.len {
+        self.check_cells(at, &Cells::of(column), beside)
+    }
+    /// The same for a column read in parts.
+    pub fn check_cells(&self, at: u8, column: &Cells, beside: &[Hash32]) -> Result<()> {
+        if column.len != self.len {
             return Err(Error::BadProof);
         }
-        self.holds_root(at, &column_root(column), beside)
+        self.holds_root(at, &column.root(), beside)
     }
 }
 impl Encode for Seal {
@@ -159,8 +203,11 @@ impl Sealer {
         Ok(())
     }
     pub fn seal(&self) -> Seal {
-        let roots: Vec<Hash32> = self
-            .open
+        Seal::new(self.len, &self.roots())
+    }
+    /// The roots of the 96 columns so far.
+    pub fn roots(&self) -> Vec<Hash32> {
+        self.open
             .iter()
             .zip(&self.trees)
             .map(|(open, tree)| {
@@ -171,8 +218,7 @@ impl Sealer {
                 tree.push(&cell_hash(open));
                 tree.root(COLUMN_TREE)
             })
-            .collect();
-        Seal::new(self.len, &roots)
+            .collect()
     }
 }
 impl Encode for Sealer {
@@ -218,13 +264,20 @@ impl CellProof {
     /// From a whole column and the hashes beside its root.
     pub fn build(column: &[u8], beside: &[Hash32], cell: u64) -> Result<Self> {
         let at = usize::try_from(cell).map_err(|_| Error::NoSuchCell)?;
+        let bytes = column.chunks(CELL_BYTES).nth(at).ok_or(Error::NoSuchCell)?;
+        Self::from_cells(&Cells::of(column), bytes.to_vec(), beside, cell)
+    }
+    /// From a column read in parts; `bytes` are those of the cell.
+    pub fn from_cells(
+        column: &Cells,
+        bytes: Vec<u8>,
+        beside: &[Hash32],
+        cell: u64,
+    ) -> Result<Self> {
+        let at = usize::try_from(cell).map_err(|_| Error::NoSuchCell)?;
         Ok(Self {
-            cell: column
-                .chunks(CELL_BYTES)
-                .nth(at)
-                .ok_or(Error::NoSuchCell)?
-                .to_vec(),
-            inside: merkle_path(&cell_hashes(column), at)?,
+            cell: bytes,
+            inside: merkle_path(&column.all(), at).map_err(|_| Error::NoSuchCell)?,
             beside: beside.to_vec(),
         })
     }

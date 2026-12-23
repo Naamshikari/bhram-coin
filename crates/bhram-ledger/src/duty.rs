@@ -199,8 +199,16 @@ pub(crate) fn proofs_item(height: u64, txs: &[Tx]) -> Option<Vec<u8>> {
     (out.len() > start).then_some(out)
 }
 
-/// All 96 columns of an epoch and their roots, from its blocks. What a
-/// node that still has the blocks builds to answer or to hand out.
+/// What one block adds to a lane, and nothing if it has no raw proof.
+/// `before` is the header of the block before.
+pub fn item(lane: Lane, before: Option<BlockHeader>, b: &Block) -> Option<Vec<u8>> {
+    match lane {
+        Lane::Records => Some(Record::new(before, &b.parent_commit, &b.txs).to_bytes()),
+        Lane::Proofs => proofs_item(b.header.height, &b.txs),
+    }
+}
+
+/// All 96 columns of an epoch and their roots, from its blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpochColumns {
     pub columns: Vec<Vec<u8>>,
@@ -215,14 +223,8 @@ impl EpochColumns {
     ) -> Self {
         let mut columns = vec![Vec::new(); COLUMNS];
         for b in blocks {
-            let item = match lane {
-                Lane::Records => {
-                    let header = before.replace(b.header.clone());
-                    Some(Record::new(header, &b.parent_commit, &b.txs).to_bytes())
-                }
-                Lane::Proofs => proofs_item(b.header.height, &b.txs),
-            };
-            for strips in item.iter().map(|i| cut(i)) {
+            let header = before.replace(b.header.clone());
+            for strips in item(lane, header, b).iter().map(|i| cut(i)) {
                 for (column, strip) in columns.iter_mut().zip(strips) {
                     column.extend(strip);
                 }
@@ -290,17 +292,9 @@ impl Challenge {
         })
     }
 
-    /// The answer, from the columns this stake keeps: `kept` gives for a
-    /// question the whole column and the hashes beside it.
-    pub fn answer(
-        &self,
-        mut kept: impl FnMut(&Question) -> Option<(Vec<u8>, Vec<Hash32>)>,
-    ) -> Option<Vec<u8>> {
-        let mut proofs = Vec::new();
-        for q in &self.questions {
-            let (column, beside) = kept(q)?;
-            proofs.push(CellProof::build(&column, &beside, q.cell).ok()?);
-        }
+    /// The answer; `show` proves the cell a question asks for.
+    pub fn answer(&self, show: impl FnMut(&Question) -> Option<CellProof>) -> Option<Vec<u8>> {
+        let proofs: Vec<CellProof> = self.questions.iter().map(show).collect::<Option<_>>()?;
         let mut out = Vec::new();
         put_list(&mut out, &proofs);
         self.check(&out).ok()?;

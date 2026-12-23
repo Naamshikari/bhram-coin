@@ -120,7 +120,7 @@ fn only_the_asked_column_answers() {
         ask.answer(|q| {
             let all = c.columns(q.lane, &q.record);
             let (column, beside) = all.column((q.column + shift) % 96)?;
-            Some((column.to_vec(), beside))
+            bhram_pieces::CellProof::build(column, &beside, q.cell).ok()
         })
     };
     assert!(with(0).is_some());

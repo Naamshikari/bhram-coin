@@ -66,22 +66,53 @@ pub fn restore(seal: &Seal, held: &[(u8, &[u8])]) -> Result<Restored> {
     Ok(Restored { items, columns })
 }
 
-/// Undo [`crate::cut`] for items laid end to end.
+/// Undoes [`crate::cut`] for items laid end to end, some rows at a time.
+#[derive(Debug, Default)]
+pub struct Uncut {
+    stream: Vec<u8>,
+}
+impl Uncut {
+    /// The next rows of the first 32 columns; gives the items now whole.
+    pub fn push(&mut self, data: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+        let rows = data.first().map_or(0, Vec::len);
+        if data.len() != DATA || data.iter().any(|c| c.len() != rows) {
+            return Err(Error::NoSuchColumn);
+        }
+        for row in 0..rows {
+            self.stream.extend(data.iter().filter_map(|c| c.get(row)));
+        }
+        let mut rest = self.stream.as_slice();
+        let mut out = Vec::new();
+        while let Some((len, body)) = rest.split_first_chunk::<8>() {
+            let len = usize::try_from(u64::from_le_bytes(*len))
+                .ok()
+                .filter(|n| *n <= MAX_ITEM)
+                .ok_or(Error::BadContent)?;
+            let whole = (len + 8).next_multiple_of(DATA);
+            let (Some(item), Some(left)) = (body.get(..len), rest.get(whole..)) else {
+                break;
+            };
+            out.push(item.to_vec());
+            rest = left;
+        }
+        self.stream = rest.to_vec();
+        Ok(out)
+    }
+    /// Nothing may be left over.
+    pub fn finish(self) -> Result<()> {
+        if self.stream.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::BadContent)
+        }
+    }
+}
+/// Far above any block with its proofs; a larger number is rubbish.
+const MAX_ITEM: usize = 1 << 26;
+
 fn items(data: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
-    let rows = data.first().map_or(0, Vec::len);
-    let mut stream = Vec::with_capacity(rows.saturating_mul(DATA));
-    for row in 0..rows {
-        stream.extend(data.iter().filter_map(|c| c.get(row)));
-    }
-    let mut rest = stream.as_slice();
-    let mut out = Vec::new();
-    while !rest.is_empty() {
-        let (len, body) = rest.split_first_chunk::<8>().ok_or(Error::BadContent)?;
-        let len = usize::try_from(u64::from_le_bytes(*len)).map_err(|_| Error::BadContent)?;
-        out.push(body.get(..len).ok_or(Error::BadContent)?.to_vec());
-        // `len` fits into what is there, so this cannot overflow.
-        let whole = (len + 8).next_multiple_of(DATA);
-        rest = rest.get(whole..).ok_or(Error::BadContent)?;
-    }
+    let mut u = Uncut::default();
+    let out = u.push(data)?;
+    u.finish()?;
     Ok(out)
 }

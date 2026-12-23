@@ -24,5 +24,5 @@ mod seal;
 pub use assign::{base, columns_of, load, COPIES};
 pub use code::{cut, COLUMNS, DATA};
 pub use error::{Error, Result};
-pub use restore::{repair, restore, Restored};
-pub use seal::{column_root, column_roots, CellProof, Seal, Sealer, CELL_BYTES};
+pub use restore::{repair, restore, Restored, Uncut};
+pub use seal::{column_root, column_roots, CellProof, Cells, Seal, Sealer, CELL_BYTES};
