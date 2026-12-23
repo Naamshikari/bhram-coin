@@ -321,7 +321,7 @@ fn a_mainnet_build_has_no_faucet() {
 
 #[test]
 fn undefined_kinds_do_not_decode() {
-    for k in (17..32).chain(96..=255u8) {
+    for k in (17..20).chain(22..32).chain(96..=255u8) {
         assert_eq!(
             Payload::from_bytes(&[k; 100]),
             Err(CoreError::UnknownTxKind(k))

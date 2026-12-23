@@ -724,7 +724,8 @@ impl Tx {
         inputs: Vec<TxIn>,
         returned: Amount,
         fee: Amount,
-        valid_until: u64,
+        last_epoch: u64,
+        versions: Vec<u32>,
     ) -> Result<Self> {
         let recovery = Recovery {
             normal,
@@ -739,7 +740,9 @@ impl Tx {
         };
         let payload = Payload::Recover(Box::new(recovery));
         let outputs = Vec::from([back]);
-        let mut tx = Self::new(network, payload, inputs, outputs, fee, valid_until);
+        let mut tx = Self::new(network, payload, inputs, outputs, fee, 0);
+        tx.last_epoch = last_epoch;
+        tx.set_versions(versions);
         tx.check_shape(&network)?;
         let sig = backup.sign(&tx.recovery_digest())?;
         if let Payload::Recover(r) = &mut tx.payload {
@@ -747,8 +750,10 @@ impl Tx {
         }
         Ok(tx)
     }
+    /// `last_epoch` and `versions` as in the fields of that name.
     /// A payment under the emergency lock, signed by the backup key of
     /// the wallet that owns all `inputs`. Complete as returned.
+    #[allow(clippy::too_many_arguments)]
     pub fn backup_transfer(
         network: GenesisHash,
         normal: Hash32,
@@ -756,7 +761,8 @@ impl Tx {
         inputs: Vec<TxIn>,
         outputs: Vec<TxOut>,
         fee: Amount,
-        valid_until: u64,
+        last_epoch: u64,
+        versions: Vec<u32>,
     ) -> Result<Self> {
         let auth = BackupAuth {
             normal,
@@ -764,7 +770,9 @@ impl Tx {
             sig: BackupSig::blank(),
         };
         let payload = Payload::BackupTransfer(Box::new(auth));
-        let mut tx = Self::new(network, payload, inputs, outputs, fee, valid_until);
+        let mut tx = Self::new(network, payload, inputs, outputs, fee, 0);
+        tx.last_epoch = last_epoch;
+        tx.set_versions(versions);
         tx.check_shape(&network)?;
         let sig = backup.sign(&tx.recovery_digest())?;
         if let Payload::BackupTransfer(a) = &mut tx.payload {
@@ -946,6 +954,7 @@ impl Tx {
                     && self.fee.is_zero()
                     && self.valid_until == 0
                     && self.last_epoch == 0
+                    && self.rules == Hash32::default()
                     && self.signers.is_empty(),
                 "evidence carries only its proof",
             )?;

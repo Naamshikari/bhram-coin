@@ -46,7 +46,8 @@ fn recover(c: &Chain, old: u8, new: &KeyPair) -> Tx {
         vec![input],
         back,
         fee,
-        0,
+        c.ledger.vote_epoch() + 100,
+        vec![],
     )
     .unwrap();
     tx.sign(new).unwrap();

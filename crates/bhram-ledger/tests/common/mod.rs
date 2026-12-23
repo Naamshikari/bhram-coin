@@ -126,9 +126,9 @@ impl Chain {
     }
     /// What the next block rests on: counts for its payments, and the
     /// record once the epoch is over.
-    pub fn rests_on(&self, txs: &[Tx]) -> Beside {
+    pub fn rests_on(&self, gap_ms: u64, txs: &[Tx]) -> Beside {
         let l = &self.ledger;
-        let over = l.time_ms() >= l.epoch_ends_ms();
+        let over = l.time_ms() + gap_ms >= l.epoch_ends_ms();
         let mut b = if over {
             testkit::close(l, &self.awake(), &[])
         } else {
@@ -138,7 +138,7 @@ impl Chain {
         b
     }
     pub fn build(&self, gap_ms: u64, txs: &[Tx]) -> (Option<Block>, Vec<(TxHash, Error)>) {
-        let b = self.rests_on(txs);
+        let b = self.rests_on(gap_ms, txs);
         self.built.replace(b.clone());
         self.build_on(gap_ms, txs, &b)
     }

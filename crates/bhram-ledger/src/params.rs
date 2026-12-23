@@ -50,8 +50,10 @@ pub const EVIDENCE_EPOCHS: u64 = 2;
 /// once more (M6, C3 of docs/CHRONOFOLD-VOTE.md). The money can leave seven
 /// days after the record of `r + 2`, however long the epochs last.
 pub const UNBONDING_EPOCHS: u64 = 3;
-/// Votes on the emergency lock are counted over a day of epochs.
-pub const LOCK_VOTE_EPOCHS: u64 = 144;
+/// Votes on the emergency lock are counted over a day, in whole epochs.
+pub fn lock_vote_epochs(epoch_ms: u64) -> u64 {
+    (DAY_MS / epoch_ms.max(1)).max(1)
+}
 pub fn unbonding_ms(epoch_ms: u64) -> u64 {
     EVIDENCE_MS.saturating_add(epoch_ms.saturating_mul(3))
 }

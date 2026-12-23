@@ -60,15 +60,15 @@ fn spending_someone_elses_note_or_unbalanced_is_refused() {
 }
 
 #[test]
-fn a_payment_past_its_last_block_is_refused() {
+fn a_payment_past_its_last_epoch_is_refused() {
     let mut c = Chain::new(1, EPOCH);
     let (a, b) = (key(3, 0), key(3, 1));
     c.fund(&a, 1);
     let mut tx = c.pay(&a, &b, 5);
-    tx.valid_until = c.ledger.height() + 1;
+    tx.last_epoch = c.ledger.vote_epoch();
     tx.sign(&a).unwrap();
     c.ledger.check_tx(&tx).unwrap();
-    c.beat();
+    c.until_epoch(1);
     assert_eq!(c.why(&tx), Error::Expired);
 }
 
@@ -131,7 +131,9 @@ fn every_bond_opens_a_seventh_of_the_pool() {
         let e = c.last_receipt.clone().unwrap().epoch.unwrap();
         // The duty fifth stays unissued because nobody answered.
         let part = (e.pool as u128 * (i as u128 + 2).min(7) / 7) as u64;
-        assert_eq!(e.issued, part - part / 5, "{} newcomers", i + 1);
+        // Equal parts for the starter and the newcomers so far.
+        let n = i as u64 + 2;
+        assert_eq!(e.issued, (part - part / 5) / n * n, "{} newcomers", i + 1);
     }
     let set = c.ledger.validators_at(c.ledger.height() + 1).unwrap();
     assert_eq!(
@@ -139,7 +141,9 @@ fn every_bond_opens_a_seventh_of_the_pool() {
         8,
         "the starter stays while the start lasts"
     );
-    assert_eq!(set.quorum(), 2 * 14_000_000_000 / 3 + 1);
+    let starter = set.get(&key(1, 0).commit()).unwrap().weight;
+    assert_eq!(starter, 2 * 7_000_000_000 + 1);
+    assert!(starter >= set.quorum(), "the starter goes on alone");
 }
 
 #[test]
@@ -180,7 +184,7 @@ fn set_changes_only_at_the_epoch_boundary() {
         .get(&v.commit())
         .is_none());
 
-    // And out again: still voting this epoch, locked for four more.
+    // And out again: still voting this epoch and the next, locked for three.
     let tx = c.act(
         &extra,
         Payload::Unbond {
@@ -223,7 +227,10 @@ fn set_changes_only_at_the_epoch_boundary() {
         )
     };
     let asked = c.ledger.epoch();
+    // It stands in the list that was made before it asked.
     c.until_epoch(asked + 1);
+    assert!(sees(&c));
+    c.until_epoch(asked + 2);
     assert!(!sees(&c));
     c.until_epoch(asked + UNBONDING_EPOCHS - 1);
     assert_eq!(
@@ -232,7 +239,7 @@ fn set_changes_only_at_the_epoch_boundary() {
             epoch: asked + UNBONDING_EPOCHS
         }
     );
-    // Four epochs are over, the week is not.
+    // Three epochs are over, the week is not.
     c.until_epoch(asked + UNBONDING_EPOCHS);
     assert!(matches!(c.why(&withdraw(&c)), Error::NotYetTime { .. }));
     c.until_released();
@@ -301,7 +308,7 @@ fn only_two_conflicting_votes_of_one_step_are_evidence() {
     assert_eq!(c.why(&tx), Error::ValidatorBanned);
     assert!(c.balance(&w) > 0, "ordinary notes are never touched");
     assert_eq!(c.why(&c.bond(&w, &v, bhram(10))), Error::ValidatorBanned);
-    c.until_epoch(c.ledger.epoch() + 1);
+    c.until_epoch(c.ledger.epoch() + 2);
     assert!(c
         .ledger
         .validators_at(c.ledger.height() + 1)
@@ -325,7 +332,7 @@ fn a_leaving_cheater_cannot_save_its_bond() {
     let id = Hash32(tx.hash().0);
     c.block(MIN_BLOCK_MS, &[tx]);
     let asked = c.ledger.epoch();
-    c.until_epoch(asked + 1);
+    c.until_epoch(asked + 2);
     // The block that opened this epoch was still decided by the old set.
     let last_vote = c.ledger.height();
     assert!(c
@@ -469,23 +476,33 @@ fn validators_silent_for_a_day_of_epochs_leave_without_loss_and_can_return() {
             .len()
     };
     let gone = key(1, 3).commit();
-    // One vote in between starts the count again.
+    // One report in between starts the count again.
     c.silent = vec![gone];
     c.until_epoch(5);
     c.silent.clear();
-    c.beat();
-    c.beat();
+    c.until_epoch(6);
     c.silent = vec![gone];
-    c.until_epoch(5 + DORMANT_EPOCHS as u64);
-    assert_eq!(size(&c), 4);
     c.until_epoch(6 + DORMANT_EPOCHS as u64);
+    assert_eq!(size(&c), 4);
+    c.until_epoch(9 + DORMANT_EPOCHS as u64);
     assert_eq!(size(&c), 3);
+    // Nobody knows what it still has on disk: only a new key comes back.
     let owner = key(2, 3);
     c.fund(&owner, 1);
     let tx = c.bond(&owner, &key(1, 3), amt(1));
+    assert_eq!(c.why(&tx), Error::Votes("enter a new vote key first"));
+    let new = key(5, 77);
+    let rotate = Payload::RotateKey {
+        validator: gone,
+        new_validator: new.commit(),
+        chain: c.chain_for(&new),
+    };
+    let tx = c.act(&owner, rotate, &[], &[&new]);
     c.block(MIN_BLOCK_MS, &[tx]);
-    c.silent.clear();
-    c.until_epoch(c.ledger.epoch() + 1);
+    let tx = c.bond(&owner, &key(1, 3), amt(1));
+    c.block(MIN_BLOCK_MS, &[tx]);
+    c.signers.push(new.clone());
+    c.until_seated(&new);
     assert_eq!(size(&c), 4);
 }
 
@@ -604,9 +621,9 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
     let id = Hash32(s.hash().0);
     c.block(MIN_BLOCK_MS, &[s]);
     c.until_epoch(1);
-    let gap = c.genesis.time_ms + 2 * EPOCH - c.ledger.time_ms();
+    let gap = c.genesis.time_ms + 2 * EPOCH - c.ledger.time_ms() - 1;
     let stale = c.duty(&a, id).unwrap();
-    // This block passes the boundary; the next one opens the epoch.
+    // The last block before the boundary; the next one opens the epoch.
     c.block(gap, &[]);
     assert_eq!(c.ledger.epoch(), 1);
     let gap = HEARTBEAT_MS;

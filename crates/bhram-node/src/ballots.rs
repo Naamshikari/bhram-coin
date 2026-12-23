@@ -27,6 +27,7 @@ fn epoch_of(e: &BookEntry, last: Epoch) -> Epoch {
         BookEntry::Vote(LogEntry::Open { epoch, .. } | LogEntry::Echo { epoch, .. }) => *epoch,
         BookEntry::Vote(LogEntry::Packet(p)) => p.epoch,
         BookEntry::Vote(LogEntry::Report(b)) => b.vote.epoch,
+        BookEntry::Vote(LogEntry::Said { .. }) => last,
         // Kept for good: this key never signs again.
         BookEntry::Vote(LogEntry::Retired) => Epoch::MAX,
         // Stands before the echo it belongs to.

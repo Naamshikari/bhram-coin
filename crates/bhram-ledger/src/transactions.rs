@@ -20,6 +20,9 @@ impl Ledger {
 
     pub(crate) fn apply_by(&mut self, tx: &Tx, by: By) -> Result<TxReceipt> {
         tx.check_shape(&self.genesis_hash)?;
+        if tx.rules != self.rules() {
+            return Err(Error::Votes("made under other rules"));
+        }
         if by == By::Block && tx.valid_until != 0 && self.height > tx.valid_until {
             return Err(Error::Expired);
         }

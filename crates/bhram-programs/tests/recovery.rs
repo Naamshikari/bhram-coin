@@ -42,7 +42,8 @@ fn a_recovered_wallet_keeps_its_contracts_and_assets() {
         }],
         amt(note.value.micro() - MIN_FEE_MICRO),
         amt(MIN_FEE_MICRO),
-        0,
+        99,
+        vec![],
     )
     .unwrap();
     tx.sign(&new).unwrap();

@@ -50,7 +50,7 @@ impl Ledger {
 
         self.turn_validators(note.epoch, &reported)?;
         // One vote a day, whatever the length of an epoch is.
-        if self.epoch.is_multiple_of(LOCK_VOTE_EPOCHS) {
+        if self.epoch.is_multiple_of(lock_vote_epochs(self.genesis.epoch_ms)) {
             self.emergency.votes.clear();
         }
         self.answered = Table::new();

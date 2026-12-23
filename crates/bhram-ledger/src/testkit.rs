@@ -77,7 +77,7 @@ impl Round {
             .iter()
             .filter_map(|c| Some((c.signed.vote.member, l.vote_keys(&c.signed.vote.member)?)))
             .collect();
-        Some(c.open(slip, &l.genesis_hash(), |k| keys.get(k)).unwrap())
+        Some(c.open(slip, l.records(), |k| keys.get(k)).unwrap())
     }
     /// The reports of all of them, ready for a block with the record.
     pub fn close(mut self, l: &Ledger, payments: &[Tx]) -> Beside {
@@ -112,10 +112,13 @@ impl Round {
 pub fn counts(l: &Ledger, keys: &[Arc<KeyPair>], txs: &[Tx]) -> Vec<Opened> {
     let mut made: BTreeSet<NoteId> = BTreeSet::new();
     let mut voted = Vec::new();
+    // Of rivals only the first is voted on.
+    let mut used: BTreeSet<NoteId> = BTreeSet::new();
     for tx in txs {
         let known = |n: &NoteId| made.contains(n) || l.note(n).is_some();
         let good = tx.last_epoch > 0 && !tx.inputs.is_empty() && tx.inputs.iter().all(|i| known(&i.note));
-        if good {
+        if good && !tx.inputs.iter().any(|i| used.contains(&i.note)) {
+            used.extend(tx.inputs.iter().map(|i| i.note));
             voted.push(tx.clone());
             made.extend(tx.output_notes().iter().map(|n| n.id));
         }

@@ -151,6 +151,7 @@ impl Ledger {
         if r.remaining() != 0 {
             return Err(Error::Snapshot("trailing bytes"));
         }
+        l.records_root = l.records.root();
         l.root = l.compute_root();
         if l.height != header.height || l.root != header.state_root {
             return Err(Error::Snapshot("does not match the final header"));

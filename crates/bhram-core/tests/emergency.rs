@@ -124,7 +124,8 @@ fn a_backup_payment_is_bound_to_its_backup_key() {
         vec![input],
         vec![to],
         amt(MIN_FEE_MICRO),
-        0,
+        99,
+        vec![],
     )
     .unwrap();
     tx.check(&NET).unwrap();

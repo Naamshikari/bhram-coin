@@ -63,7 +63,7 @@ fn the_first_coin_needs_no_faucet_and_the_privilege_ends_by_itself() {
         // every day: also right after the minimum rose, when nobody has
         // it yet. (Once that day paid nothing, and so did all after it.)
         let part = (u128::from(e.pool) * 3 / 7) as u64;
-        assert_eq!(e.issued, part - part / 5, "{e:?}");
+        assert_eq!(e.issued, (part - part / 5) / 3 * 3, "{e:?}");
     }
     assert!(saved);
     // Now 1000 are needed and they have 100. They keep their seats for a
@@ -81,8 +81,9 @@ fn the_first_coin_needs_no_faucet_and_the_privilege_ends_by_itself() {
     let owner = key(2, 0);
     let tx = c.bond(&owner, &starters[0], bhram(900));
     c.block(MIN_BLOCK_MS, &[tx]);
-    day(&mut c);
-    day(&mut c);
+    for _ in 0..3 {
+        day(&mut c);
+    }
     let s = set(&c);
     let full = s.get(&starters[0].commit()).unwrap().weight;
     assert_eq!(full, 1_000 * MICRO_PER_BHRAM);
@@ -149,7 +150,7 @@ fn who_misses_the_new_minimum_leaves_after_a_week_without_loss() {
         c.signers.push(v.clone());
     }
     c.until_chains_begin();
-    for _ in 0..4 {
+    for _ in 0..6 {
         day(&mut c);
     }
     assert!(c.seated(&news[9].1) && minted(&c) < START_ENDS);
@@ -177,7 +178,8 @@ fn who_misses_the_new_minimum_leaves_after_a_week_without_loss() {
         day(&mut c);
     }
     assert!(
-        (5 * DAY_MS..=7 * DAY_MS).contains(&last_seen),
+        // Two days more than the week: lists are made two epochs ahead.
+        (7 * DAY_MS..=9 * DAY_MS).contains(&last_seen),
         "{last_seen}"
     );
     assert_eq!(bond_of(&c, &news[8].1), bhram(100).micro(), "nothing lost");
@@ -253,7 +255,7 @@ fn nobody_tops_up_and_the_chain_goes_on() {
         assert!(day(&mut c).epoch.unwrap().issued > 0);
         assert!(set(&c).members().len() >= 10);
     }
-    for _ in 0..3 {
+    for _ in 0..5 {
         day(&mut c);
     }
     // Then the seven largest bonds decide, nothing new is minted, and
@@ -278,7 +280,7 @@ fn nobody_tops_up_and_the_chain_goes_on() {
         .map(|(w, v)| c.bond(w, v, bhram(9_000)))
         .collect();
     c.block(DAY_MS, &more);
-    for _ in 0..3 {
+    for _ in 0..4 {
         day(&mut c);
     }
     assert!(out.iter().all(|(_, v)| c.seated(v)));

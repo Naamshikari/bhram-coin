@@ -285,11 +285,19 @@ fn refused_work_cannot_stall_a_proposer() {
     v.fault.store(REFUSE, Ordering::Relaxed);
     let done = v.proofs.load(Ordering::Relaxed);
     let (block, refused) = c.build(MIN_BLOCK_MS, &txs);
-    // 100 units each: the fourth passes the limit of 300, the other
-    // four are not tried and stay in the pool.
-    assert_eq!(v.proofs.load(Ordering::Relaxed) - done, 4);
-    assert_eq!(refused.len(), 4);
-    assert_eq!(block.unwrap().txs, vec![payment, double]);
+    // 100 units each: three fill the block. They were final by votes, so
+    // they are booked although the module refuses: the fee is paid and the
+    // rest comes back. The others wait for the next block.
+    assert_eq!(v.proofs.load(Ordering::Relaxed) - done, 3);
+    assert!(refused.is_empty());
+    let block = block.unwrap();
+    let mut want = txs[..3].to_vec();
+    want.extend([payment, double]);
+    assert_eq!(block.txs, want);
+    let before = c.balance(&a);
+    let r = c.push(block);
+    assert!(r.txs[..3].iter().all(|t| t.returned.is_some() && t.created.len() == 1));
+    assert_eq!(c.balance(&a), before - 3 * MIN_FEE_MICRO + 5);
 }
 
 #[test]
@@ -321,7 +329,7 @@ fn a_faulty_module_cannot_create_a_coin() {
             c.reveal(&p),
             c.parent(),
             std::slice::from_ref(&good),
-            &c.rests_on(std::slice::from_ref(&good))
+            &c.rests_on(MIN_BLOCK_MS, std::slice::from_ref(&good))
         )
         .is_err());
     assert_eq!(c.ledger.snapshot(), before, "nothing half done");

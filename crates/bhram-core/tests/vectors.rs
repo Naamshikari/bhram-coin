@@ -272,6 +272,7 @@ fn build() -> Value {
         amt(5),
         amt(MIN_FEE_MICRO),
         99,
+        vec![],
     )
     .unwrap();
     recovery.sign(&b).unwrap();

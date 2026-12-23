@@ -400,7 +400,8 @@ fn a_recovered_wallet_on_the_real_ledger() {
         inputs,
         amt(total - MIN_FEE_MICRO),
         amt(MIN_FEE_MICRO),
-        0,
+        99,
+        vec![],
     )
     .unwrap();
     tx.sign(&new).unwrap();

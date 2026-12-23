@@ -708,12 +708,6 @@ impl Votes {
         if self.paid.contains_key(&id) || l.records().is_spent_by(&id) {
             return Ok(false);
         }
-        // Weight before signatures: too little needs no further look.
-        let list = l.records().list(count.epoch);
-        let who: BTreeSet<_> = count.covers.iter().map(|c| c.signed.vote.member).collect();
-        if !list.is_some_and(|m| m.is_quorum(m.weigh(&who))) {
-            return Ok(false);
-        }
         let opened = open(l, count, &slip).ok_or("forged count")?;
         if payee_accepts(l.records(), &opened, now).is_err() {
             return Ok(false);
@@ -1082,5 +1076,5 @@ fn open(l: &Ledger, count: &Count, slip: &Arc<Slip>) -> Option<Opened> {
         let m = c.signed.vote.member;
         keys.insert(m, l.vote_keys(&m)?);
     }
-    count.open(slip, &l.genesis_hash(), |k| keys.get(k)).ok()
+    count.open(slip, l.records(), |k| keys.get(k)).ok()
 }

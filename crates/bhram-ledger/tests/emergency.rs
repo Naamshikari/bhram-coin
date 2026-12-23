@@ -37,7 +37,7 @@ fn by_backup(c: &Chain, of: &KeyPair, by: (&KeyPair, &BackupKeyPair), to: &KeyPa
     };
     let (net, normal) = (c.net(), by.0.public().normal_hash());
     let (ins, outs) = (inputs.collect(), vec![out]);
-    Tx::backup_transfer(net, normal, by.1, ins, outs, amt(MIN_FEE_MICRO), 0).unwrap()
+    Tx::backup_transfer(net, normal, by.1, ins, outs, amt(MIN_FEE_MICRO), c.ledger.vote_epoch() + 100, vec![]).unwrap()
 }
 fn recover(c: &Chain, old: &KeyPair, key: &BackupKeyPair, new: &KeyPair) -> Tx {
     let n = c.ledger.notes_of(&old.commit())[0].clone();
@@ -49,7 +49,7 @@ fn recover(c: &Chain, old: &KeyPair, key: &BackupKeyPair, new: &KeyPair) -> Tx {
     let back = amt(n.value.micro() - MIN_FEE_MICRO);
     let normal = old.public().normal_hash();
     let to = new.commit();
-    let mut tx = Tx::recover(c.net(), normal, key, to, vec![input], back, fee, 0).unwrap();
+    let mut tx = Tx::recover(c.net(), normal, key, to, vec![input], back, fee, c.ledger.vote_epoch() + 100, vec![]).unwrap();
     tx.sign(new).unwrap();
     tx
 }
@@ -97,7 +97,7 @@ fn two_thirds_lock_after_a_day_and_then_only_backup_keys_pay() {
     assert_eq!(c.ledger.emergency().lock.locks_at_ms, None);
     assert_eq!(
         c.why(&vote(&c, &v[1], at)),
-        Error::Emergency("one vote an epoch")
+        Error::Emergency("one vote a day")
     );
     // Half-way: a snapshot carries the votes.
     let head = &c.blocks.last().unwrap().0.header;
@@ -174,14 +174,14 @@ fn five_of_seven_lock_and_four_do_not() {
     let back = vote(&c, &v[0], LOCK_WITHDRAWN);
     c.block(MIN_BLOCK_MS, &[back]);
     assert_eq!(c.why(&vote(&c, &v[0], LOCK_WITHDRAWN)), Error::Emergency("taken back already"));
-    assert_eq!(c.why(&vote(&c, &v[0], at)), Error::Emergency("one vote an epoch"));
+    assert_eq!(c.why(&vote(&c, &v[0], at)), Error::Emergency("one vote a day"));
     assert_eq!(c.why(&vote(&c, &v[6], LOCK_WITHDRAWN)), Error::Emergency("no vote to take back"));
     let fifth = vote(&c, &v[4], at);
     c.block(MIN_BLOCK_MS, &[fifth]);
     assert_eq!((c.ledger.lock_asks().0[0].votes, c.ledger.emergency().lock.locks_at_ms), (4, None));
-    // The votes lapse with the epoch, and the time passes without a lock.
-    c.block(EPOCH, &[]);
-    c.block(HEARTBEAT_MS, &[]);
+    // The votes lapse with the day, and the time passes without a lock.
+    let day = lock_vote_epochs(EPOCH);
+    c.until_epoch((c.ledger.epoch() / day + 1) * day);
     assert!(c.ledger.lock_asks().0.is_empty());
     while c.ledger.time_ms() <= at {
         c.block(EPOCH, &[]);
@@ -233,13 +233,13 @@ fn a_set_lock_comes_earlier_or_stays_and_wallets_can_check_it() {
 }
 
 #[test]
-fn votes_lapse_with_their_epoch() {
+fn votes_lapse_with_their_day() {
     let (mut c, v) = chain();
     let at = c.ledger.time_ms() + 3 * DAY_MS;
     let txs = [vote(&c, &v[0], at), vote(&c, &v[1], at)];
     c.block(MIN_BLOCK_MS, &txs);
-    c.block(EPOCH, &[]);
-    c.block(HEARTBEAT_MS, &[]);
+    let day = lock_vote_epochs(EPOCH);
+    c.until_epoch((c.ledger.epoch() / day + 1) * day);
     assert!(c.ledger.emergency().votes.is_empty());
     let txs = [vote(&c, &v[2], at), vote(&c, &v[3], at)];
     c.block(MIN_BLOCK_MS, &txs);

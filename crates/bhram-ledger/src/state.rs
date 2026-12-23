@@ -618,6 +618,7 @@ impl Ledger {
     /// Would this transaction be valid in a block right after the tip, or,
     /// if it is voted on, do now what it says?
     pub fn check_tx(&self, tx: &Tx) -> Result<()> {
+        tx.check_shape(&self.genesis_hash)?;
         if self.voted(tx, |n| self.note(n))?.is_some() {
             return self.try_voted(tx);
         }
@@ -722,7 +723,12 @@ impl Ledger {
             return Ok((Vec::new(), None, self.modules_on_block()?));
         };
         let paid = self.apply_record(note, body)?;
-        self.epoch_ends_ms = add(time_ms, self.genesis.epoch_ms)?;
+        // On a fixed grid: a record that comes late takes nothing from the
+        // next epoch. After a standstill it goes on with the next whole one.
+        let g = &self.genesis;
+        let whole = time_ms.saturating_sub(g.time_ms) / g.epoch_ms.max(1);
+        let grid = add(whole, 1)?.checked_mul(g.epoch_ms).ok_or(Error::Overflow)?;
+        self.epoch_ends_ms = add(g.time_ms, grid)?;
         let summary = self.close_epoch(note)?;
         let mut notes = self.modules_on_epoch()?;
         notes.extend(self.modules_on_block()?);

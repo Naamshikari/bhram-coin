@@ -493,7 +493,8 @@ fn a_recovery_spends_only_plain_notes_of_its_wallet() {
         vec![input],
         amt(5_000 - FEE),
         amt(FEE),
-        0,
+        99,
+        vec![],
     )
     .unwrap();
     tx.sign(&new).unwrap();
@@ -528,7 +529,8 @@ fn a_backup_payment_spends_only_plain_notes_of_its_wallet() {
         vec![input],
         vec![out(new.commit(), 5_000 - FEE)],
         amt(FEE),
-        0,
+        99,
+        vec![],
     )
     .unwrap();
     tx.check(&NET).unwrap();

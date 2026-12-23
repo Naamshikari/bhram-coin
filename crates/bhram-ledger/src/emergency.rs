@@ -155,7 +155,7 @@ pub struct LockAsk {
 }
 
 impl Ledger {
-    /// The votes of this epoch by time, the heaviest first, and the weight
+    /// The votes of this day by time, the heaviest first, and the weight
     /// of all validators. More than two thirds of it decide.
     pub fn lock_asks(&self) -> (Vec<LockAsk>, u64) {
         let mut by_time: BTreeMap<u64, LockAsk> = BTreeMap::new();
@@ -304,7 +304,7 @@ impl Ledger {
             return Err(Error::Emergency("it locks by then already"));
         }
         if mine.is_some() {
-            return Err(Error::Emergency("one vote an epoch"));
+            return Err(Error::Emergency("one vote a day"));
         }
         let from = add(self.time_ms, LOCK_NOTICE_MS)?;
         if at_ms < from || at_ms > add(self.time_ms, LOCK_LATEST_MS)? {
@@ -452,7 +452,7 @@ mod tests {
         );
         let backup = BackupKeyPair::from_seed(&[2; 32], KeyRole::Wallet).unwrap();
         let normal_hash = w.public().normal_hash();
-        let tx = Tx::backup_transfer(net, normal_hash, &backup, input, pay, fee, 0).unwrap();
+        let tx = Tx::backup_transfer(net, normal_hash, &backup, input, pay, fee, 100, vec![]).unwrap();
         l.apply_tx(&tx).unwrap();
         l.check_supply().unwrap();
     }

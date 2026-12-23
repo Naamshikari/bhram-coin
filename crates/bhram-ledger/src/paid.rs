@@ -283,6 +283,9 @@ impl Ledger {
     /// wallets: a payment whose action fails only brings the value back.
     pub(crate) fn try_voted(&self, tx: &Tx) -> Result<()> {
         self.check_lock(tx)?;
+        if tx.last_epoch < self.vote_epoch() {
+            return Err(Error::Expired);
+        }
         self.check_payment(tx, &|_| None, false)?;
         let mut l = self.clone();
         l.seed.get_or_insert(l.tip);
@@ -303,34 +306,46 @@ impl Ledger {
         }
         .map_err(|e| Error::Record(format!("{e:?}")))?;
         self.records_root = self.records.root();
-        self.book(tx)
+        self.book(tx, true)
     }
 
-    /// The books after a payment that is final. An error means that no
-    /// honest quorum can have voted for it: the block is refused.
-    fn book(&mut self, tx: &Tx) -> Result<TxReceipt> {
+    /// The books after a payment that is final. An error means that there
+    /// is no room for its action in this block, or that no honest quorum
+    /// can have voted for it: the block is refused. A record has no limit
+    /// on actions, but each member votes for few of them, see
+    /// `bhram_consensus::votes::MAX_ECHOED`.
+    fn book(&mut self, tx: &Tx, in_block: bool) -> Result<TxReceipt> {
         if only_pays(tx) {
             let spent = self.consume(tx, By::Votes)?;
             return self.pay_out(tx, spent);
         }
+        let limits = self.clone();
         let mut l = self.clone();
-        // A block has little room for proofs; those of a record were
-        // checked before it.
-        l.new_block_limits();
+        if !in_block {
+            l.new_block_limits();
+        }
         let receipt = match l.apply_by(tx, By::Votes) {
             Ok(r) => r,
+            Err(e @ Error::BlockFull(_)) if in_block => return Err(e),
             Err(why) => {
+                // The work was done all the same, and its fee is paid.
+                let units = l.verify_units;
                 l = self.clone();
+                l.verify_units = units;
                 l.give_back(tx, why)?
             }
         };
-        (l.faucet_block, l.evidence_block, l.module_notes) =
-            (self.faucet_block, self.evidence_block, self.module_notes);
-        (l.free_module_txs, l.verify_units) = (self.free_module_txs, self.verify_units);
-        (l.chains_block, l.emergency_block, l.late_block) =
-            (self.chains_block, self.emergency_block, self.late_block);
+        if !in_block {
+            l.take_limits(&limits);
+        }
         *self = l;
         Ok(receipt)
+    }
+    fn take_limits(&mut self, of: &Ledger) {
+        (self.faucet_block, self.evidence_block) = (of.faucet_block, of.evidence_block);
+        (self.module_notes, self.free_module_txs) = (of.module_notes, of.free_module_txs);
+        (self.verify_units, self.chains_block) = (of.verify_units, of.chains_block);
+        (self.emergency_block, self.late_block) = (of.emergency_block, of.late_block);
     }
     fn pay_out(&mut self, tx: &Tx, spent: Vec<Note>) -> Result<TxReceipt> {
         let have = Amount::sum(spent.iter().map(|n| n.value))?;
@@ -486,7 +501,7 @@ impl Ledger {
         let next = self.due_list()?;
         let mut receipts = Vec::with_capacity(body.payments.len());
         for tx in &body.payments {
-            receipts.push(self.book(tx)?);
+            receipts.push(self.book(tx, false)?);
         }
         Arc::make_mut(&mut self.records)
             .apply(body.closing.clone())

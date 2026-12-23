@@ -20,7 +20,7 @@ fn recovery(of: &KeyPair, backup: &BackupKeyPair, to: &KeyPair) -> Tx {
     let normal = of.public().normal_hash();
     let fee = amt(MIN_FEE_MICRO);
     let inputs = vec![input(1)];
-    let mut tx = Tx::recover(NET, normal, backup, to.commit(), inputs, amt(50), fee, 0).unwrap();
+    let mut tx = Tx::recover(NET, normal, backup, to.commit(), inputs, amt(50), fee, 9, vec![]).unwrap();
     tx.sign(to).unwrap();
     tx
 }
