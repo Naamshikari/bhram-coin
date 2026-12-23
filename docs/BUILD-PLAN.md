@@ -8,14 +8,14 @@ Things that later cannot be added without moving everybody's money or every memb
 
 | In the first version | Why now |
 |---|---|
-| **Vote with room for all:** epoch, member's time, stream heads echoed, root of exceptions, **a second row of heads "checked"** (A), a slot for the pocket (C) | one vote format for good |
+| **Vote with room for all:** epoch, member's time, stream heads echoed, exception bits, **a second row of heads "checked"** (A), a slot for the pocket (C) | one vote format for good |
 | **Version number in every slip**, payment id over notes, versions, outputs, fee, network | the freed note |
 | **Vote key apart from the bond key**, new after a lost disk, list from the record two epochs back | rule M4 |
 | **New private note** with `T = H(t, b)`, unique `rho`, no position in the nullifier; the old kind stays for payments to a fixed address | A, and any later proof system can prove the same note |
 | **Blocks take an owned note only with its valid count** | else a block and a vote can spend the same note |
 | Reserved kinds: armed lock (B), cover (C), folded anchor (A) | no change of format later |
 
-**A comes in two halves.** *First half, first version:* members vote on the slip alone, the payee checks the raw proof, and in the background **every member still checks every raw proof**; only then do the outputs enter the anchor. That already brings the private payment to the time of a public one, and a forged fold cannot make money, because there is no fold. *Second half, stage 8:* the fold replaces the reading. Only that brings the volume (3 a second to about 600 on 20 Mbit/s).
+**A comes in two halves.** *First half, first version:* members vote on the slip alone, the payee checks the raw proof, and in the background **every member still checks every raw proof**; only then do the outputs enter the anchor. That already brings the private payment to the time of a public one, and a forged fold cannot make money, because there is no fold. *Second half, stage 8:* the fold replaces the reading. Only that brings the volume (2 a second to 184 at 100 members and 423 at 10,000, on 20 Mbit/s; TRAFFIC.md).
 **No handing on of unfolded proofs** in the first version: it shows the earlier payment to the next payee (FOLD-CHOICE 7.3). New money waits for the anchor, which members sign as soon as they have checked. That takes seconds at low load; it is a vote, no block.
 B and C come after the vote works; they need formats now and nothing else.
 

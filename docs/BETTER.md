@@ -5,7 +5,7 @@ The owner asked for new, unheard-of technology. This is what a hard search gave,
 
 | Wish | What survives | What a theorem forbids |
 |---|---|---|
-| More private payments a second on home lines | **A.** Payee checks the proof, members only the slip: about 200 times more on the same line | every member must hear of every whole-note payment (Law A) |
+| More private payments a second on home lines | **A.** Payee checks the proof, members only the slip: about 80 to 200 times more on the same line | every member must hear of every whole-note payment (Law A) |
 | Less than one round trip | **B.** Arm the money when the customer walks in: nothing to wait for at the tap | an unprepared payment needs one trip there and one back |
 | Small money when more than a third is silent | **C.** The pocket: works with up to 60% silent | nobody accepts online on the word of a third or less; whole notes stop at one third |
 | No heavy signatures | **D.** Hash signatures become safe again through the new-key rule; about 2.4 times lighter votes | votes and slips that others must believe need some signature |
@@ -21,13 +21,13 @@ The owner asked for new, unheard-of technology. This is what a hard search gave,
 5. Before that, the payee could pay on by handing his own proof along. **That shows the earlier payment to the next payee** (found by branch `fold`, FOLD-CHOICE 7.3). So the first version does not offer it: new money waits for the anchor. Later: a fresh proof over the old one (about 0.6 s).
 6. Bonds, zones and unshielding accept only outputs from an anchor.
 
-**What it gives [D].**
+**What it gives [D].** The span is from 100 to 10,000 members (TRAFFIC.md, 23 Dec; an earlier table was too high).
 
 | Line of each member | Every member reads the proof | Only slips |
 |---|---|---|
-| 20 Mbit/s | 3 to 4 a second | 650 to 880 |
-| 50 Mbit/s | 13 | 2,600 to 2,900 |
-| 100 Mbit/s | 28 | 6,000 |
+| 20 Mbit/s | about 2 a second | 184 to 423 |
+| 50 Mbit/s | about 10 | 770 to 1,960 |
+| 100 Mbit/s | 22 | 1,750 to 4,520 |
 
 And a private payment gets as fast as a public one: about 0.66 s instead of 0.92 s, because the big proof no longer travels to everybody.
 **The new limit is folding:** 4.4 core-seconds per payment. 100 members with two cores each keep up with 45 a second, 1,000 with 450, 10,000 with one core each with 2,300. (The 4.4 are from our own tree. Branch `fold` measured 109 ms per payment, on a loaded machine, in the binary-field system of note 000012. That is 40 times less, but for that note's statement, not ours, and at a proof size whose security rests on unreviewed theorems.) So more members now do mean more payments. If folding falls behind, payments stay final, but new money waits longer before it can be spent on.

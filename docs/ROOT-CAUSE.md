@@ -199,6 +199,8 @@ A drawn place that is not opened counts as "no". Silence can only lower a count,
 | 25,000/s, Ed25519 (not quantum-safe) | 60.5 | 8.5 | 1.8 | 0.2 | **71** |
 | 25,000/s, slips folded into one proof first | 9.7 | 8.5 | 1.8 | 0.2 | **20.2** |
 
+*(23 Dec: this table leaves out what payees load, block votes and today's larger signatures; TRAFFIC.md has the honest figures.)*
+
 **So the 25,000/s on 20 Mbit/s claimed in round 1 is wrong for one-second payments.** With quantum-safe slips a 20 Mbit/s line carries about 680/s, a 100 Mbit/s line about 6,000/s. 25,000/s on 20 Mbit/s needs the slips folded before the vote: that costs seconds, about 2,000 strong PCs, and a prover that does not exist. Processor: 600 votes and 100 pages a second are 9% of four cores (0.5 ms per hash signature assumed, not measured); slips at 2,500/s add 62%, at 25,000/s 625%, too much. Marks: 1.9 GB in memory for 20 minutes at 25,000/s, 138 GB a day on disk if kept.
 *Private payments with full proofs are far heavier:* 293 KB each (docs/TAP-PROOF.md on branch `private`) that every member must read. With the same 1.35 for passing on, and after votes and pages, that is about 3/s on 20 Mbit/s and 28/s on 100 Mbit/s. More members do not help: an echo is only worth something from a member who checked. Only folding, or proofs finished before the tap (section 8), lifts this.
 

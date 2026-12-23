@@ -18,7 +18,7 @@ For Krish. One page, 22 Dec 2026. Nothing here is in the program yet. The check 
 **What is really new?** Honestly: the single parts are known, from research and from Sui, FastPay, RAI and Algorand. The way they are joined, and the rules for the change of members and for the week, were worked out here. I found no other network with all of it together. That is not proof that there is none.
 
 **The unheard-of part you asked for.** Three ideas came out of the search and survived my own attacks:
-1. **The shop checks the proof, the network only the number.** About 200 times more private payments on the same home internet: from 3 to some 600 a second, if enough computers do the heavy work later.
+1. **The shop checks the proof, the network only the number.** About 80 to 200 times more private payments on the same home internet: from 2 to some 200 to 400 a second, if enough computers do the heavy work later.
 2. **Armed money.** Your phone sets money aside for the shop when you walk in. At the till it takes a few hundredths of a second, even if the internet just died.
 3. **The pocket.** Small payments go on even if up to 60% of the network is silent, because you set aside more than you spend.
 None of the three is built. They stand on the new vote, so that comes first; the first half of number 1 is part of the first version.

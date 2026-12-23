@@ -11,7 +11,7 @@ Every member keeps a book of spent notes and signs the first payment he sees for
 - **A1** In every member list the crooked hold less than one third of the bonds.
 - **A2** Hashes do not collide, signatures cannot be forged, the proof system is sound.
 - **A3** An honest member writes to disk before he signs. After a lost or restored disk he follows rule M4.
-- **A4** Only for the freed note (section 6): clocks of honest members and of the payee are wrong by **less than twelve hours**, and whoever was paid can get his count into a block within four days. (Four days, the payee's day and four clock errors must fit into the week. Wallet and node warn much earlier.)
+- **A4** Only for the freed note (section 6): clocks of honest members and of the payee are wrong by **less than twelve hours**, and whoever was paid gets his count into a block within four days after he accepted, or after the first record that shows a quarrel with his payment, whichever is later. (Four days, the payee's day and four clock errors must fit into the week. Wallet and node warn much earlier.)
 - **A5** Only for progress: messages between honest members arrive at some time; blocks need a network that settles.
 
 Without A4 no payment of a note signed once is in danger; only quarrelled notes are.
@@ -27,7 +27,7 @@ Without A4 no payment of a note signed once is in danger; only quarrelled notes 
 | **Member list** `L_e` | members and bonds of epoch `e`, fixed by record `e-2` |
 | **Quorum of `L_e`** | more than 2/3 of its bonds, crooked and silent ones counted in the whole |
 | **Packet** | payments collected by one member (packer), one numbered stream each, at most one packet per 20 ms |
-| **Vote** | epoch, member, his time, for each stream the head he covers, root of his sorted list of exceptions, signature. It says: "I have echoed every payment up to these heads, except the listed ones" |
+| **Vote** | epoch, member, his time, for each stream: packer, number of packets he covers, root of the packets, root of the **exception bits**; signature. It says: "I have echoed every payment up to these heads, except those whose bit is 1." One bit for each place, so exceptions are never full (TRAFFIC.md) |
 | **Record** `e` | for each note one of: *nothing* (with version), *spent by P*, *held for a set of payments*. Written into a block |
 
 The record before the first epoch says *nothing, version 0* everywhere.
@@ -37,7 +37,7 @@ A record **permits** payment P if for every note of P it says *nothing* or *held
 
 **Wallet**
 - W1. Write the slip to disk, then send it. After a crash send the same bytes again. Never sign a second payment for the same note and version.
-- W2. Send it to two packers, or to all members directly.
+- W2. Send it to two packers of the twenty that the record names for this epoch; after one second without a count to any other members. Every member may pack. (Twenty, so that votes name few streams. Packers decide nothing.)
 - W3. Money of two owners never moves in one payment. Each owner first pays into a shared contract; a block settles or gives back.
 
 **Member, epoch `e`**
@@ -56,17 +56,17 @@ A record **permits** payment P if for every note of P it says *nothing* or *held
   If he has record `e-1` and it does not permit the payment, he refuses. For the first epoch the empty record serves.
 - P2. A count that meets P1 is **valid**. A valid count is final.
 - P3. He accepts no vote whose time is more than one day from his own clock. Votes are signed afresh all the time, so this costs nothing.
-- P4. His wallet sends the count on to several members at once and keeps it until a record says *spent*.
+- P4. His wallet sends **the id** to several members at once; a member who lacks votes for it asks for just those. Normally the reports are the count and nobody asks. The wallet keeps the count and reads every record until one says *spent*. **As soon as a record shows a quarrel with the payment, it puts the count into a block.** It does the same if the payment is still only held after three records.
 
 **How he counts.** Up to about 1,000 members: the votes themselves, as they arrive. Above that, by sampling, in this order:
 1. A counter builds a **sum tree** over the list `L_e`. Slot `i` belongs to member `i` of the list and to nobody else. Its weight is his bond if the counter holds his vote for the payment, else 0. Every inner node is the hash of its two children and their sums. The counter sends the root with its total: the claimed share `w` of all bonds. The slot is read from the path, so no vote can be counted twice.
 2. **Only then** the payee throws secret dice: `k = 60 / log2(1.5 w)` points on the line from 0 to `w`, each hit in proportion to weight (164 openings at `w` = 0.86, 571 at 0.717).
-3. For each point the counter opens the leaf: path and sums, list entry with bond, the vote with its signature and time, stream head, path to the payment, and that the payment is not among the exceptions. **All must be good.** If the true weight is at most two thirds, a point is good with a chance of at most `(2/3)/w`, so all are good with a chance of at most 2^-60.
+3. For each point the counter opens the leaf: path and sums, list entry with bond, the vote with its signature and time, stream head, path to the payment, and that its exception bit is 0. **All must be good.** If the true weight is at most two thirds, a point is good with a chance of at most `(2/3)/w`, so all are good with a chance of at most 2^-60.
 4. For C3 the same in `L_{e-1}`.
 For passing on: dice made from the root, 128 bits in place of 60.
 **The root comes before the dice, always.** Asking drawn members directly is unsafe: the payer sees who is asked and sends the payment quickly to just those.
 **Near two thirds** `k` grows without bound. Below `w` = 0.70 (853 openings) the payee does not sample. He shows *pending* and takes the next count; votes keep coming in, and `w` rises. If it stays there, he either loads and checks all votes (about 34 MB at 10,000 members, sensible for a shop's computer, not for a phone) or waits for the record: when it says *spent*, a path of 1 to 2 KB is enough. This costs time, never safety.
-Any member can be a counter, by region. Votes every 50 ms, every 200 ms above 1,000 members.
+**Who gets votes.** Up to 7 members: everybody. Above: the record puts members into regions of 32 with three counters each; a member sends his votes to his three, at most five a second, only when there is something new. Everybody gets a certificate every 5 s (10 s above 1,000 members): all votes up to 100 members, public dice above. It proves all payments up to its heads, serves M5, and shows that a later epoch has begun. The payee fetches his votes from the counters.
 
 **A silent packer** cannot hold a payment back. The echo belongs to the payment, not to the packet. The wallet uses two packers at once, and after one second without a count sends the same bytes to two others. Any member may put a slip he knows into his own stream. In the same way anybody who holds a valid count may show it to members or in a block, not only the payee.
 
@@ -79,7 +79,7 @@ Any member can be a counter, by region. Votes every 50 ms, every 200 ms above 1,
 - S6. **Evidence that costs the bond**, open to anybody and valid as long as the bond is held:
   - **G1** two votes of one member for the same epoch that echo rivals;
   - **G2** a vote of epoch `e` for `x` and a vote of epoch `e+1` for a rival `y` of the same version, by one member, while record `e` does not permit `y`. (Shown together with record `e`; before that record is made there is no such evidence.)
-  - **G3** a vote of epoch `e` that echoes `x` and a report of the same member for `e` that does not (among its exceptions, or its stream heads end before `x`).
+  - **G3** a vote of epoch `e` that echoes `x` and a report of the same member for `e` that does not (in the same stream: its bit is 1 again, or the head ends before `x`, or the head names other packets there).
   Whoever keeps M1 to M3 can never be caught by these. If two rivals are ever both final, more than a third of some member list is guilty by G1, G2 or G3. Both are proved in Lean.
 
 ## 6. The note signed twice: free after a week
@@ -90,7 +90,7 @@ Any member can be a counter, by region. Votes every 50 ms, every 200 ms above 1,
 - For a payment that ran out, `h` is the record of its last epoch or the first later one that holds it.
 - The first record whose time is at least seven days after that of record `h+2`, and whose number is at least `h + 2 + 900`, frees all notes of the quarrel together: *nothing, version + 1*. All old slips are dead.
 
-Price, said plainly: **a payee who was paid from such a note and then keeps his count to himself for the whole week loses that payment.** P4 makes the wallet do it at once.
+Price, said plainly: **a payee who was paid from such a note and then keeps his count to himself for the whole week loses that payment.** P4 makes the wallet do it as soon as a record shows the quarrel.
 
 **Every payment runs out.** Default: 24 hours of epochs. A payment that was final before is not touched. An honest payment normally finishes in the first second; one that was lost on the way dies by itself, and its note comes back after the week. A wallet restored from its 24 words asks the members (a quorum, all of one epoch, through Tor) which of its notes are held or spent, and finishes that payment instead of making a second one.
 
@@ -185,7 +185,7 @@ The good ends really occur in the search (a freed note is paid again, a payment 
 7. **Versions**, so that old slips cannot be thrown at a freed note.
 
 ## 11. Constants
-Epoch 10 minutes. Vote every 50 ms while there are payments, slower at night. Packet every 20 ms. Payee's day 24 h. Week 7 x 24 h from the time in record `h+2`, and at least 900 records (at the normal pace 1,008 come in a week; if blocks stand still, the week gets longer). Era 7 days. Payee's dice 60 bits, public dice 128 bits. Signatures of votes: Ed25519 with ML-DSA-65 to start; see BETTER.md for lighter ones.
+Epoch 10 minutes. At most five votes a second and member, only when there is something new. Packet every 20 ms. Payee's day 24 h. Week 7 x 24 h from the time in record `h+2`, and at least 900 records (at the normal pace 1,008 come in a week; if blocks stand still, the week gets longer). Era 7 days. Payee's dice 60 bits, public dice 128 bits. Signatures of votes: Ed25519 with ML-DSA-65 to start; see BETTER.md for lighter ones.
 
 ## 12. Before code
 The gate of stage 1 (COMPARISON.md, section 6) is the table in section 9. Next (the owner has said yes): stage 2, public notes on seven computers. The checker's faults should become tests of the real program there.
