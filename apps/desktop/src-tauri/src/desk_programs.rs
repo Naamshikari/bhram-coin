@@ -31,7 +31,9 @@ fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
             S::Closed => SafeStage::Closed,
         },
         alarm: v.alarm,
-        can: v.can.into_iter().map(|m| match m {
+        can: v.can.into_iter().filter_map(|m| Some(match m {
+            // The screens of the pocket have their own buttons.
+            M::Feed | M::Spend | M::SetLimit | M::SetHeir | M::Alive | M::Inherit | M::FinishInherit => return None,
             M::PutIn => SafeMove::PutIn,
             M::Ask => SafeMove::Ask,
             M::TakeBack => SafeMove::TakeBack,
@@ -41,7 +43,7 @@ fn safe(v: savings::VaultView, now_ms: u64) -> SafeView {
             M::Fetch => SafeMove::Fetch,
             M::Agree => SafeMove::Agree,
             M::Finish => SafeMove::Finish,
-        }).collect(),
+        })).collect(),
         wait_ms: match v.stage {
             S::Recovery if left > savings::RECOVERY_WAIT_MS => savings::DISPUTE_WAIT_MS,
             S::Recovery => savings::RECOVERY_WAIT_MS,

@@ -57,6 +57,11 @@ pub struct Pocket {
     #[serde(with = "crate::amount::micro")] pub offline: u64,
     /// Ordinary money above the pocket that belongs in the vault.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::amount::micro_option")] pub spare: Option<u64>,
+    /// The contract that holds the limit, if this wallet has one. Then the
+    /// limit is changed there: `set_limit`.
+    pub contract: Option<Id>,
+    /// To be paid straight into it: a `bhrv1...` address.
+    pub address: Option<String>,
     pub waits: Vec<WaitView>,
 }
 
@@ -72,7 +77,7 @@ impl State {
         let mut home = mine;
         home.extend(private);
         home.extend(owned.iter().map(Id::to_string));
-        home.extend(crate::savings::code().ok().map(|c| c.id.to_string()));
+        home.extend([crate::savings::code(), crate::savings::pocket_code()].into_iter().flatten().map(|c| c.id.to_string()));
         let vaults: Vec<Id> = self.vaults.keys().copied().collect();
         // On their way to where they are counted.
         let coming = self.payments.iter().fold(0u64, |n, p| n.saturating_add(match (&p.action, &p.status) {
@@ -87,6 +92,15 @@ impl State {
         }
         Facts { now_ms, home, vaults, fresh, paid, offline: self.offline_total.saturating_add(coming), clip,
             waiting_since_ms: self.wait_of(action, now_ms).map(|w| w.since_ms) }
+    }
+    /// The wallet's own contract with a pocket: the fullest.
+    pub(super) fn own_pocket(&self, me: &str) -> Option<(Id, &crate::savings::Record)> {
+        self.vaults.iter().filter(|(_, r)| r.owner == me && r.pocket.is_some() && r.stage != crate::savings::Stage::Closed)
+            .max_by_key(|(i, r)| (r.amount, **i)).map(|(i, r)| (*i, r))
+    }
+    /// With a pocket contract its limit counts, for every device alike.
+    fn rules_now(&self, me: &str, now_ms: u64) -> Rules {
+        match self.own_pocket(me).and_then(|(_, r)| r.pocket.as_ref()) { Some(p) => self.rules.with_limit(p.limit_at(now_ms)), None => self.rules }
     }
     fn wait_of(&self, action: &Action, now_ms: u64) -> Option<&Waiting> {
         self.waits.iter().filter(|w| w.live(now_ms) && w.action == *action).min_by_key(|w| w.since_ms)
@@ -134,7 +148,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub(super) fn policy_says(&self, action: &Action, total: u64, chain_ms: u64) -> Result<Vec<Notice>> {
         let s = self.open_session()?;
         let f = s.state.policy_facts(s.vault.address(), s.pool.as_ref().map(Pool::address), action, chain_ms, self.clip.clone());
-        Ok(policy::check(action, total, &f, &s.state.rules))
+        Ok(policy::check(action, total, &f, &s.state.rules_now(s.vault.address(), f.now_ms)))
     }
     /// Nothing that has to wait gets a signature.
     pub(super) fn policy_gate(&self, action: &Action, total: u64, chain_ms: u64) -> Result<()> {
@@ -222,10 +236,17 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let s = self.open_session()?;
         let st = &s.state;
         let f = st.policy_facts(s.vault.address(), s.pool.as_ref().map(Pool::address), &Action::Combine {}, 0, None);
-        let (rules, b) = (st.rules.at(f.now_ms), self.balance()?);
-        Ok(Pocket { rules, next: st.rules.waiting(f.now_ms), left: rules.limit.saturating_sub(policy::spent_today(&f)),
-            reach: policy::within_reach(b.available.saturating_add(b.private), f.offline, None), offline: f.offline,
-            spare: policy::to_vault(b.available, f.offline, rules.limit), waits: self.waits()? })
+        let own = st.own_pocket(s.vault.address());
+        let now = self.chain_now()?;
+        let held = own.and_then(|(_, r)| r.pocket.as_ref());
+        let all = st.rules_now(s.vault.address(), f.now_ms);
+        let (rules, b) = (all.at(f.now_ms), self.balance()?);
+        let inside = own.map_or(0, |(_, r)| r.left(now));
+        let raise = held.and_then(|p| p.raise).filter(|r| r.1 > now).map(|(limit, from)| (Values { limit, ..rules }, from));
+        Ok(Pocket { rules, next: raise.or(all.waiting(f.now_ms)), left: if own.is_some() { inside } else { rules.limit.saturating_sub(policy::spent_today(&f)) },
+            reach: policy::within_reach(b.available.saturating_add(b.private), f.offline, inside), offline: f.offline,
+            spare: if own.is_some() { policy::to_pocket(b.available) } else { policy::to_vault(b.available, f.offline, rules.limit) },
+            contract: own.map(|o| o.0), address: own.filter(|(_, r)| r.takes_coins()).and_then(|(i, _)| bhram_core::contract_text(&i.0).ok()), waits: self.waits()? })
     }
     /// Safer at once, looser after 24 hours of the chain's time. The first
     /// setting of a wallet that never had anything counts at once.

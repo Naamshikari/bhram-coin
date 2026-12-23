@@ -90,7 +90,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             .find(|p| p.status == Status::Pending && p.action == action).map(|p| p.id);
         let change = note.value.checked_sub(fee).ok_or(WalletError::Internal("change"))?;
         let preview = Preview { draft: hex::encode(random::<16>()?), amount: 0, fee, total: 0, receives: 0, change,
-            notes_used: 1, call: None, paid_before: Vec::new(), notices: Vec::new(), same_as_pending, action: action.clone() };
+            notes_used: 1, call: None, paid_before: Vec::new(), notices: Vec::new(), by_pocket: None, same_as_pending, action: action.clone() };
         self.keep_draft(&preview.draft, Draft { action, order: None, private: false, notes: vec![note], extra: None, claims: vec![],
             change, fee, income: 0, turn: 0, leads: None, lost: Some(lost), base, base_ms, at: now, deposit: 0, total: 0 });
         Ok(preview)

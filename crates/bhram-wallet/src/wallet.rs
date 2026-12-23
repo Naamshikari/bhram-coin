@@ -90,6 +90,8 @@ pub struct Wallet<S, C, P: Protocol, K> {
     seat: Option<Seat>,
     /// What an app saw in the clipboard.
     clip: Option<crate::policy::Clip>,
+    /// A new recovery wallet whose words are being written down.
+    second: Option<Secret>,
 }
 
 #[path = "wallet_offline.rs"]
@@ -109,6 +111,9 @@ mod vault_side;
 mod restore_side;
 #[path = "wallet_policy.rs"]
 mod policy_side;
+#[path = "wallet_pocket.rs"]
+mod pocket_side;
+pub use pocket_side::ByPocket;
 pub use policy_side::{Pocket, WaitView, Waiting};
 pub use restore_side::{PaidBefore, RestoreWait, Restored};
 #[path = "wallet_recovery.rs"]
@@ -188,6 +193,8 @@ pub struct Preview {
     /// What the rules of this wallet say, the most serious first. With
     /// `wait` or `block` among them `confirm` refuses: see `wait_start`.
     #[serde(skip_serializing_if = "Vec::is_empty")] pub notices: Vec<crate::policy::Notice>,
+    /// The payment a person asked for, if the pocket contract makes it.
+    #[serde(skip_serializing_if = "Option::is_none")] pub by_pocket: Option<ByPocket>,
     /// Only for contracts.
     #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<crate::programs::CallPreview>,
 }
@@ -246,7 +253,7 @@ impl<Keys> Session<Keys> {
 
 impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub fn new(storage: S, chain: C, protocol: P, clock: K) -> Self {
-        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None, clip: None }
+        Self { storage, chain, protocol, clock, session: None, drafts: BTreeMap::new(), phone: None, desk: None, seat: None, clip: None, second: None }
     }
     pub fn chain(&self) -> &C { &self.chain }
     pub fn storage(&self) -> &S { &self.storage }
@@ -337,7 +344,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     }
 
     /// Forget the key, the words and all previews.
-    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.clip = None; self.drafts.clear(); }
+    pub fn lock(&mut self) { self.session = None; self.phone = None; self.desk = None; self.seat = None; self.clip = None; self.second = None; self.drafts.clear(); }
 
     pub fn info(&self) -> Result<Info> {
         let s = self.open_session()?;
@@ -369,16 +376,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     /// them down: at least three (position from 1, word) pairs.
     pub async fn confirm_backup(&mut self, answers: &[(usize, &str)]) -> Result<()> {
         let s = self.open_session()?;
-        let words = s.secret.words()?;
-        let list: Vec<&str> = words.split(' ').collect();
-        let asked: std::collections::BTreeSet<usize> = answers.iter().map(|a| a.0).collect();
-        if asked.len() < 3 { return Err(WalletError::BadWords("three words are needed".into())); }
-        for (pos, word) in answers {
-            let right = pos.checked_sub(1).and_then(|i| list.get(i));
-            if right.copied() != Some(word.trim().to_lowercase().as_str()) {
-                return Err(WalletError::BadWords(format!("word {pos} is not right")));
-            }
-        }
+        s.secret.check_answers(answers)?;
         self.session_mut()?.state.backed_up = true;
         self.save().await
     }
@@ -800,6 +798,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let (base, base_ms) = self.newest().await?;
         let me = self.info()?.address;
         self.after_restore(&action)?;
+        let (action, by_pocket) = self.by_pocket(action).await?;
         let turn = if matches!(action, Action::Faucet { .. }) { self.chain.faucet_turn(&me).await? } else { 0 };
         // Adding to a bond has to repeat what the chain has for it.
         let leads = if matches!(action, Action::Bond { .. }) {
@@ -991,7 +990,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut preview = Preview { draft: hex::encode(random::<16>()?), amount, fee,
             total: if outside || collect { 0 } else { amount.checked_add(fee).ok_or(WalletError::Internal("total"))? },
             receives: if collect { change } else { income.saturating_sub(if outside { fee } else { 0 }) }, change,
-            notes_used: notes.len(), same_as_pending, paid_before: st.paid_before(&action), notices: Vec::new(), action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
+            notes_used: notes.len(), same_as_pending, paid_before: st.paid_before(&action), notices: Vec::new(), by_pocket, action: action.clone(), call: order.as_ref().and_then(|o| o.call.clone()) };
         if let Some(n) = net {
             // What the call leaves behind of the budget is not a cost.
             let units = u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX);
