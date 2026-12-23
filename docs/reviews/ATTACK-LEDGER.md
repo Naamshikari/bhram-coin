@@ -25,7 +25,7 @@ very little money. Three of these need an answer before a public start.
 | L7 | False chain elements: 65,536 hashes at every node, no penalty | medium | one bonded validator |
 | L8 | A drawn seat outlives the bond that won it | medium | nothing |
 | L9 | A restarted network repeats its leaders' values | medium | nothing |
-| L10 | A crowded corner cannot be proved to a wallet | low | about 8 BHRAM, 1.5 hours of signing |
+| L10 | A crowded corner cannot be proved to a wallet | low | about 4 BHRAM, an hour or more of signing |
 | L11 | A hashlock can be made that only its maker can profit from | low | nothing |
 | L12 | Genesis accepts 8 to 100 starters; the document says 1 to 7 | low | trusted author |
 
@@ -50,10 +50,10 @@ not to the notes that changed. `Ledger::audit` walks all of them again every epo
 **Effect.** An entry costs about four SHA3 blocks. Measured here (openssl, load
 12): 217 MB/s, so 0.3 microseconds a block and about 1.25 microseconds an entry.
 
-| Notes | Fees and value | Blocks to make them | Hashing in a block that touches every bucket | in a block of 400 payments (about a third of the buckets) |
+| Notes | Fees and value | Blocks to make them | Hashing in a block that touches every bucket | in a block of 400 payments (about a quarter of the buckets) |
 |---|---|---|---|---|
-| 2 million | 31 + 2 BHRAM | 75 | 2.5 s | 0.8 s |
-| 10 million | 156 + 10 BHRAM | 376 | 12.5 s | 4 s |
+| 2 million | 31 + 2 BHRAM | 75 | 2.5 s | 0.6 s |
+| 10 million | 156 + 10 BHRAM | 376 | 12.5 s | 3 s |
 
 Once for the proposer and once for every validator, in every block from then
 on. The target is 1.5 s. Nobody can remove the notes but their owner.
@@ -246,8 +246,8 @@ signers, fee 0.001 BHRAM, rate 6. 26 fill a block: 0.026 BHRAM.
   block, about 1,500 BHRAM a day, in the hour they exist for.
 
 **Root fix.** In `pool.rs` the four kinds go with the proofs, before every
-payment. The ledger already caps them (4, 4, 16 and 16 a block), so they take at
-most about 250 KB. Better still, `build_block` puts them first itself, so no node's
+payment. The ledger already caps them (4 a block for the two chain kinds together, 16 for
+votes and claims together), so they take at most about 110 KB. Better still, `build_block` puts them first itself, so no node's
 pool order matters. With the price per byte of L1 the filler also stops being cheap.
 
 ```rust
@@ -357,7 +357,7 @@ leader and leaves honest votes out.
   time: it gets 14.9 % instead of 14.3 %.
 - One validator with 70 % of the weight is a quorum alone and leads 70 % of the
   blocks. It shows only itself. Of seven validators it gets 1 / (1 + 6 * 0.3) =
-  36 % instead of 14 %; the six others lose two thirds of their pay.
+  36 % instead of 14 %; the six others lose a quarter of their pay.
 - If all leaders do it to one validator for 24 epochs, it loses its seat too.
 
 **Root fix.** A block may also carry late precommits for the last few heights
@@ -402,7 +402,7 @@ the first copy.
 **Input.** Take a payment from the network, call `sign` with 15 throw-away
 keys, pass it on. Same id, valid, 110 KB longer.
 
-**Effect.** At every node the fat copy reaches first: its rate falls from 99 to 8,
+**Effect.** At every node the fat copy reaches first: its rate falls from about 130 to 8,
 so it waits behind all others and is thrown out first when the pool is full; the
 true copy counts as known; the sender cannot replace it (`Refusal::Conflict`). In
 a block it wastes 110 KB at the victim's fee. Money cannot be taken: no rule in the
@@ -454,8 +454,7 @@ every node, without a fee or a penalty. Blocks are safe: at most four a block.
 **Root fix.** A false element can only be made by its sender, and being behind
 does not change the answer (an older known point gives the same result). So it
 is a forgery: return `CoreError::BadSignature`, which the node already punishes. The
-ledger should also remember nothing, but the node should check at most one
-catch-up a validator and height range at a time.
+node should also check at most one catch-up of the same validator at a time.
 
 ```rust
 // crates/bhram-ledger/src/transactions.rs, in `mod tests`. The existing test
@@ -587,8 +586,8 @@ lead: leaders of all coming epochs can be calculated, and who joins can choose i
 bond, key and moment to suit a draw. No signature can be forged with it.
 
 **Root fix.** The network's start goes into the chain. The card takes the
-start time of the network and uses it as the chain number (hours since 1970 stay far
-below the zone numbers for 200,000 years); `Genesis::validate` asks for exactly
+start time of the network and uses it as the chain number (minutes since 1970 stay
+below the zone numbers for 4,000 years); `Genesis::validate` asks for exactly
 that number. No format changes. A changed `NETWORK_ID` for every restart also helps,
 but rests on somebody remembering it.
 
@@ -615,8 +614,8 @@ first 12 bits). Decoding allows 4,096 (`MAX_CORNER`). `Recovery::normal` can be 
 32 bytes, so an attacker gets an owner in the wanted corner with about 4,096 hashes
 and one backup key. It sends that owner a note for the fee first.
 
-**Input.** 4,097 such recoveries: two small fees each, one backup signature each
-(a second or more), 150 MB of transactions.
+**Input.** 4,097 such recoveries: 0.001 BHRAM each, one backup signature each (a
+second or more), 150 MB of transactions.
 
 **Effect.** For every wallet in that corner the node's answer no longer decodes.
 A light wallet cannot be told whether a recovery against it waits. It must then
