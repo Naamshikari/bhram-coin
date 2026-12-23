@@ -29,7 +29,7 @@ private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to g
     @Composable fun sum(verb: String, hint: String?, make: (ULong) -> Over) { Amount(amount, { amount = it }, hint = hint); Problem(problem)
         Buttons { Primary(verb) { try { nav.open(make(parseAmount(amount))) } catch (e: PhoneException) { problem = words(e) } }; Quiet("Close") { ask = null } } }
     Page {
-        Title("Without internet"); Soft("Pay when neither of you has a connection. With internet, send normally: it is final at once.")
+        Head("Offline", "offline", "Pay when neither of you has internet. With internet, send normally: it is final at once.")
         Buttons { Primary("Give", ready) { nav.open(Over.Hand(null)) }; Plain("Accept", fresh) { ask = "accept"; problem = null } }
         if (!fresh) Small("Go online first. This phone has not been up to date for a day, so it could not recognise a known cheat.")
         if (ask == "accept") sum("Ask for it", "They need a prepared note of exactly this amount.") { Over.Hand(it) }
@@ -38,8 +38,14 @@ private fun name(n: OfflineItem) = when (n.role) { NoteRole.READY -> "Ready to g
         if (s.waiting > 0) { Text(if (s.waiting == 1) "One received note waits to be settled." else "${s.waiting} received notes wait to be settled."); Problem(problem)
             Buttons { Primary("Settle now") { activity.askOwner("Settle what you received", null) { r -> r.fold({ app.model.settleNow(app.onMain { x -> x.onFailure { problem = words(it) } }) }, { problem = it.message }) } } } }
         if (o.notes.isEmpty()) Soft("None.")
-        for (n in o.notes) Line(name(n), under(n), money(n.value), n.contested, if (n.role == NoteRole.READY && n.state == PaymentState.DRAFT) ({
-            nav.open(Over.Confirm("Take the note back", WalletAction.OfflineClaim(n.id), emptyList(), "The coins return after the six hours every note waits.", "Take back")) }) else null)
+        for (n in o.notes) {
+            // How much of its time is left. What nobody can say is drawn whole.
+            val life = when { n.role == NoteRole.READY && n.state == PaymentState.DRAFT -> n.usableUntilMs to (a?.noteLifeMs ?: 86_400_000uL); n.settlesMs != null -> n.settlesMs!! to 21_600_000uL; else -> null }
+            val left = life?.let { (end, whole) -> if (whole == 0uL || end <= now()) 0f else ((end - now()).toDouble() / whole.toDouble()).toFloat().coerceAtMost(1f) } ?: 1f
+            Gap(12.dp); Banknote(money(n.value), n.id, left, n.contested)
+            Line(name(n), under(n), "", n.contested, onClick = if (n.role == NoteRole.READY && n.state == PaymentState.DRAFT) ({
+                nav.open(Over.Confirm("Take the note back", WalletAction.OfflineClaim(n.id), emptyList(), "The coins return after the six hours every note waits.", "Take back")) }) else null)
+        }
 
         Section("To give")
         when {

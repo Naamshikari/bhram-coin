@@ -40,7 +40,7 @@ class Told(text: String) : Exception(text)
  */
 class AppModel(
     val wallet: PhoneWallet, private val node: HttpNode, private val hasWallet: () -> Boolean,
-    private val idleMs: Long = 300_000, private val show: (AppState) -> Unit,
+    @Volatile var idleMs: Long = 300_000, private val show: (AppState) -> Unit,
 ) {
     private val line = Executors.newSingleThreadScheduledExecutor { Thread(it, "wallet").apply { isDaemon = true } }
     @Volatile var state = AppState(); private set

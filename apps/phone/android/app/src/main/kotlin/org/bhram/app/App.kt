@@ -38,9 +38,12 @@ class App : Application() {
             if (s.gate == Gate.Locked) vault.close()
             main.post { state = s }
         }
-        model.chip = ChipKey.existing()
+        model.chip = ChipKey.existing(); model.idleMs = lockAfter * 60_000L
         model.start(notes.getString("node", null) ?: BuildConfig.NODE.ifEmpty { null })
     }
+    /** Minutes without a touch before the wallet locks itself. */
+    val lockAfter: Int get() = notes.getInt("lock", 5)
+    fun keepLockAfter(minutes: Int) { notes.edit().putInt("lock", minutes).apply(); model.idleMs = minutes * 60_000L }
     fun keepNode(address: String) { notes.edit().putString("node", address).apply() }
     fun <T> onMain(f: (T) -> Unit): (T) -> Unit = { x -> main.post { f(x) } }
 }
