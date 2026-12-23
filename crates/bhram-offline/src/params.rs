@@ -24,7 +24,8 @@ pub struct TierParams {
     /// Bond as a multiple of the note.
     pub bond_ratio: u64,
     /// Part of the bond that is never paid to anybody who claims to be
-    /// harmed, as a multiple of the note.
+    /// harmed, as a multiple of the note. One note: the rest belongs to
+    /// the harmed, see [`Params::share`].
     pub penalty_ratio: u64,
     /// A note is good for its full limit this long ...
     pub full_ms: u64,
@@ -41,7 +42,9 @@ pub struct Params {
     /// How often a note changes hands before somebody must go online.
     /// With 1, relay lots cannot be made.
     pub max_hops: usize,
-    /// From the first claim, or from a proven copy, to the payout.
+    /// From the first claim to the payout. The harmed of a copied note
+    /// are paid when the time to claim it is over, but never sooner than
+    /// this after the proof.
     pub settle_ms: u64,
     /// A receiver must have synced within this time.
     pub fresh_ms: u64,
@@ -66,7 +69,7 @@ impl Params {
         chip: TierParams {
             limit: 100 * MICRO_PER_BHRAM,
             bond_ratio: 3,
-            penalty_ratio: 2,
+            penalty_ratio: 1,
             full_ms: HOUR,
             zero_ms: 6 * HOUR,
             // Proposal: with 30 minutes a cheat who reaches more than 7
@@ -77,7 +80,7 @@ impl Params {
         plain: TierParams {
             limit: 25 * MICRO_PER_BHRAM,
             bond_ratio: 5,
-            penalty_ratio: 4,
+            penalty_ratio: 1,
             full_ms: 30 * MINUTE,
             zero_ms: 30 * MINUTE,
             decay: Decay::HalfLife(30 * MINUTE),
@@ -114,6 +117,27 @@ impl Params {
                 let span = u128::from(t.zero_ms.saturating_sub(t.full_ms).max(1));
                 u64::try_from(u128::from(t.limit) * left / span).unwrap_or(0)
             }
+        }
+    }
+    /// What each of `claims` receivers of one note gets at most. `claims`
+    /// counts everybody who was paid or asks to be, the first included.
+    ///
+    /// Nobody can tell a real receiver from a name of the cheat's own, so
+    /// the rule may not ask. It is made so that names of his own never
+    /// turn a loss into a gain. The bond is `b` notes, and he has put up
+    /// `b + 1`. Up to `b` claims are paid in full. With more, `n`, each
+    /// gets one part of `n - b + 1`. With `k` real receivers and `s` names
+    /// of his own he then has at most `k + s / (k + s - b + 1) - (b + 1)`
+    /// notes, below zero for every `k <= b` and every `s`. From
+    /// `k = b + 1` on the goods alone are worth all he put up; no rule
+    /// about payouts can change that (tests/gain.rs).
+    pub fn share(&self, tier: crate::Tier, value: u64, claims: u32) -> u64 {
+        let bond = self.tier(tier).bond_ratio;
+        let over = u64::from(claims).saturating_sub(bond);
+        if over == 0 {
+            value
+        } else {
+            value / over.saturating_add(1)
         }
     }
     /// Last moment a claim on an undisputed note is taken.

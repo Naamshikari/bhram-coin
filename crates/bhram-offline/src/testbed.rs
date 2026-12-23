@@ -47,10 +47,12 @@ pub struct MemHost {
     pub wallets: BTreeMap<OwnerCommit, u64>,
     /// Recoveries that took effect.
     pub heirs: BTreeMap<OwnerCommit, OwnerCommit>,
+    /// The emergency lock holds.
+    pub locked: bool,
 }
 impl Host for MemHost {
     fn locked(&self) -> bool {
-        false
+        self.locked
     }
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         let mut at = *who;
@@ -246,6 +248,7 @@ impl World {
                 insurance: 0,
                 wallets: BTreeMap::new(),
                 heirs: BTreeMap::new(),
+                locked: false,
             },
             rules: Offline {
                 params,
@@ -455,11 +458,31 @@ pub struct Outcome {
     pub victims_lost: i128,
 }
 
-/// What a gang earns with one note, on the real rules: `k` copies to
-/// real people for goods and `s` to its own names, to get back what is
-/// paid to "harmed receivers". `late` of the real victims come online only
-/// after the payout.
-pub fn gang(p: &Params, tier: Tier, value: u64, k: u64, s: u64, late: u64) -> Outcome {
+/// What a gang does with one note.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Plan {
+    /// Copies to real people, for goods.
+    pub real: u64,
+    /// Copies to its own names, to get back what is paid to "harmed
+    /// receivers". The gang is online first.
+    pub own: u64,
+    /// So many of the real ones come online only seven hours later.
+    pub late: u64,
+    /// The first own name claims alone and is paid before anybody else is
+    /// online; all real ones are late then.
+    pub first_paid: bool,
+}
+
+/// What a gang earns with one note, on the real rules.
+pub fn gang(p: &Params, tier: Tier, value: u64, plan: Plan) -> Outcome {
+    let Plan {
+        real: k,
+        own: s,
+        first_paid,
+        ..
+    } = plan;
+    assert!(s > 0 || !first_paid, "the first needs a name");
+    let late = if first_paid { k } else { plan.late };
     let mut w = World::new(*p);
     let thief = Phone::new(1, tier == Tier::Chip);
     let v = Amount::from_micro(value).unwrap();
@@ -470,20 +493,34 @@ pub fn gang(p: &Params, tier: Tier, value: u64, k: u64, s: u64, late: u64) -> Ou
     let start = w.host.total();
     let note = w.issue(&thief, LotKind::Note, v, 1).unwrap();
     let from = chain_of(&note, &[], &[]);
+    let friend = Phone::new(2, false);
     let name = |i: u64| OwnerCommit(tagged_hash("sim", &[&i.to_le_bytes()]));
     let now = w.host.time_ms;
     let give = |w: &mut World, i: u64| {
         let hop = steal_sign(&thief, &from, &note, &note, 1, name(i), i, now);
         w.redeem(&note.id, &[hop], None).is_ok()
     };
-    // The gang is online first.
-    for i in 0..s {
-        give(&mut w, 1_000_000 + i);
+    let mut names = 1_000_000..1_000_000 + s;
+    if first_paid {
+        names.next();
+        let hop = steal_sign(&thief, &from, &note, &note, 1, friend.id(), 7, now);
+        let at = chain_of(&note, std::slice::from_ref(&hop), &[]);
+        w.redeem(&note.id, &[hop], Some(claim_sign(&friend, &at, &note.id)))
+            .unwrap();
+        w.wait(7 * HOUR);
+        if p.settle_ms <= 6 * HOUR {
+            assert_eq!(w.balance(&friend.owner), value, "paid after six hours");
+        }
+    }
+    for i in names {
+        give(&mut w, i);
     }
     for i in 0..k - late {
         give(&mut w, i);
     }
-    w.wait(7 * HOUR);
+    if !first_paid {
+        w.wait(7 * HOUR);
+    }
     for i in k - late..k {
         give(&mut w, i);
     }
@@ -495,6 +532,7 @@ pub fn gang(p: &Params, tier: Tier, value: u64, k: u64, s: u64, late: u64) -> Ou
         .unwrap()
         .free;
     let own: i128 = (0..s).map(|i| got(1_000_000 + i)).sum();
+    let own = own + i128::from(w.balance(&friend.owner));
     let real: i128 = (0..k).map(got).sum();
     let goods = i128::from(k) * i128::from(value);
     Outcome {

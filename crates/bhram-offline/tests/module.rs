@@ -165,7 +165,7 @@ fn copy_is_caught_flagged_and_paid_by_the_bond() {
         1
     );
     // At once: penalty gone, wallet flagged.
-    assert_eq!(w.host.insurance, bhr(200).micro());
+    assert_eq!(w.host.insurance, bhr(100).micro());
     assert!(w.flagged(&a.owner) && w.flagged(&a.id()));
     assert!(!w.flagged(&b.owner) && !w.flagged(&c.owner));
     assert!(
@@ -350,7 +350,7 @@ fn many_copies_are_paid_in_bounded_steps() {
         let h = steal_sign(&a, &start, &n, &n, 1, v.id(), i as u64, now);
         w.redeem(&n.id, &[h], None).unwrap();
     }
-    w.host.time_ms += 6 * HOUR + 60_000;
+    w.host.time_ms += 24 * HOUR + 31 * 60_000;
     let mut blocks = 0;
     while victims.iter().any(|v| w.balance(&v.id()) == 0) {
         let before = w.host.wallets.len();
@@ -361,8 +361,8 @@ fn many_copies_are_paid_in_bounded_steps() {
         assert!(blocks < 50);
     }
     assert!(blocks > 2);
-    // Two notes shared by eighty.
-    let share = bhr(50).micro() / 80;
+    // Five would be whole; of eighty each gets one part of 76.
+    let share = bhr(25).micro() / 76;
     assert!(victims.iter().all(|v| w.balance(&v.id()) == share));
     w.wait(3 * DAY);
     assert_eq!(w.host.bucket, 0);
@@ -740,8 +740,8 @@ fn the_flagged_wallet_gets_no_compensation() {
         w.redeem(&n.id, &[hop], Some(claim)).unwrap();
     }
     w.wait(2 * DAY);
-    // Two notes shared by three claims, and only one of them is paid.
-    let share = bhr(50).micro() / 3;
+    // The bond covers three claims, and only one of them is paid.
+    let share = bhr(25).micro();
     assert_eq!(w.balance(&b.owner), share);
     assert_eq!(w.balance(&a.owner) + w.balance(&second.id()), 0);
     assert_eq!(w.host.insurance, bhr(150).micro() - share);

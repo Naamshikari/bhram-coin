@@ -16,7 +16,7 @@ use bhram_offline::Tier;
 const KS: [u64; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 20, 50, 100, 200, 500, 750, 1000];
 
 /// The gang's gain with `k` real victims and `s` own names, by formula.
-/// `s = None`: as many names as it takes to get all compensation.
+/// `s = None`: the number of names that pays best.
 fn formula(p: &Params, tier: Tier, value: u64, k: u64, s: Option<u64>) -> Outcome {
     let t = p.tier(tier);
     let v = i128::from(value);
@@ -25,25 +25,29 @@ fn formula(p: &Params, tier: Tier, value: u64, k: u64, s: Option<u64>) -> Outcom
         v * i128::from(t.penalty_ratio),
     );
     let pot = v + bond - penalty;
-    let k = i128::from(k);
-    let (own, real) = match s {
-        None => (pot, 0),
-        Some(s) => {
-            let n = i128::from(s) + k;
-            let share = if n == 0 { 0 } else { (pot / n).min(v) };
-            (share * i128::from(s), share * k)
+    let with = |s: u64| {
+        let n = k + s;
+        // One receiver is no copy: he is paid the note, the bond returns.
+        if n <= 1 {
+            return Outcome {
+                gang: i128::from(k) * v - v,
+                victims_lost: 0,
+            };
+        }
+        let most = p.share(tier, value, u32::try_from(n).unwrap_or(u32::MAX));
+        let share = (pot / i128::from(n)).min(i128::from(most));
+        Outcome {
+            gang: i128::from(k) * v + share * i128::from(s) - v - bond,
+            victims_lost: i128::from(k) * (v - share),
         }
     };
-    // One receiver is no copy: he is paid the note, the bond returns.
-    if k + i128::from(s.unwrap_or(2)) <= 1 {
-        return Outcome {
-            gang: k * v - v,
-            victims_lost: 0,
-        };
-    }
-    Outcome {
-        gang: k * v + own - v - bond,
-        victims_lost: k * v - real,
+    match s {
+        Some(s) => with(s),
+        // Names beyond the ledger's limit are refused.
+        None => (0..=u64::from(MAX_LEAVES).saturating_sub(k))
+            .map(with)
+            .max_by_key(|o| o.gang)
+            .unwrap_or(with(0)),
     }
 }
 
@@ -61,7 +65,7 @@ fn first_profit(p: &Params, tier: Tier, names: bool) -> u64 {
 fn copies(p: &Params) {
     println!("GAIN OF THE GANG IN BHRAM, one note at its full limit");
     println!("(a) nobody of the gang asks for compensation; (b) the gang asks under");
-    println!("unlimited own names; lost = what k real victims still miss under (b)\n");
+    println!("as many own names as pay best; lost = what k real victims still miss under (b)\n");
     println!("     k | chip 100 (a) |      (b) |     lost | plain 25 (a) |      (b) |     lost");
     for k in KS {
         let f = |t: Tier, s| formula(p, t, p.tier(t).limit, k, s);
@@ -94,7 +98,7 @@ fn copies(p: &Params) {
             (1000, 0),
             (20, 1000),
         ] {
-            let real = gang(p, tier, v, k, s, 0);
+            let real = gang(p, tier, v, Plan { real: k, own: s, ..Plan::default() });
             // The ledger keeps at most MAX_LEAVES claims.
             let seen = (k + s).min(u64::from(MAX_LEAVES));
             let f = formula(p, tier, v, seen - s, Some(s));
@@ -199,7 +203,7 @@ fn where_it_pays(p: &Params) {
             first(true),
             first(false)
         );
-        let k = p.tier(tier).penalty_ratio + 1;
+        let k = p.tier(tier).bond_ratio + 1;
         println!("  flag must arrive before victim {k}: at 10 an hour within {} minutes, at 60 within {}", k * 6, k);
     }
 }
@@ -266,7 +270,7 @@ fn main() {
     for tier in [Tier::Chip, Tier::Plain] {
         let v = p.tier(tier).limit;
         for s in [2u64, 10, 200] {
-            let r = gang(&p, tier, v, 0, s, 0);
+            let r = gang(&p, tier, v, Plan { own: s, ..Plan::default() });
             println!(
                 "  farming compensation, {tier:?}, {s} own names, nobody real: {}",
                 show(r.gang)
@@ -290,13 +294,30 @@ fn main() {
         "    if the pool made everybody whole instead, {harmed} own names would take {} per chip note",
         show(harmed * i128::from(p.chip.limit) - whole)
     );
-    let late = gang(&p, Tier::Chip, p.chip.limit, 3, 0, 1);
-    println!("  late victims: 3 copies, one comes online after the payout and gets nothing;");
+    let late = Plan {
+        real: 3,
+        late: 1,
+        ..Plan::default()
+    };
+    let late = gang(&p, Tier::Chip, p.chip.limit, late);
     println!(
-        "    victims miss {} together (on time: {})",
-        show(late.victims_lost),
-        show(formula(&p, Tier::Chip, p.chip.limit, 3, Some(0)).victims_lost)
+        "  late victims: 3 copies, one comes online seven hours later: victims miss {}",
+        show(late.victims_lost)
     );
+    assert_eq!(late.victims_lost, 0);
+    println!("  a friend claims first, is paid after 6 h, and only then the victims come:");
+    for tier in [Tier::Chip, Tier::Plain] {
+        for k in [p.tier(tier).bond_ratio - 1, p.tier(tier).bond_ratio] {
+            let plan = Plan {
+                real: k,
+                own: 30,
+                first_paid: true,
+                ..Plan::default()
+            };
+            let r = gang(&p, tier, p.tier(tier).limit, plan);
+            println!("    {tier:?}, {k} victims: {}", show(r.gang));
+        }
+    }
 
     where_it_pays(&p);
     half_life(&p);
@@ -330,13 +351,13 @@ fn main() {
     strict.chip.penalty_ratio = p.chip.bond_ratio;
     strict.plain.penalty_ratio = p.plain.bond_ratio;
     println!(
-        "  A. whole bond is penalty, victims share only the note: profit starts at {} (chip) and {} (plain) victims",
+        "  A. whole bond is penalty, victims share only the note: profit starts at {} (chip) and {} (plain) victims, no later than now",
         first_profit(&strict, Tier::Chip, true),
         first_profit(&strict, Tier::Plain, true)
     );
     for r in [10u64, 20, 50] {
         let mut q = p;
-        (q.chip.bond_ratio, q.chip.penalty_ratio) = (r, r - 1);
+        q.chip.bond_ratio = r;
         println!(
             "  B. bond {r} times: profit starts at {} victims; an honest 100 note locks {}",
             first_profit(&q, Tier::Chip, true),
@@ -345,11 +366,11 @@ fn main() {
     }
     println!("  C. note names its possible receivers when it is issued online, at most as many as");
     println!(
-        "     the penalty has notes (chip {}, plain {}): then k cannot be larger and",
-        p.chip.penalty_ratio, p.plain.penalty_ratio
+        "     the bond has notes (chip {}, plain {}): then k cannot be larger and",
+        p.chip.bond_ratio, p.plain.bond_ratio
     );
     for tier in [Tier::Chip, Tier::Plain] {
-        let m = p.tier(tier).penalty_ratio;
+        let m = p.tier(tier).bond_ratio;
         let best = (1..=m)
             .map(|k| formula(&p, tier, p.tier(tier).limit, k, None).gang)
             .max()

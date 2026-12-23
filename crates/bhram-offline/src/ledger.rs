@@ -2,7 +2,7 @@
 //! internet that a bond lock is final.
 
 use crate::error::{ensure, Error, Result};
-use crate::module::{held, lot_key, Call, Host, Offline, KINDS, VERSION, WITHDRAW};
+use crate::module::{held, lot_key, Call, Host, Offline, KINDS, REDEEM, VERSION, WITHDRAW};
 use bhram_core::params::MIN_FEE_MICRO;
 use crate::types::{Anchor, ProvenLot};
 use bhram_core::{
@@ -87,8 +87,10 @@ impl Module for Offline {
     fn kinds(&self) -> &[u8] {
         &KINDS
     }
+    /// A note is shown under the lock on the strength of its ladder, a
+    /// secret under a hash; who breaks signatures does not have it.
     fn survives_lock(&self, kind: u8) -> bool {
-        kind == WITHDRAW
+        kind == WITHDRAW || kind == REDEEM
     }
     fn quote(&self, v: &View<'_>, _: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<Quote> {
         let call = Call::parse(kind, body).map_err(up)?;
@@ -105,7 +107,12 @@ impl Module for Offline {
             verify_units,
             deposit,
             release,
-            evidence: matches!(call, Call::CopyProof { .. }),
+            // Under the lock nobody can pay a fee out of plain notes.
+            evidence: match call {
+                Call::CopyProof { .. } => true,
+                Call::Redeem { .. } => v.locked_since().is_some(),
+                _ => false,
+            },
             ..Quote::default()
         })
     }

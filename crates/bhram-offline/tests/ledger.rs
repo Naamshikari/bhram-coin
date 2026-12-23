@@ -415,7 +415,7 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     let after = c.ledger.supply();
     assert_eq!(
         after.insurance - before.insurance,
-        bhram(100).micro(),
+        bhram(25).micro(),
         "the penalty"
     );
     let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
@@ -427,7 +427,8 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     };
     c.block(2_000, &[call(&c, &helper, &show, 0, 0, &[])]);
     // `push` audits the whole supply after every block.
-    for _ in 0..8 {
+    // Both are paid when nobody can claim the note any more.
+    for _ in 0..26 {
         c.block(HOUR, &[]);
     }
     assert_eq!(sum_of(&c, &payout), bhram(25).micro());
