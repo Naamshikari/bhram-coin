@@ -30,8 +30,12 @@ pub const DENOMINATIONS: [u64; 4] = [
     100 * MICRO_PER_BHRAM,
 ];
 /// Most claims one note, and most harmed claims one bond, can collect.
-pub const MAX_CLAIMS: usize = 1024;
-/// Steps of due work in one block. A block of 4 MiB holds 21 armings, and
+pub const MAX_CLAIMS: u32 = 1024;
+/// Most a claim may take out of the note for its fee: 0.1 BHRAM. All
+/// claims a bond collects together then leave more than its largest note
+/// in what is kept for the harmed.
+pub const MAX_CLAIM_FEE: u64 = 100 * bhram_core::params::MIN_FEE_MICRO;
+/// Steps of due work in one block. A block of 4 MiB holds 11 armings, and
 /// one note makes at most three steps, so full blocks do not outrun it.
 pub const MAX_STEPS: u32 = 96;
 /// Slot tags of past epochs removed in one block.

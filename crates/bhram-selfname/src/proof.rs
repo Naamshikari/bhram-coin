@@ -38,7 +38,12 @@ pub const BATCH_GRINDING: usize = 12;
 pub const FOLD_GRINDING: usize = 4;
 const RANDOM_CODEWORDS: usize = 5;
 /// Hard limit, checked before anything is parsed.
-pub const MAX_PROOF_BYTES: usize = 256 * 1024;
+pub const MAX_PROOF_BYTES: usize = 200 * 1024;
+/// It travels behind a proof of the pool, whose length takes four bytes.
+const _: () = assert!(
+    4 + bhram_private::proof::MAX_PROOF_BYTES + MAX_PROOF_BYTES
+        <= bhram_core::params::MAX_MODULE_PROOF_BYTES
+);
 
 pub fn fri_parameters<M>(shape: Shape, mmcs: M) -> FriParameters<M> {
     FriParameters {

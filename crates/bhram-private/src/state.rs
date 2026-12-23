@@ -31,7 +31,7 @@ pub const ROOT_WINDOW: u32 = 4096;
 /// The pool's rules, both verifiers included. Raise it with every change
 /// of behaviour. A stop holds for the version that caused it: the corrected
 /// program has a higher one, and its pool runs again.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 pub trait Store {
     fn get(&self, key: &Hash32) -> Option<&[u8]>;
@@ -172,6 +172,27 @@ pub(crate) fn stop(
 pub fn meta_key() -> Hash32 {
     Hash32(tagged_hash("pool-meta", &[]))
 }
+/// Where the ledger keeps the [`deposit_public`]s of the current block.
+fn public_key() -> Hash32 {
+    Hash32(tagged_hash("pool-public", &[]))
+}
+/// Bytes of one of them: its number, owner, value and blinding.
+const PUBLIC_BYTES: usize = 8 + 32 + 8 + 24;
+/// The deposits other modules made in the current block, each with its
+/// number among all payments. No transaction shows them, so nodes take
+/// them from here for the list they serve to wallets.
+pub fn public_deposits(store: &impl Store) -> Result<Vec<(u64, Compact)>, PoolError> {
+    let all = store.get(&public_key()).unwrap_or_default();
+    let read = |b: &[u8]| -> Result<_, CoreError> {
+        let r = &mut Reader::new(b);
+        let (number, owner) = (r.u64()?, r.array()?);
+        let (value, blinding) = (Decode::decode(r)?, r.array()?);
+        Ok((number, Compact::public(&owner, value, &blinding)))
+    };
+    all.chunks(PUBLIC_BYTES)
+        .map(|b| read(b).map_err(|_| PoolError::State))
+        .collect()
+}
 fn nullifier_key(n: &Digest) -> Hash32 {
     Hash32(tagged_hash("pool-nullifier", &[n]))
 }
@@ -289,8 +310,9 @@ pub fn apply(store: &mut impl Store, proven: &Verified) -> Result<(), PoolError>
 /// the nullifier does not show which note was spent. The amount and the
 /// owner part are visible to everyone.
 ///
-/// The caller must move the same `value` into the pool's bucket. The
-/// result is what nodes serve to wallets for this step.
+/// The caller must move the same `value` into the pool's bucket, and may
+/// make a few hundred deposits a block. The result is what nodes serve to
+/// wallets for this step ([`public_deposits`]).
 pub fn deposit_public(
     store: &mut impl Store,
     owner: &Digest,
@@ -306,6 +328,12 @@ pub fn deposit_public(
         out_of_pool: Amount::ZERO,
     };
     add_leaves(store, &payment, &moves)?;
+    let mut today = store.get(&public_key()).unwrap_or_default().to_vec();
+    meta(store)?.payments.encode(&mut today);
+    today.extend_from_slice(owner);
+    value.encode(&mut today);
+    today.extend_from_slice(blinding);
+    store.put(public_key(), today)?;
     Ok(payment)
 }
 
@@ -335,6 +363,9 @@ fn add_leaves(store: &mut impl Store, payment: &Compact, moves: &Moves) -> Resul
 /// Once per block, before its transactions: make the root the last block
 /// left behind usable, and forget the one that leaves the window.
 pub fn on_block(store: &mut impl Store) -> Result<(), PoolError> {
+    if store.get(&public_key()).is_some() {
+        store.delete(&public_key());
+    }
     let mut m = meta(store)?;
     if m.frontier.count == 0 || m.last_root == m.frontier.root {
         return Ok(());

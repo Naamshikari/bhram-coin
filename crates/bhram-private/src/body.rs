@@ -4,9 +4,9 @@ use crate::circuit::Statement;
 use crate::error::PoolError;
 use crate::hash::{self, Digest, Role};
 use crate::proof::{Proof, MAX_PROOF_BYTES};
-use bhram_core::ModuleProof;
 use crate::sealed::{NoteSecret, Sealed};
-use bhram_core::{Amount, CoreError, Decode, Encode, Payload, Reader, Tx};
+use bhram_core::encoding::put_bytes;
+use bhram_core::{Amount, CoreError, Decode, Encode, ModuleProof, Payload, Reader, Tx};
 
 /// Public notes in, private notes out. The transaction's ordinary inputs
 /// pay the amount and the fee, and their owners sign.
@@ -15,10 +15,18 @@ pub const SHIELD: u8 = 32;
 pub const TRANSFER: u8 = 33;
 /// Private to public: the transaction's outputs and fee come out.
 pub const UNSHIELD: u8 = 34;
-pub const KINDS: [u8; 3] = [SHIELD, TRANSFER, UNSHIELD];
+/// Private to another part of the ledger, which is told what the money is
+/// for and may need a proof of its own ([`Forward`]). Only the fee and the
+/// amount are public.
+pub const FORWARD: u8 = 36;
+pub const KINDS: [u8; 4] = [SHIELD, TRANSFER, UNSHIELD, FORWARD];
 
 /// A pool transaction costs every node a proof check and 120 KB.
 pub const MIN_POOL_FEE_MICRO: u64 = 10_000;
+/// A [`FORWARD`] costs them two proofs.
+pub const MIN_FORWARD_FEE_MICRO: u64 = 2 * MIN_POOL_FEE_MICRO;
+/// Most a [`FORWARD`] may tell the module it pays, beside a proof.
+pub const MAX_FORWARD_DATA: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Body {
@@ -55,6 +63,37 @@ impl Decode for Body {
             commitments: [r.array()?, r.array()?],
             sealed: [sealed(r)?, sealed(r)?],
             deposit: Decode::decode(r)?,
+        })
+    }
+}
+
+/// The body of a [`FORWARD`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forward {
+    pub body: Body,
+    /// Number of the ledger module that is paid.
+    pub to: u8,
+    pub amount: Amount,
+    /// For that module. Part of the transaction id, so the pool's proof is
+    /// good for exactly this.
+    pub data: Vec<u8>,
+}
+impl Encode for Forward {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.body.encode(out);
+        out.push(self.to);
+        self.amount.encode(out);
+        put_bytes(out, &self.data);
+    }
+}
+impl Decode for Forward {
+    const MAX_BYTES: usize = Body::MAX_BYTES + 1 + 8 + 4 + MAX_FORWARD_DATA;
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            body: Decode::decode(r)?,
+            to: r.u8()?,
+            amount: Decode::decode(r)?,
+            data: r.bytes(MAX_FORWARD_DATA, "data for a module")?,
         })
     }
 }
@@ -154,7 +193,7 @@ impl Decode for Compact {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moves {
     pub into_pool: Amount,
-    /// Outputs and fee.
+    /// Outputs, fee and what another module gets.
     pub out_of_pool: Amount,
 }
 
@@ -163,7 +202,12 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
     let Payload::Module { kind, body } = &tx.payload else {
         return Err(PoolError::Rule("not a pool transaction"));
     };
-    let body = Body::from_bytes(body)?;
+    let (body, forwarded) = if *kind == FORWARD {
+        let f = Forward::from_bytes(body)?;
+        (f.body, f.amount)
+    } else {
+        (Body::from_bytes(body)?, Amount::ZERO)
+    };
     let rule = |ok: bool, why| {
         if ok {
             Ok(())
@@ -184,19 +228,26 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
                 out_of_pool: Amount::ZERO,
             }
         }
-        TRANSFER | UNSHIELD => {
+        TRANSFER | UNSHIELD | FORWARD => {
             // Anything public here would point at the sender.
             rule(
                 tx.inputs.is_empty() && tx.signers.is_empty() && body.deposit.is_zero(),
                 "a payment from the pool shows no inputs or signers",
             )?;
             rule(
-                tx.outputs.is_empty() == (*kind == TRANSFER),
+                tx.outputs.is_empty() == (*kind != UNSHIELD),
                 "only a payment out of the pool has public outputs",
             )?;
+            if *kind == FORWARD {
+                rule(!forwarded.is_zero(), "nothing is paid to the module")?;
+                rule(
+                    tx.fee.micro() >= MIN_FORWARD_FEE_MICRO,
+                    "a payment to a module costs at least 0.02 BHRAM",
+                )?;
+            }
             Moves {
                 into_pool: Amount::ZERO,
-                out_of_pool: tx.total_out()?,
+                out_of_pool: tx.total_out()?.checked_add(forwarded)?,
             }
         }
         _ => return Err(PoolError::Rule("not a pool transaction")),
@@ -211,10 +262,26 @@ pub fn parse(tx: &Tx) -> Result<(Body, Moves), PoolError> {
 /// The proof beside the signers (`Tx::proof`), which a pool transaction
 /// must carry. It is outside the transaction id.
 pub fn proof(tx: &Tx) -> Result<Proof, PoolError> {
-    match &tx.proof {
-        ModuleProof::Raw(bytes) if bytes.len() <= MAX_PROOF_BYTES => Ok(Proof(bytes.clone())),
-        ModuleProof::Raw(_) => Err(PoolError::BadProof),
-        _ => Err(PoolError::Rule("a private payment carries its proof")),
+    proofs(tx).map(|(ours, _)| ours)
+}
+
+/// The pool's proof, and in a [`FORWARD`] what follows it: a proof for the
+/// module that is paid. There the pool's own comes with its length in front.
+pub fn proofs(tx: &Tx) -> Result<(Proof, &[u8]), PoolError> {
+    let ModuleProof::Raw(bytes) = &tx.proof else {
+        return Err(PoolError::Rule("a private payment carries its proof"));
+    };
+    if matches!(&tx.payload, Payload::Module { kind: FORWARD, .. }) {
+        let mut r = Reader::new(bytes);
+        let ours = r
+            .bytes(MAX_PROOF_BYTES, "proof")
+            .map_err(|_| PoolError::BadProof)?;
+        let theirs = r.take(r.remaining()).map_err(|_| PoolError::BadProof)?;
+        Ok((Proof(ours), theirs))
+    } else if bytes.len() <= MAX_PROOF_BYTES {
+        Ok((Proof(bytes.clone()), &[]))
+    } else {
+        Err(PoolError::BadProof)
     }
 }
 

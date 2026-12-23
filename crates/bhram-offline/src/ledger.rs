@@ -207,16 +207,26 @@ impl KnownValidators {
         )
     }
 }
-impl Anchor for KnownValidators {
-    fn check(&self, p: &ProvenLot) -> Result<()> {
-        let c = Certificate::from_bytes(&p.proof)?;
+impl KnownValidators {
+    /// A record of a module, as a final block has it: the value under
+    /// `key`. `certificate` is a [`Certificate`].
+    pub fn record(&self, certificate: &[u8], module: ModuleId, key: &Hash32) -> Result<Vec<u8>> {
+        let c = Certificate::from_bytes(certificate)?;
         ensure(
-            c.record.module == ModuleId::Offline
-                && c.record.key == lot_key(&p.lot.id)
-                && c.record.value == p.lot.to_bytes(),
-            "the certificate is about another bond",
+            c.record.module == module && c.record.key == *key,
+            "the certificate is about something else",
         )?;
         c.record.verify(&c.header.state_root).map_err(down)?;
-        self.check_final(&c.header, &c.commit)
+        self.check_final(&c.header, &c.commit)?;
+        Ok(c.record.value)
+    }
+}
+impl Anchor for KnownValidators {
+    fn check(&self, p: &ProvenLot) -> Result<()> {
+        let value = self.record(&p.proof, ModuleId::Offline, &lot_key(&p.lot.id))?;
+        ensure(
+            value == p.lot.to_bytes(),
+            "the certificate is about another bond",
+        )
     }
 }

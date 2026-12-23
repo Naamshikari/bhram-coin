@@ -28,6 +28,7 @@
 
 pub mod android;
 pub mod apple;
+pub mod tpm;
 pub mod x509;
 
 use crate::error::{Error, Result};

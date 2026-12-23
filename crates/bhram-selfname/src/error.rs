@@ -1,7 +1,7 @@
 use bhram_core::CoreError;
 use core::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
     Encoding(CoreError),
@@ -24,6 +24,10 @@ pub enum Error {
     Prover,
     Unknown,
     Flagged,
+    /// The evidence about the hardware was refused.
+    Hardware(bhram_offline::Error),
+    /// The ledger refused to do something.
+    Ledger(bhram_ledger::Error),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -39,6 +43,8 @@ impl fmt::Display for Error {
             Self::Storage => write!(f, "storage failed; nothing was opened"),
             Self::Prover => write!(f, "the prover could not finish"),
             Self::Unknown => write!(f, "unknown record"),
+            Self::Hardware(e) => write!(f, "needs a device with a hardware lock: {e}"),
+            Self::Ledger(e) => write!(f, "{e}"),
             Self::Flagged => write!(f, "the payer's bond is flagged"),
         }
     }

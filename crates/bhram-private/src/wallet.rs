@@ -2,7 +2,7 @@
 //! files, no clock, no source of randomness: the caller hands in 32
 //! fresh bytes from the operating system for every transaction.
 
-use crate::body::{self, Body, Compact, SHIELD, TRANSFER, UNSHIELD};
+use crate::body::{self, Body, Compact, Forward, FORWARD, SHIELD, TRANSFER, UNSHIELD};
 use crate::circuit::DEPTH;
 use crate::error::PoolError;
 use crate::hash::{self, Digest};
@@ -12,7 +12,7 @@ use crate::sealed::{NoteSecret, Scanner, Sealed};
 use crate::state::Meta;
 use crate::trace::{InputWitness, OutputWitness, Witness};
 use crate::tree::{empty, Frontier, Path, CAPACITY};
-use bhram_core::encoding::put_length;
+use bhram_core::encoding::{put_bytes, put_length};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Encode, GenesisHash, Payload, Reader, Tx, TxIn, TxOut};
 use rand_chacha::ChaCha20Rng;
@@ -27,6 +27,24 @@ pub struct Terms {
     pub network: GenesisHash,
     pub fee: Amount,
     pub valid_until: u64,
+}
+
+/// Money for another module of the ledger, see [`PoolWallet::forward`].
+#[derive(Debug, Clone)]
+pub struct ToModule {
+    /// Its number in the ledger.
+    pub to: u8,
+    pub amount: Amount,
+    /// What it is for, in that module's encoding.
+    pub data: Vec<u8>,
+    /// That module's own proof, if it wants one.
+    pub proof: Vec<u8>,
+}
+/// Where a private payment goes.
+enum Way<'a> {
+    Transfer(&'a PoolAddress, Amount),
+    Unshield(Vec<TxOut>),
+    Forward(ToModule),
 }
 
 /// A note this wallet owns.
@@ -283,15 +301,8 @@ impl PoolWallet {
         notes: &[Digest],
         entropy: &[u8; 32],
     ) -> Result<Tx, PoolError> {
-        self.spend(
-            key,
-            terms,
-            TRANSFER,
-            Vec::new(),
-            Some((to, amount)),
-            notes,
-            entropy,
-        )
+        let way = Way::Transfer(to, amount);
+        self.spend(key, terms, way, notes, entropy)
     }
 
     /// Pay out of the pool to ordinary outputs. Their amounts and owners
@@ -304,23 +315,39 @@ impl PoolWallet {
         notes: &[Digest],
         entropy: &[u8; 32],
     ) -> Result<Tx, PoolError> {
-        self.spend(key, terms, UNSHIELD, outputs, None, notes, entropy)
+        self.spend(key, terms, Way::Unshield(outputs), notes, entropy)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Pay another module of the ledger. Amount and purpose are public;
+    /// which private notes paid is not.
+    pub fn forward(
+        &self,
+        key: &SpendingKey,
+        terms: &Terms,
+        what: ToModule,
+        notes: &[Digest],
+        entropy: &[u8; 32],
+    ) -> Result<Tx, PoolError> {
+        self.spend(key, terms, Way::Forward(what), notes, entropy)
+    }
+
     fn spend(
         &self,
         key: &SpendingKey,
         terms: &Terms,
-        kind: u8,
-        outputs: Vec<TxOut>,
-        pay: Option<(&PoolAddress, Amount)>,
+        way: Way<'_>,
         chosen: &[Digest],
         entropy: &[u8; 32],
     ) -> Result<Tx, PoolError> {
+        let (kind, outputs, pay, forward) = match way {
+            Way::Transfer(to, amount) => (TRANSFER, Vec::new(), Some((to, amount)), None),
+            Way::Unshield(outputs) => (UNSHIELD, outputs, None, None),
+            Way::Forward(what) => (FORWARD, Vec::new(), None, Some(what)),
+        };
         let paid = pay.map_or(Amount::ZERO, |(_, a)| a);
+        let sent = forward.as_ref().map_or(Amount::ZERO, |f| f.amount);
         let public = Amount::sum(outputs.iter().map(|o| o.value))?.checked_add(terms.fee)?;
-        let need = paid.checked_add(public)?;
+        let need = paid.checked_add(sent)?.checked_add(public)?;
         let notes = chosen
             .iter()
             .map(|n| self.unspent.get(n))
@@ -367,11 +394,19 @@ impl PoolWallet {
             terms.fee,
             terms.valid_until,
         );
-        let paid_to = pay.map(|(to, _)| to.to_bytes()).unwrap_or_default();
+        let paid_to = match (&pay, &forward) {
+            (Some((to, _)), _) => to.to_bytes(),
+            (_, Some(f)) => [&[f.to], f.data.as_slice()].concat(),
+            _ => Vec::new(),
+        };
         let mut rng = rng(
             entropy,
             &key.spend,
-            &[&paid_to, &paid.to_bytes(), &chosen.concat()],
+            &[
+                &paid_to,
+                &paid.checked_add(sent)?.to_bytes(),
+                &chosen.concat(),
+            ],
             &tx,
         );
         let made = [pay.unwrap_or((&own, Amount::ZERO)), (&own, change)];
@@ -384,6 +419,7 @@ impl PoolWallet {
                 spent,
                 made,
                 deposit: Amount::ZERO,
+                forward,
             },
             &mut rng,
         )
@@ -428,6 +464,7 @@ pub fn shield(
             spent: Vec::new(),
             made: [(to, amount), (to, Amount::ZERO)],
             deposit: amount,
+            forward: None,
         },
         &mut rng,
     )
@@ -452,6 +489,7 @@ struct Plan<'a> {
     spent: Vec<InputWitness>,
     made: [(&'a PoolAddress, Amount); 2],
     deposit: Amount,
+    forward: Option<ToModule>,
 }
 
 /// Looks like any other input from outside: fresh keys, worth nothing.
@@ -524,14 +562,39 @@ fn build(plan: Plan<'_>, rng: &mut ChaCha20Rng) -> Result<Tx, PoolError> {
         deposit: plan.deposit,
     };
     let mut tx = plan.tx;
+    let (bytes, theirs) = match plan.forward {
+        None => (body.to_bytes(), None),
+        Some(ToModule {
+            to,
+            amount,
+            data,
+            proof,
+        }) => {
+            let f = Forward {
+                body: body.clone(),
+                to,
+                amount,
+                data,
+            };
+            (f.to_bytes(), Some(proof))
+        }
+    };
     tx.payload = Payload::Module {
         kind: plan.kind,
-        body: body.to_bytes(),
+        body: bytes,
     };
     let (_, moves) = body::parse(&tx)?;
     let mut masks = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(masks.as_mut_slice());
     let proof = proof::prove(&body::statement(&tx, &body, &moves), &witness, &masks)?;
-    tx.proof = bhram_core::ModuleProof::Raw(proof.0);
+    tx.proof = bhram_core::ModuleProof::Raw(match theirs {
+        None => proof.0,
+        Some(theirs) => {
+            let mut both = Vec::with_capacity(4 + proof.0.len() + theirs.len());
+            put_bytes(&mut both, &proof.0);
+            both.extend_from_slice(&theirs);
+            both
+        }
+    });
     Ok(tx)
 }

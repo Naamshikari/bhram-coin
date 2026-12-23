@@ -23,7 +23,7 @@ use crate::trace::Witness;
 use bhram_core::encoding::{Decode, Encode, Reader};
 use bhram_core::hash::tagged_hash;
 use bhram_core::keys::{KeyPair, KeyRole};
-use bhram_core::{CoreError, OwnerCommit};
+use bhram_core::{Amount, CoreError, OwnerCommit};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -384,22 +384,37 @@ pub struct Arming {
 }
 impl Encode for Arming {
     fn encode(&self, o: &mut Vec<u8>) {
-        self.record.encode(o);
-        o.extend_from_slice(&self.bond_root);
-        bhram_core::encoding::put_bytes(o, &self.proof.0);
+        o.extend_from_slice(&self.data());
+        o.extend_from_slice(&self.proof.0);
     }
 }
 impl Decode for Arming {
-    const MAX_BYTES: usize = NoteRecord::MAX_BYTES + 32 + 4 + proof::MAX_PROOF_BYTES;
+    const MAX_BYTES: usize = NoteRecord::MAX_BYTES + 32 + proof::MAX_PROOF_BYTES;
     fn decode(r: &mut Reader<'_>) -> core::result::Result<Self, CoreError> {
         Ok(Self {
             record: Decode::decode(r)?,
             bond_root: r.array()?,
-            proof: Proof(r.bytes(proof::MAX_PROOF_BYTES, "proof")?),
+            proof: Proof(r.take(r.remaining())?.to_vec()),
         })
     }
 }
 impl Arming {
+    /// Everything but the proof.
+    fn data(&self) -> Vec<u8> {
+        [self.record.to_bytes().as_slice(), &self.bond_root].concat()
+    }
+    /// What [`bhram_private::PoolWallet::forward`] needs: one transaction
+    /// then takes the note's value out of the pool and arms it. The proof
+    /// of the pool is made for this record, and this proof too, so neither
+    /// can be used with another.
+    pub fn from_pool(self) -> Result<bhram_private::ToModule> {
+        Ok(bhram_private::ToModule {
+            to: bhram_ledger::ModuleId::SelfName as u8,
+            amount: Amount::from_micro(self.record.value)?,
+            data: self.data(),
+            proof: self.proof.0,
+        })
+    }
     /// What the ledger checks the proof against.
     pub fn statement(&self, genesis: &[u8; 32]) -> Statement {
         Statement {
@@ -500,14 +515,16 @@ impl<D: Durable, G: Lock<D>> Payer<D, G> {
 }
 
 /// Shows an offline payee that a note record is final on chain, and since
-/// when. The real one is a block certificate as in bhram-offline
-/// (`ledger::Certificate`); it is not wired here. Without this check a
-/// payer could hand out notes that were never armed.
+/// when. The real one is [`bhram_offline::ledger::KnownValidators`], see
+/// [`crate::module`]. Without this check a payer could hand out notes that
+/// were never armed.
 pub trait Anchor {
     fn issued_ms(&self, record: &NoteRecord, certificate: &[u8]) -> Result<u64>;
 }
 
 pub struct Payee<D: Durable> {
+    /// Named in requests and signs the claims. A new one for every note:
+    /// it is public with the claim.
     pub key: OwnerCommit,
     pub store: D,
     pub synced_ms: u64,

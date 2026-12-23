@@ -13,9 +13,12 @@
 
 pub mod circuit;
 pub mod error;
+pub mod hardware;
 pub mod hash;
+pub mod module;
 pub mod note;
 pub mod proof;
+pub mod records;
 pub mod rules;
 pub mod state;
 pub mod trace;
@@ -23,3 +26,4 @@ pub mod tree;
 pub mod wallet;
 
 pub use error::{Error, Result};
+pub use module::SelfName;

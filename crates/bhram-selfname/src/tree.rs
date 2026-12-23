@@ -1,15 +1,22 @@
-//! A tier's tree of mature bonds. A removed bond becomes the empty leaf.
+//! The tree of mature bonds, one record per node that is not empty. A
+//! removed bond becomes the empty leaf.
 
+use crate::error::Result;
 use crate::hash::{self, Digest};
+use crate::records::{key, read, write, Records, RecordsMut};
+use bhram_core::Hash32;
 
 pub const EMPTY: Digest = [0; 32];
 
-#[derive(Clone)]
 pub struct BondTree {
     depth: usize,
-    /// `levels[0]` are the leaves; missing entries are empty subtrees.
-    levels: Vec<Vec<Digest>>,
+    /// Root of an empty subtree, by height.
     zeros: Vec<Digest>,
+}
+/// Where the ledger keeps a node: `level` 0 are the leaves, and a wallet
+/// reads its bond's path here.
+pub fn node_key(level: usize, i: u64) -> Hash32 {
+    key("node", &[&(level as u64).to_le_bytes(), &i.to_le_bytes()])
 }
 impl BondTree {
     pub fn new(depth: usize) -> Self {
@@ -18,53 +25,31 @@ impl BondTree {
             let z = zeros.get(l).copied().unwrap_or(EMPTY);
             zeros.push(hash::node(&z, &z));
         }
-        Self {
-            depth,
-            levels: vec![Vec::new(); depth + 1],
-            zeros,
-        }
+        Self { depth, zeros }
     }
-    pub fn len(&self) -> usize {
-        self.levels.first().map_or(0, Vec::len)
+    pub fn capacity(&self) -> u64 {
+        1u64.checked_shl(self.depth as u32).unwrap_or(u64::MAX)
     }
-    pub fn capacity(&self) -> usize {
-        1usize.checked_shl(self.depth as u32).unwrap_or(usize::MAX)
+    fn zero(&self, level: usize) -> Digest {
+        self.zeros.get(level).copied().unwrap_or(EMPTY)
     }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    fn at(&self, r: &impl Records, level: usize, i: u64) -> Result<Digest> {
+        let node = read::<Hash32>(r, &node_key(level, i))?;
+        Ok(node.map_or_else(|| self.zero(level), |h| h.0))
     }
-    fn at(&self, level: usize, i: usize) -> Digest {
-        self.levels
-            .get(level)
-            .and_then(|l| l.get(i))
-            .copied()
-            .unwrap_or_else(|| self.zeros.get(level).copied().unwrap_or(EMPTY))
-    }
-    /// `None` when full.
-    pub fn push(&mut self, leaf: Digest) -> Option<u64> {
-        let i = self.len();
-        if (i as u128) >= 1u128 << self.depth {
-            return None;
-        }
-        self.set(i, leaf);
-        Some(i as u64)
-    }
-    pub fn set(&mut self, mut i: usize, leaf: Digest) {
+    pub fn set(&self, r: &mut impl RecordsMut, mut i: u64, leaf: Digest) -> Result<()> {
         let mut v = leaf;
         for level in 0..=self.depth {
-            if let Some(l) = self.levels.get_mut(level) {
-                if l.len() <= i {
-                    let z = self.zeros.get(level).copied().unwrap_or(EMPTY);
-                    l.resize(i + 1, z);
-                }
-                if let Some(c) = l.get_mut(i) {
-                    *c = v;
-                }
+            let k = node_key(level, i);
+            if v == self.zero(level) {
+                r.delete(&k);
+            } else {
+                write(r, k, &Hash32(v))?;
             }
             if level == self.depth {
                 break;
             }
-            let sib = self.at(level, i ^ 1);
+            let sib = self.at(r, level, i ^ 1)?;
             v = if i & 1 == 0 {
                 hash::node(&v, &sib)
             } else {
@@ -72,18 +57,22 @@ impl BondTree {
             };
             i >>= 1;
         }
+        Ok(())
     }
-    pub fn root(&self) -> Digest {
-        self.at(self.depth, 0)
+    pub fn root(&self, r: &impl Records) -> Result<Digest> {
+        self.at(r, self.depth, 0)
+    }
+    /// The root while there is no bond.
+    pub fn empty_root(&self) -> Digest {
+        self.zero(self.depth)
     }
     /// Siblings from the leaf level up.
-    pub fn path(&self, i: u64) -> Vec<Digest> {
-        let mut i = i as usize;
+    pub fn path(&self, r: &impl Records, mut i: u64) -> Result<Vec<Digest>> {
         let mut out = Vec::with_capacity(self.depth);
         for level in 0..self.depth {
-            out.push(self.at(level, i ^ 1));
+            out.push(self.at(r, level, i ^ 1)?);
             i >>= 1;
         }
-        out
+        Ok(out)
     }
 }
