@@ -179,3 +179,80 @@ fn thin_packets_do_not_stop_the_records() {
     assert!(o.records >= 2, "{} records", o.records);
     assert_eq!((o.honest_open, o.broken), (0, 0));
 }
+
+/// Crooked packers send every member another stream of junk. All name what
+/// they got, and everybody can still read all reports.
+#[test]
+fn split_streams_do_not_stop_the_records() {
+    let o = run(&Plan::split_streams("test"), 2);
+    assert!(o.stream_most > 256, "no attack: {}", o.stream_most);
+    assert!(o.records >= 4, "{} records", o.records);
+    assert_eq!((o.honest_open, o.broken, o.left_out), (0, 0, 0));
+}
+
+/// Thousands of valid slips for one note make no room for more.
+#[test]
+fn one_note_signed_often_fills_no_memory() {
+    let o = run(&Plan::one_note("test"), 2);
+    assert!(o.stream_most >= 1_024, "no attack: {}", o.stream_most);
+    assert!(o.stream_most <= 4_096, "{} in one stream", o.stream_most);
+    assert_eq!((o.honest_open, o.broken), (0, 0));
+}
+
+/// One voter names a second stream of every packer. Open in c4cb107: a
+/// counter takes them all in.
+#[test]
+fn second_streams_fill_no_memory() {
+    let o = run(&Plan::second_streams("test"), 2);
+    assert_eq!((o.honest_open, o.broken), (0, 0));
+    assert!(o.second_most <= 4_096, "{} from others", o.second_most);
+}
+
+/// A quarrel that gets a fresh note in every epoch ends all the same: a
+/// week of 30 seconds, and a few records.
+#[test]
+fn a_chain_of_notes_does_not_stretch_the_week() {
+    let o = run(&Plan::chain_of_notes("test"), 2);
+    assert!(o.held_longest >= 30, "no attack: {} s", o.held_longest);
+    assert!(o.held_longest <= 60, "held for {} s", o.held_longest);
+    assert_eq!((o.honest_open, o.robbed, o.broken), (0, 0, 0));
+}
+
+/// The backup key in a recovery: the votes come late, and the week does
+/// not take the money away again.
+#[test]
+fn a_late_payment_by_the_backup_key_stays() {
+    let o = run(&Plan::backup_key("test"), 2);
+    assert!(o.held_longest >= 30, "no attack: {} s", o.held_longest);
+    assert_eq!((o.honest_open, o.robbed, o.broken), (0, 0, 0));
+}
+
+/// P4: the payee sleeps all week. Without keepers he can lose the money,
+/// with five he does not.
+#[test]
+fn keepers_guard_a_sleeping_payee() {
+    let o = run(&Plan::keepers("test", 0), 2);
+    assert!(o.robbed > 0, "no attack");
+    let o = run(&Plan::keepers("test", 5), 2);
+    assert_eq!((o.robbed, o.doubles_both, o.broken), (0, 0, 0));
+    assert_eq!(o.kept_full, 0);
+}
+
+/// Crooks send every count on under many names, and cut ones.
+#[test]
+fn a_flood_does_not_fill_the_keepers() {
+    let o = run(&Plan::keeper_flood("test"), 2);
+    assert_eq!((o.robbed, o.doubles_both, o.broken), (0, 0, 0));
+    assert_eq!((o.kept_full, o.kept_left), (0, 0));
+    assert!(o.kept_most < 8 << 20, "{} bytes", o.kept_most);
+}
+
+/// Payments over the border of two eras stay final, and notes spent long
+/// ago cannot be spent again when their marks have left memory.
+#[test]
+fn eras_turn_and_nothing_old_comes_back() {
+    let o = run(&Plan::eras("test"), 2);
+    assert!(o.records >= 20, "{} records", o.records);
+    assert_eq!((o.honest_open, o.robbed, o.broken), (0, 0, 0));
+    assert_eq!(o.doubles_both, 0);
+}

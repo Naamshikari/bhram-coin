@@ -4,18 +4,20 @@ use crate::chain::Chain;
 use crate::gossip::{neighbours, Talk};
 use crate::member::{Habit, Node as MemberNode};
 use crate::net::{Line, Us, MS, SEC};
-use crate::phone::{Bot, Payee, Payer};
-use crate::plan::Plan;
+use crate::phone::{Bot, Order, Payee, Payer};
+use crate::plan::{Plan, Whisper};
 use crate::report::{memory, Outcome, Times};
 use crate::rng::Rng;
 use crate::sched::{Cx, Node, World};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{GenesisHash, Hash32, KeyPair, KeyRole, OwnerCommit};
+use bhram_vote::count::Count;
 use bhram_vote::list::{Change, Member as Seat, MemberList};
 use bhram_vote::records::Records;
 use bhram_vote::types::Times as VoteTimes;
 use bhram_vote::types::{NoteKey, Payment, PaymentId, Slip, Spend};
 use bhram_vote::vote::{Opening, Packet, SignedVote, VoteMsg};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -89,6 +91,27 @@ pub enum Msg {
     Report(VoteMsg),
     Records(Arc<Records>),
     NewKey(u32, Box<Change>),
+    /// Send me your copy of this packer's stream, from this packet on.
+    Stream {
+        epoch: u64,
+        packer: OwnerCommit,
+        from: u32,
+    },
+    /// The answer; `member` is the vote key of the sender.
+    Packets {
+        epoch: u64,
+        member: OwnerCommit,
+        packets: Vec<Arc<Packet>>,
+    },
+    /// P4: store this count for me. `name`: who says so.
+    Keep {
+        name: u64,
+        slip: Arc<Slip>,
+        count: Arc<Count>,
+    },
+    Kept(PaymentId),
+    /// A count for the next block.
+    Show(Vec<u8>),
 }
 impl From<Talk<Load>> for Msg {
     fn from(t: Talk<Load>) -> Self {
@@ -105,10 +128,21 @@ pub struct Setup {
     /// chain's.
     pub groups: Vec<Vec<u32>>,
     pub chain: u32,
+    /// The owner whose wallet is being recovered, and his payment by the
+    /// backup key.
+    pub barred: Option<OwnerCommit>,
+    pub backup: Option<Arc<Paid>>,
+    /// The liar who whispers.
+    pub whisperer: Option<u32>,
 }
 impl Setup {
     pub fn members(&self) -> u32 {
         self.plan.members as u32
+    }
+    /// Place of a packer; packers never change their keys here.
+    pub fn slot(&self, packer: &OwnerCommit) -> Option<usize> {
+        let mut all = self.packers.iter();
+        all.position(|p| vote_key(*p, 0) == *packer)
     }
     /// Counters of the group of `member`.
     pub fn counters(&self, member: u32) -> &[u32] {
@@ -145,7 +179,7 @@ impl Node for Machine {
     fn message(&mut self, cx: &mut Cx<'_, Msg>, from: u32, msg: Msg) {
         match self {
             Self::Member(m) => m.message(cx, from, msg),
-            Self::Payer(p) => p.message(&msg),
+            Self::Payer(p) => p.message(cx, &msg),
             Self::Payee(p) => p.message(cx, from, msg),
             Self::Chain(c) => c.message(cx, from, msg),
             Self::Off | Self::Bot(_) => {}
@@ -163,23 +197,47 @@ impl Node for Machine {
     }
 }
 
-pub fn payment(plan: &Plan, note: [u8; 32], salt: u8, side: Option<bool>) -> Arc<Paid> {
-    let owner = OwnerCommit(tagged_hash("sim-owner", &[&note]));
+/// What is particular about a payment.
+#[derive(Debug, Clone, Default)]
+pub struct Bill {
+    pub notes: Vec<[u8; 32]>,
+    /// Makes rivals different.
+    pub salt: u32,
+    pub side: Option<bool>,
+    /// The claim of E3: the notes were made in this era.
+    pub era: u64,
+    /// Last epoch; `None`: a usual life.
+    pub last: Option<u64>,
+    pub backup: bool,
+}
+pub fn owner_of(note: &[u8; 32]) -> OwnerCommit {
+    OwnerCommit(tagged_hash("sim-owner", &[note]))
+}
+pub fn payment(plan: &Plan, bill: &Bill) -> Arc<Paid> {
+    let first = bill.notes.first().copied().unwrap_or_default();
+    let mut notes = bill.notes.clone();
+    notes.sort_unstable();
+    let numbers = [bill.salt.to_le_bytes(), (bill.era as u32).to_le_bytes()].concat();
+    let id = tagged_hash("sim-payment", &[&notes.concat(), &numbers]);
     let slip = Slip::checked(
-        PaymentId(Hash32(tagged_hash("sim-payment", &[&note, &[salt]]))),
+        PaymentId(Hash32(id)),
         Payment {
             rules: rules(),
-            last: VoteTimes::default().life_epochs,
-            spends: vec![Spend {
-                note: NoteKey(Hash32(note)),
-                version: 0,
-            }],
+            last: bill.last.unwrap_or(VoteTimes::default().life_epochs),
+            until: vec![bill.era; notes.len()],
+            spends: (notes.into_iter())
+                .map(|n| Spend {
+                    note: NoteKey(Hash32(n)),
+                    version: 0,
+                })
+                .collect(),
+            proof_later: false,
             parents: vec![],
         },
-        &[owner],
-        false,
+        &[owner_of(&first)],
+        bill.backup,
     )
-    .expect("a payment of one note");
+    .expect("a payment of new notes");
     Arc::new(Paid {
         slip: Arc::new(slip),
         bytes: if plan.private {
@@ -188,7 +246,7 @@ pub fn payment(plan: &Plan, note: [u8; 32], salt: u8, side: Option<bool>) -> Arc
             PUBLIC_BYTES
         },
         check: if plan.private { 5 * MS } else { 300 },
-        side,
+        side: bill.side,
     })
 }
 
@@ -267,12 +325,19 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
         })
         .collect();
     let bonds: Vec<OwnerCommit> = seats.iter().map(|s| s.bond).collect();
+    let mut times = VoteTimes {
+        epoch_ms: plan.epoch_ms,
+        ..VoteTimes::default()
+    };
+    if let Some((seconds, records)) = plan.week {
+        times.week_ms = seconds * 1_000;
+        times.week_records = records;
+        times.day_ms = times.week_ms / 7;
+    }
+    times.era_records = plan.era.unwrap_or(times.era_records);
     let records = Arc::new(Records::genesis(
         GenesisHash([1; 32]),
-        VoteTimes {
-            epoch_ms: plan.epoch_ms,
-            ..VoteTimes::default()
-        },
+        times,
         MemberList::new(seats).expect("a member list"),
         rules(),
         T0,
@@ -300,6 +365,19 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
         packers,
         groups,
         chain: n as u32,
+        barred: (plan.whisper == Whisper::Backup).then(|| owner_of(&[9; 32])),
+        backup: (plan.whisper == Whisper::Backup).then(|| {
+            let notes = vec![[9; 32]];
+            payment(
+                plan,
+                &Bill {
+                    notes,
+                    backup: true,
+                    ..Bill::default()
+                },
+            )
+        }),
+        whisperer: (lying.first().copied()).filter(|_| plan.whisper != Whisper::Nothing),
     });
 
     let mut lines: Vec<Line> = (0..n)
@@ -364,9 +442,9 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
     ));
 
     // The phones: a payer and a payee for each payment.
-    let mut pay = |machines: &mut Vec<(Machine, Line)>, paid: Arc<Paid>, at: Us| {
+    let mut pay = |machines: &mut Vec<(Machine, Line)>, order: Order, at: Us| {
         let payee = machines.len() as u32 + 1;
-        let packers: Vec<u32> = match paid.side {
+        let packers: Vec<u32> = match order.bill.side {
             None => {
                 // One of each half in turn: the halves decide who packs
                 // first.
@@ -398,7 +476,13 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
                 Line::phone(&mut rng, plan.loss * 5)
             };
             let machine = if payer {
-                Machine::Payer(Payer::new(Arc::clone(&paid), packers.clone(), payee, at))
+                Machine::Payer(Payer::new(
+                    Arc::clone(&setup),
+                    order.clone(),
+                    packers.clone(),
+                    payee,
+                    at,
+                ))
             } else {
                 let (setup, records) = (Arc::clone(&setup), Arc::clone(&records));
                 Machine::Payee(Box::new(Payee::new(setup, records, at)))
@@ -410,14 +494,54 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
     let mut when = Rng::fork(plan.seed, 1 << 41);
     let first_phone = machines.len();
     for at in moments(plan.rate, plan, &mut when) {
-        pay(&mut machines, payment(plan, notes.bytes(), 0, None), at);
+        let bill = Bill {
+            notes: vec![notes.bytes()],
+            ..Bill::default()
+        };
+        pay(&mut machines, Order::new(bill), at);
+    }
+    if let (Some(paid), Some((week, _))) = (&setup.backup, plan.week) {
+        // One epoch and a half before his week is over.
+        let at = 2 * (plan.epoch_ms + plan.block_ms) * MS + week * SEC;
+        let mut order = Order::new(Bill::default());
+        order.paid = Some(Arc::clone(paid));
+        pay(&mut machines, order, at);
     }
     let first_double = machines.len();
     for at in moments(plan.doubles, plan, &mut when) {
         let note = notes.bytes();
         for side in [false, true] {
-            let paid = payment(plan, note, u8::from(side), Some(side));
-            pay(&mut machines, paid, at + when.below(20 * MS));
+            let bill = Bill {
+                notes: vec![note],
+                salt: u32::from(side),
+                side: Some(side),
+                ..Bill::default()
+            };
+            pay(&mut machines, Order::new(bill), at + when.below(20 * MS));
+        }
+    }
+    // The first is paid as usual; the second has the claim that was true
+    // then, and comes one to three eras later.
+    let era = plan.era.unwrap_or(1) * (plan.epoch_ms + plan.block_ms) * MS;
+    for (i, at) in moments(plan.replays, plan, &mut when)
+        .into_iter()
+        .enumerate()
+    {
+        let later = at + era * (1 + i as u64 % 3);
+        if later > plan.seconds * SEC {
+            continue;
+        }
+        let note = notes.bytes();
+        for (side, start) in [(false, at), (true, later)] {
+            let bill = Bill {
+                notes: vec![note],
+                salt: u32::from(side),
+                side: Some(side),
+                ..Bill::default()
+            };
+            let mut order = Order::new(bill);
+            order.claims_at = Some(at);
+            pay(&mut machines, order, start);
         }
     }
     let last_double = machines.len();
@@ -457,9 +581,18 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
     let (mut early, mut late) = (Vec::new(), Vec::new());
     let mut answers: Vec<Vec<(bool, bool)>> = Vec::new();
     let mut phone_bytes = 0;
+    let (mut spent, mut freed) = (BTreeSet::new(), BTreeSet::new());
     world.each(|i, machine, _, usage| {
         let i = i as usize;
         o.dropped += usage.dropped;
+        if let Machine::Payee(p) = &machine {
+            // The records are looked at before the phones.
+            let lost = p.accepted().is_some_and(|slip| {
+                let mut notes = slip.payment().spends.iter();
+                !spent.contains(&slip.id()) && notes.any(|s| freed.contains(&s.note))
+            });
+            o.robbed += u64::from(lost);
+        }
         match machine {
             Machine::Payee(p) if i < first_double => {
                 debug_assert!(i > first_phone);
@@ -488,12 +621,20 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
                 o.bad_votes += m.bad_votes;
                 if habits[i] == Habit::Honest {
                     o.unreadable += m.unreadable;
+                    o.stream_most = o.stream_most.max(m.stream_most);
+                    o.second_most = o.second_most.max(m.second_most());
+                    o.kept_most = o.kept_most.max(m.kept_most);
+                    o.kept_left = o.kept_left.max(m.kept());
+                    o.kept_full += m.kept_full;
                 }
             }
             Machine::Chain(c) => {
                 o.records = c.made;
                 o.broken = c.broken;
                 o.left_out = c.left_out;
+                o.held_longest = c.held_longest / SEC;
+                spent = std::mem::take(&mut c.spent);
+                freed = std::mem::take(&mut c.freed);
             }
             _ => {}
         }

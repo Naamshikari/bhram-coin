@@ -11,13 +11,15 @@ pub const LABEL: &str = "SIMULATION. The real vote engine of BHRAM on a made-up 
     one computer. No real network of this size exists yet.";
 
 /// What is taken as given, for whoever shows the numbers.
-pub const GIVEN: [&str; 11] = [
+pub const GIVEN: [&str; 13] = [
     "Distances: rounded one-way times between nine world regions, plus the last mile. An assumption, not a measurement of ours.",
     "The vote rules (echo, streams, votes, count, record) run in the real engine, bhram-vote. Every note is new; payments on payments are not in these runs.",
     "Signatures have their real size and cost simulated time, but are not computed: the engine takes them as checked.",
     "The agreement on blocks is not simulated: one machine on an unlimited line makes the record a fixed time after the reports of more than two thirds of the bonds have arrived, and sends it to everybody.",
     "Packets reach all members through about ten neighbours each. The real node may do it differently.",
-    "Up to 1,000 members every payee asks every member for his vote. Above that he asks one counter for each group, throws dice and opens a sample. The engine has no sampling: the simulator throws the dice, the engine checks each opened vote and the record.",
+    "Every payee asks every member for his vote. In the cases with counters he asks one for each group, throws dice and opens a sample. The engine has no sampling: the simulator throws the dice, the engine checks each opened vote and the record.",
+    "Where a case shows the end of a week or of an era, both are shortened to seconds; the numbers say nothing about a real week.",
+    "Proofs of old claims (rule E3) are not simulated: every claim in these runs is true.",
     "The second packer of a payment waits 0.4 s for the first one, so that it does not travel twice.",
     "After a restart a member has his log and the slips again from his disk, and nothing else.",
     "Private payments: only their size (293 KB) and checking time are simulated, no proofs are made. The time for making the proof on the payer's phone is not in the numbers.",
@@ -63,6 +65,19 @@ pub struct Outcome {
     pub doubles_both: u64,
     /// Votes of honest members that no program could read.
     pub unreadable: u64,
+    /// Payees whose money was taken back after they had accepted it.
+    pub robbed: u64,
+    /// The longest time a payment was held in the records, in seconds.
+    pub held_longest: u64,
+    /// Most payments a crooked packer had in one stream at an honest
+    /// member, and most that a member read in from second streams.
+    pub stream_most: u64,
+    pub second_most: u64,
+    /// Most bytes one honest keeper stored, and what is left at the end.
+    pub kept_most: u64,
+    pub kept_left: u64,
+    /// An honest keeper had no room for a valid count.
+    pub kept_full: u64,
     /// Honest payments that became final.
     pub finals: u64,
     /// The waiting times of the second half alone: if these are longer,
@@ -221,6 +236,13 @@ pub fn json(p: &Plan, o: &Outcome) -> String {
         ("signed_twice", o.doubles.to_string()),
         ("signed_twice_both_shown_votes", o.doubles_shown.to_string()),
         ("honest_votes_too_long_to_read", o.unreadable.to_string()),
+        ("paid_and_lost_later", o.robbed.to_string()),
+        ("longest_held_seconds", o.held_longest.to_string()),
+        ("largest_crooked_stream", o.stream_most.to_string()),
+        ("most_from_second_streams", o.second_most.to_string()),
+        ("keeper_bytes_most", o.kept_most.to_string()),
+        ("keeper_bytes_left", o.kept_left.to_string()),
+        ("keeper_full", o.kept_full.to_string()),
         ("signed_twice_nobody_paid", o.doubles_none.to_string()),
         ("signed_twice_one_paid", o.doubles_one.to_string()),
         ("signed_twice_both_paid", o.doubles_both.to_string()),

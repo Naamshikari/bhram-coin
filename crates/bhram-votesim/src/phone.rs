@@ -2,23 +2,45 @@
 
 use crate::net::{Us, SEC};
 use crate::sched::Cx;
-use crate::world::{Msg, Paid, Setup, T0};
-use bhram_core::OwnerCommit;
+use crate::world::{payment, vote_key, Bill, Msg, Paid, Setup, T0};
+use bhram_core::{Encode, OwnerCommit};
 use bhram_vote::count::{payee_accepts, Count, Counted};
 use bhram_vote::records::Records;
 use bhram_vote::sim::open_unsigned;
-use bhram_vote::types::{Mark, State};
+use bhram_vote::types::{Mark, Slip, State};
 use bhram_vote::vote::{Opening, SignedVote};
+use bhram_vote::wallet::Purse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Checking one opened vote on a phone, spread over its cores.
 const CHECK: Us = 150;
 
+/// What a payer is going to sign.
+#[derive(Clone)]
+pub struct Order {
+    pub bill: Bill,
+    /// Signed already by somebody else.
+    pub paid: Option<Arc<Paid>>,
+    /// The era of the claim is the one of this moment; `None`: of the
+    /// moment in which he pays.
+    pub claims_at: Option<Us>,
+}
+impl Order {
+    pub fn new(bill: Bill) -> Self {
+        Self {
+            bill,
+            paid: None,
+            claims_at: None,
+        }
+    }
+}
+
 /// W2: sends the slip to two packers, and to two others while nobody
 /// says that it is final.
 pub struct Payer {
-    paid: Arc<Paid>,
+    setup: Arc<Setup>,
+    order: Order,
     packers: Vec<u32>,
     payee: u32,
     start: Us,
@@ -26,9 +48,10 @@ pub struct Payer {
     done: bool,
 }
 impl Payer {
-    pub fn new(paid: Arc<Paid>, packers: Vec<u32>, payee: u32, start: Us) -> Self {
+    pub fn new(setup: Arc<Setup>, order: Order, packers: Vec<u32>, payee: u32, start: Us) -> Self {
         Self {
-            paid,
+            setup,
+            order,
             packers,
             payee,
             start,
@@ -36,8 +59,15 @@ impl Payer {
             done: false,
         }
     }
-    pub fn message(&mut self, msg: &Msg) {
-        self.done |= matches!(msg, Msg::Thanks);
+    pub fn message(&mut self, cx: &mut Cx<'_, Msg>, msg: &Msg) {
+        match msg {
+            Msg::Thanks => self.done = true,
+            // The note is made just before it is spent, in this era.
+            Msg::Records(r) if cx.now <= self.order.claims_at.unwrap_or(self.start) => {
+                self.order.bill.era = r.newest() / r.times().era_records;
+            }
+            _ => {}
+        }
     }
     pub fn timer(&mut self, cx: &mut Cx<'_, Msg>) {
         if cx.now < self.start {
@@ -47,15 +77,17 @@ impl Payer {
         if self.done {
             return;
         }
+        let order = &mut self.order;
+        let paid = (order.paid).get_or_insert_with(|| payment(&self.setup.plan, &order.bill));
         if self.tries == 0 {
             // A line of text: the payee asks for votes at once.
-            cx.send(self.payee, 300, Msg::Bill(Arc::clone(&self.paid)));
+            cx.send(self.payee, 300, Msg::Bill(Arc::clone(paid)));
         }
         // One packer of each half: the halves decide who goes first.
         let n = self.packers.len();
         let (a, b) = (2 * self.tries % n, (2 * self.tries + 1) % n);
         for p in BTreeSet::from([self.packers[a], self.packers[b]]) {
-            cx.send(p, self.paid.bytes, Msg::Slip(Arc::clone(&self.paid)));
+            cx.send(p, paid.bytes, Msg::Slip(Arc::clone(paid)));
         }
         let wait = SEC << self.tries.min(6);
         self.tries += 1;
@@ -78,9 +110,18 @@ pub struct Payee {
     asked: BTreeSet<u32>,
     /// Somebody showed him votes: for two rivals the attack was a real one.
     pub saw_votes: bool,
-    /// Above 1,000 members: what each group's counter has fixed.
+    /// In runs with counters: what each group's counter has fixed.
     held: BTreeMap<u64, BTreeMap<u32, (u32, u128)>>,
     dice: Option<Dice>,
+    safe: Safe,
+}
+/// P4: the count he was paid with, and who has it.
+#[derive(Default)]
+struct Safe {
+    purse: Purse,
+    count: Option<Arc<Count>>,
+    tried: BTreeSet<u32>,
+    asleep: bool,
 }
 struct Dice {
     epoch: u64,
@@ -103,6 +144,7 @@ impl Payee {
             saw_votes: false,
             held: BTreeMap::new(),
             dice: None,
+            safe: Safe::default(),
         }
     }
     fn whom(&self, side: Option<bool>, turn: u32) -> Vec<u32> {
@@ -130,7 +172,7 @@ impl Payee {
             .map(|c| c.keys().copied().collect())
             .unwrap_or_default();
         for m in self.whom(paid.side, turn) {
-            let known = !self.setup.plan.sampled && have.contains(&crate::world::vote_key(m, 0));
+            let known = !self.setup.plan.sampled && have.contains(&vote_key(m, 0));
             if !known {
                 self.asked.insert(m);
                 cx.send(m, 40, Msg::Ask(id));
@@ -140,7 +182,9 @@ impl Payee {
         self.asks += 1;
     }
     pub fn timer(&mut self, cx: &mut Cx<'_, Msg>) {
-        if self.paid.is_some() && self.paid_at.is_none() {
+        if self.paid_at.is_some() {
+            self.keep(cx);
+        } else if self.paid.is_some() {
             // Dice that brought too little are thrown again.
             self.dice = None;
             self.held.clear();
@@ -150,6 +194,7 @@ impl Payee {
     }
     pub fn message(&mut self, cx: &mut Cx<'_, Msg>, from: u32, msg: Msg) {
         if self.paid_at.is_some() {
+            self.after_paid(cx, from, msg);
             return;
         }
         match msg {
@@ -183,13 +228,63 @@ impl Payee {
                 if r.newest() > self.records.newest() {
                     self.records = r;
                     if self.check_proof() {
-                        self.accept(cx);
+                        self.accept(cx, None);
                         return;
                     }
                     let epochs: Vec<u64> = self.covers.keys().copied().collect();
                     for e in epochs {
                         self.judge(cx, e);
                     }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The payment he took as final.
+    pub fn accepted(&self) -> Option<&Arc<Slip>> {
+        self.paid_at.and(self.paid.as_ref()).map(|p| &p.slip)
+    }
+    /// P4: hands the count to members of his own choice until enough of
+    /// them have it.
+    fn keep(&mut self, cx: &mut Cx<'_, Msg>) {
+        let (Some(count), Some(paid)) = (&self.safe.count, &self.paid) else {
+            return;
+        };
+        let Some((_, bytes, have)) = self.safe.purse.to_keep().next() else {
+            return;
+        };
+        let missing = (self.setup.plan.keepers as usize).saturating_sub(have.len());
+        let mut others: Vec<u32> = (0..self.setup.members())
+            .filter(|m| !self.safe.tried.contains(m))
+            .collect();
+        cx.rng.shuffle(&mut others);
+        let bytes = bytes.len() + 100;
+        for m in others.into_iter().take(missing) {
+            self.safe.tried.insert(m);
+            let keep = Msg::Keep {
+                name: cx.me.into(),
+                slip: Arc::clone(&paid.slip),
+                count: Arc::clone(count),
+            };
+            cx.send(m, bytes, keep);
+        }
+        cx.after(3 * SEC, 2);
+    }
+    fn after_paid(&mut self, cx: &mut Cx<'_, Msg>, from: u32, msg: Msg) {
+        let safe = &mut self.safe;
+        if safe.asleep {
+            return;
+        }
+        match msg {
+            Msg::Kept(id) => {
+                safe.purse.kept(id, vote_key(from, 0));
+                safe.asleep = self.setup.plan.sleep && safe.purse.to_keep().next().is_none();
+            }
+            Msg::Records(r) => {
+                safe.purse.settle(&r);
+                for c in safe.purse.to_show(&r) {
+                    cx.send(self.setup.chain, c.len(), Msg::Show(c.to_vec()));
                 }
             }
             _ => {}
@@ -206,19 +301,24 @@ impl Payee {
         for s in &paid.slip.payment().spends {
             let mark = r.current(&s.note);
             let proof = r.prove(r.newest(), &s.note).expect("the newest record");
-            assert!(proof.verify(&r.id(), &s.note, &mark), "a true mark refused");
+            assert!(
+                proof.verify(&r.id(), &s.note, mark.as_ref()),
+                "a true mark refused"
+            );
             let other = Mark {
-                version: mark.version + 1,
+                version: mark.map_or(0, |m| m.version) + 1,
                 state: State::Nothing,
             };
             assert!(
-                !proof.verify(&r.id(), &s.note, &other),
+                !proof.verify(&r.id(), &s.note, Some(&other)),
                 "a false mark proved"
             );
         }
-        (paid.slip.payment().spends.iter()).all(|s| r.current(&s.note).state == State::Spent(id))
+        (paid.slip.payment().spends.iter())
+            .all(|s| (r.current(&s.note)).is_some_and(|m| m.state == State::Spent(id)))
     }
-    fn accept(&mut self, cx: &mut Cx<'_, Msg>) {
+    /// `count`: what made it final, if no record did.
+    fn accept(&mut self, cx: &mut Cx<'_, Msg>, count: Option<Count>) {
         self.paid_at = Some(cx.now);
         self.covers.clear();
         self.held.clear();
@@ -226,6 +326,17 @@ impl Payee {
             cx.send(m, 40, Msg::Thanks);
         }
         cx.send(self.payer, 40, Msg::Thanks);
+        let plan = &self.setup.plan;
+        self.safe.asleep = plan.sleep && plan.keepers == 0;
+        if let (Some(count), Some(paid), 1..) = (count, &self.paid, plan.keepers) {
+            let bytes = count.to_bytes();
+            let slip = Arc::clone(&paid.slip);
+            // Written to the phone's disk at once.
+            let step = (self.safe.purse).paid(slip, count.epoch, bytes, plan.keepers);
+            let _ = step.expect("a count of one payment").written();
+            self.safe.count = Some(Arc::new(count));
+            self.keep(cx);
+        }
     }
 
     /// P1 to P3 by the engine.
@@ -263,6 +374,7 @@ impl Payee {
             return;
         }
         let now = T0 + cx.now / 1_000;
+        let mut shown = None;
         let rule = if self.setup.plan.sampled && sampled.is_some() {
             // The groups' weights make the quorum and the opened votes
             // prove them; the record is asked by the engine. Only C1.
@@ -276,12 +388,14 @@ impl Payee {
                     openings: (0..).zip(covers.values().map(|(_, o)| o.clone())).collect(),
                 }],
             };
-            open_unsigned(&count, |_| Some(Arc::clone(slip)), &self.records)
+            let rule = open_unsigned(&count, |_| Some(Arc::clone(slip)), &self.records)
                 .ok()
-                .and_then(|o| payee_accepts(&self.records, o.first()?, now).ok())
+                .and_then(|o| payee_accepts(&self.records, o.first()?, now).ok());
+            shown = Some(count);
+            rule
         };
         if rule.is_some() {
-            self.accept(cx);
+            self.accept(cx, shown);
         }
     }
 

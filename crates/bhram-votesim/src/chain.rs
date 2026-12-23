@@ -2,17 +2,18 @@
 //! lets the engine make the record, and gives it to everybody.
 
 use crate::gossip::Gossip;
-use crate::net::{MS, SEC};
+use crate::net::{Us, MS, SEC};
+use crate::reader::{Got, Reader};
 use crate::sched::Cx;
 use crate::world::{vote_key, Load, Msg, Setup, BOND};
-use bhram_core::{Encode, OwnerCommit};
+use bhram_core::{Decode, Encode, OwnerCommit};
+use bhram_vote::count::{Count, Opened};
 use bhram_vote::list::{Change, Member as Seat};
 use bhram_vote::records::{CloseError, Judged, Orders, Records, Report};
-use bhram_vote::sim::verify_unsigned;
-use bhram_vote::streams::Streams;
-use bhram_vote::types::{NoteKey, PaymentId, Slip};
+use bhram_vote::sim::{open_unsigned, verify_unsigned};
+use bhram_vote::types::{Bars, NoteKey, PaymentId, Slip};
 use bhram_vote::vote::TrueVote;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const WANT: u64 = 1;
@@ -26,7 +27,16 @@ pub struct Chain {
     gossip: Gossip<Load>,
     slips: BTreeMap<PaymentId, Arc<Slip>>,
     /// For each epoch, the reports by member.
-    reports: BTreeMap<u64, BTreeMap<OwnerCommit, Arc<TrueVote>>>,
+    reports: BTreeMap<u64, BTreeMap<OwnerCommit, (u32, Arc<TrueVote>)>>,
+    reader: Reader,
+    /// Counts that keepers and payees have shown (P4).
+    shown: BTreeMap<PaymentId, Opened>,
+    /// What the records said, for the judge at the end.
+    pub spent: BTreeSet<PaymentId>,
+    pub freed: BTreeSet<NoteKey>,
+    /// Since when a payment is held.
+    held: BTreeMap<PaymentId, Us>,
+    pub held_longest: Us,
     closing: bool,
     /// Tries to make this record that lacked something.
     tries: u32,
@@ -60,6 +70,12 @@ impl Chain {
             gossip: Gossip::new(neighbours),
             slips: BTreeMap::new(),
             reports: BTreeMap::new(),
+            reader: Reader::default(),
+            shown: BTreeMap::new(),
+            spent: BTreeSet::new(),
+            freed: BTreeSet::new(),
+            held: BTreeMap::new(),
+            held_longest: 0,
             closing: false,
             tries: 0,
             free,
@@ -104,11 +120,61 @@ impl Chain {
                 self.reports
                     .entry(e)
                     .or_default()
-                    .insert(v.vote().member, v);
+                    .insert(v.vote().member, (from, Arc::clone(&v)));
+                self.read(cx, from, &v);
                 self.close_soon(cx);
+            }
+            Msg::Slips(slips) => {
+                for p in slips {
+                    self.slips.insert(p.slip.id(), Arc::clone(&p.slip));
+                }
+            }
+            Msg::Packets {
+                epoch,
+                member,
+                packets,
+            } => {
+                self.reader.given(epoch, member, packets);
+                let of = self.reports.get(&epoch).and_then(|r| r.get(&member));
+                if let Some((from, v)) = of.cloned() {
+                    self.read(cx, from, &v);
+                }
+            }
+            Msg::Show(bytes) => {
+                let slips = &self.slips;
+                let slip = |id: &PaymentId| slips.get(id).cloned();
+                let opened = Count::from_bytes(&bytes)
+                    .and_then(|c| open_unsigned(&c, slip, &self.records))
+                    .unwrap_or_default();
+                for o in opened {
+                    self.shown.insert(o.slip().id(), o);
+                }
             }
             Msg::NewKey(machine, c) => self.new_keys.push((machine, *c)),
             _ => {}
+        }
+    }
+    /// Reads a report; what it names and is not here comes from the
+    /// member who made it.
+    fn read(&mut self, cx: &mut Cx<'_, Msg>, from: u32, v: &Arc<TrueVote>) {
+        let (epoch, slips) = (v.vote().epoch, &self.slips);
+        let here = |packer: &OwnerCommit, number: u32| {
+            let slot = self.setup.slot(packer);
+            slot.map_or(Vec::new(), |s| self.gossip.packets(epoch, s, number))
+        };
+        let has = |id: &PaymentId| slips.contains_key(id);
+        let got = self.reader.read(&self.records, v, cx.now, here, has);
+        if let Got::Ask {
+            packer,
+            from: number,
+        } = got
+        {
+            let ask = Msg::Stream {
+                epoch,
+                packer,
+                from: number,
+            };
+            cx.send(from, 44, ask);
         }
     }
     fn close_soon(&mut self, cx: &mut Cx<'_, Msg>) {
@@ -127,19 +193,37 @@ impl Chain {
         let Some(list) = self.records.list(e) else {
             return;
         };
-        let streams = self.streams(e);
-        let mut reports: Vec<Report> = (self.reports.get(&e).into_iter().flatten())
+        let list = Arc::clone(list);
+        let came: Vec<_> = (self.reports.get(&e).into_iter().flatten())
             .filter(|(m, _)| list.has(m))
-            .filter_map(|(_, v)| streams.resolve(Arc::clone(v)).ok())
+            .map(|(_, r)| r.clone())
             .collect();
+        for (from, v) in &came {
+            if self.reader.counter.vote_of(e, &v.vote().member) != Some(v) {
+                self.read(cx, *from, v);
+            }
+        }
+        let mut reports: Vec<Report> = (self.reader.counter.reports(e))
+            .filter(|v| list.has(&v.vote().member))
+            .filter_map(|v| {
+                let streams = self.reader.counter.streams(e)?;
+                streams.resolve(Arc::clone(v)).ok()
+            })
+            .collect();
+        let mut counts: Vec<Opened> = self.shown.values().cloned().collect();
+        let barred = self.setup.barred.filter(|_| e == 1);
         let orders = Orders {
             changes: self.changes(cx),
+            bars: barred.map(|owner| Bars {
+                owners: BTreeSet::from([owner]),
+                all: false,
+            }),
             ..Orders::default()
         };
         let slips = &self.slips;
         let judged = |id: &PaymentId| slips.get(id).cloned().map(Judged::Good);
         let closing = loop {
-            match self.records.plan(&reports, &[], judged, &orders) {
+            match self.records.plan(&reports, &counts, judged, &orders) {
                 Ok(c) => break c,
                 Err(CloseError::Report(member) | CloseError::Rivals { member, .. }) => {
                     self.left_out += 1;
@@ -160,6 +244,7 @@ impl Chain {
                     cx.after(SEC, CLOSE);
                     return;
                 }
+                Err(CloseError::Count(id, _)) => counts.retain(|c| c.slip().id() != id),
                 Err(e) => panic!("the record cannot be made: {e:?}"),
             }
         };
@@ -171,6 +256,16 @@ impl Chain {
         self.broken += record.broken.len() as u64;
         self.new_keys.clear();
         self.records = Arc::new(next);
+        self.shown.clear();
+        self.spent.extend(&record.spent);
+        self.freed.extend(&record.freed);
+        self.reader.forget(&self.records);
+        let waits: BTreeSet<PaymentId> = self.records.waiting().map(|s| s.id()).collect();
+        self.held.retain(|id, _| waits.contains(id));
+        for id in waits {
+            let since = *self.held.entry(id).or_insert(cx.now);
+            self.held_longest = self.held_longest.max(cx.now - since);
+        }
         self.reports.retain(|s, _| *s > e);
         self.gossip.forget(e as u32 + 1);
         let records = &self.records;
@@ -194,31 +289,6 @@ impl Chain {
             }
         }
     }
-    /// All packets of the epoch, in order.
-    fn streams(&self, epoch: u64) -> Streams {
-        let mut streams = Streams::new(epoch);
-        for slot in 0..self.setup.packers.len() {
-            let mut number = 0;
-            let mut before = None;
-            while let Some(b) = self.gossip.get(&crate::gossip::Key {
-                epoch: epoch as u32,
-                slot: slot as u8,
-                number,
-            }) {
-                number += 1;
-                let vote = b.load.vote.clone();
-                let Some(v) = vote.and_then(|v| verify_unsigned(v, before.as_ref()).ok()) else {
-                    continue;
-                };
-                if let Some(h) = v.head(&v.vote().member) {
-                    let _ = streams.learn(&v, h, &b.load.packets);
-                }
-                before = Some(v);
-            }
-        }
-        streams
-    }
-
     // --- the member list --------------------------------------------------
 
     fn changes(&mut self, cx: &mut Cx<'_, Msg>) -> Vec<Change> {
