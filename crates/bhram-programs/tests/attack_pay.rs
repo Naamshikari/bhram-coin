@@ -1,7 +1,6 @@
 //! Attacks on `pay(coin, key, contract)`. Each test says what should be
 //! true.
 mod common;
-use bhram_core::*;
 use bhram_ledger::params::MIN_BLOCK_MS;
 use bhram_programs::*;
 use bhram_vm::Value;

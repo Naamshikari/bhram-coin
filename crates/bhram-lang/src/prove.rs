@@ -944,23 +944,24 @@ impl Prover<'_> {
             Op::Shl | Op::Shr => {
                 let (a, k) = (n(0)?, n(1)?);
                 let width = if *ty == Type::Wide { 128u32 } else { 64 };
-                let f = match k.parse::<u32>() {
+                let by = |i: u32| {
+                    let f = 1u128 << i;
+                    if op == Op::Shl { format!("(* {a} {f})") } else { format!("(div {a} {f})") }
+                };
+                let all = match k.parse::<u32>() {
                     Ok(k) if k >= width => return Err(End::Refused),
-                    Ok(k) => (1u128 << k).to_string(),
-                    // Two to an unknown power: a table of all there are. A
-                    // larger shift stops the call.
+                    Ok(k) => by(k),
+                    // By an unknown number: a table of all there are, so
+                    // that the solver only ever sees fixed factors. A larger
+                    // shift stops the call.
                     Err(_) => {
                         path.facts.push(format!("(and (<= 0 {k}) (< {k} {width}))"));
                         (0..width).rev().fold(String::from("0"), |rest, i| {
-                            format!("(ite (= {k} {i}) {} {rest})", 1u128 << i)
+                            format!("(ite (= {k} {i}) {} {rest})", by(i))
                         })
                     }
                 };
-                if op == Op::Shl {
-                    fits(path, format!("(* {a} {f})"))?
-                } else {
-                    Sym::Num(format!("(div {a} {f})"))
-                }
+                if op == Op::Shl { fits(path, all)? } else { Sym::Num(all) }
             }
             Op::Widen | Op::Units | Op::ToAmount => Sym::Num(n(0)?),
             Op::Narrow => fits(path, n(0)?)?,
