@@ -1,7 +1,7 @@
 # Chronofold vote: the one joined design for online payments
 
 22 Dec 2026. Joins branch `beyond` (roles, privacy, zones, eras) with ROOT-CAUSE.md (payment, change of members) and the owner's two decisions: a note signed twice is freed after one week of public notice; private payments use the proof in two halves.
-Status: rules on paper, checked by a small model checker (section 9). **No program uses them. The daily lottery stays until the owner says yes.** Nobody outside has reviewed this. Where this text differs from ROOT-CAUSE.md or COMPARISON.md, this text counts (section 10 lists the differences).
+Status: rules on paper, checked by a small model checker (section 9). **No program uses them yet.** The owner said yes to replacing the lottery once the check passes (22 Dec, through the coordinator). Nobody outside has reviewed this. Where this text differs from ROOT-CAUSE.md or COMPARISON.md, this text counts (section 10 lists the differences).
 [D] derived here, [M] run by machine, [O] opinion.
 
 ## 1. In five sentences
@@ -20,7 +20,7 @@ Without A4 no payment of a note signed once is in danger; only quarrelled notes 
 | Object | Content |
 |---|---|
 | **Note number** | 32 bytes. Public note: its id. Private note: its nullifier |
-| **Payment** | note numbers with their version, outputs, fee, network id. Payment id = hash of all this. All notes have **one owner** |
+| **Payment** | note numbers with their version, outputs, fee, network id, **last epoch**, rules hash. Payment id = hash of all this. All notes have **one owner** |
 | **Slip** | the payment with the owner's signature (private: the proof in two halves, which binds the payment id) |
 | **Version** | 0 at birth; +1 each time the note is freed. A slip names the version it spends |
 | **Rivals** | two payments with a note in common, in the same version |
@@ -31,7 +31,7 @@ Without A4 no payment of a note signed once is in danger; only quarrelled notes 
 | **Record** `e` | for each note one of: *nothing* (with version), *spent by P*, *held for a set of payments*. Written into a block |
 
 The record before the first epoch says *nothing, version 0* everywhere.
-A record **permits** payment P if for every note of P it says *nothing* or *held for P alone*, in P's version.
+A record **permits** payment P if for every note of P it says *nothing* or *held for P alone*, in P's version, and the epoch is not after P's last epoch.
 
 ## 4. Paying
 
@@ -69,13 +69,16 @@ A record **permits** payment P if for every note of P it says *nothing* or *held
 - S6. A member who signed two votes for the same epoch that echo rivals loses his bond. The two votes are the evidence, valid for ever.
 
 ## 6. The note signed twice: free after a week
-- A **quarrel** is a note held for two or more payments, together with all notes that hang on any of these payments. They all have one owner (W3), so no stranger is caught in it.
+- A **quarrel** is a note held for two or more payments, or for a payment whose last epoch is over (it ran out unfinished), together with all notes that hang on any of these payments. They all have one owner (W3), so no stranger is caught in it.
 - Nothing in a quarrel gets a valid count any more, except from votes already under way in the next epoch (C3).
 - **The week starts with the record after the first one that shows the quarrel unchanged.** If the quarrel changes, it starts again.
 - During the week anybody can show a valid count in a block; then that payment is *spent*, and the others are struck.
+- For a payment that ran out the week may start with the record of its last epoch.
 - The first record at least seven days later frees all notes of the quarrel together: *nothing, version + 1*. All old slips are dead.
 
 Price, said plainly: **a payee who was paid from such a note and then keeps his count to himself for the whole week loses that payment.** P4 makes the wallet do it at once.
+
+**Every payment runs out.** Default: 24 hours of epochs. A payment that was final before is not touched. An honest payment normally finishes in the first second; one that was lost on the way dies by itself, and its note comes back after the week. A wallet restored from its 24 words asks the members (a quorum, all of one epoch, through Tor) which of its notes are held or spent, and finishes that payment instead of making a second one.
 
 ## 7. What stands around it
 - **Blocks:** all bonds vote (Tendermint/Malachite; slower with many members, about a minute at 10,000 [D]). For: records, bonds, emission, unshielding, programs with shared state, time limits, zone roots. A block accepts an owned note only with a valid count, and then writes *spent* itself.
@@ -83,6 +86,16 @@ Price, said plainly: **a payee who was paid from such a note and then keeps his 
 - **Zones:** Z1 a member re-computes each step from the posted data and signs the new root only then. Z2 he may sign several true successors; there is no one-signature rule here. Z3 a block books one signed successor of the last booked root. Z4 exits pay from booked roots only; deposits count only when *spent*. The witnesses can delay, not steal.
 - **Eras** (from `beyond` 5.10): marks are kept for two eras of about seven days; older notes come back with a proof that they are in no older era. A held note stays until it is settled.
 - **Below two thirds of the bonds:** no new final online payment. Offline and island notes serve.
+
+## 7b. The law kernel
+The owner chose a fixed core that checks the money laws on every block, with new rules arriving as data (docs/research/FRONTIER.md, invention A). It meets this design in seven places.
+1. **The vote belongs to the kernel.** M1 to M6, C1, C3, P3, the record rules S1 to S3 and the week decide what is final; no rule set may change them. What a *correct* payment is (locks, pool proof, fees) belongs to the rules. Stage 1's crate is therefore written as kernel code: small, no dependencies beyond hashes and signatures.
+2. **The laws are checked twice.** Payments no longer stand in blocks, so "every block" is not enough. Each member checks inputs = outputs + fee before he echoes; the block with the record checks the sum over everything that became *spent*, and refuses itself if the supply equation fails.
+3. **Rules change with a record,** like the member list: record `e-2` names the rules of epoch `e`. A payment names the rules it was made under. If it is held, it may still finish under those; otherwise a change of rules would leave honest notes stuck.
+4. **Automatic return to the old rules: not as written.** FRONTIER counts epochs without a final block. Here an epoch ends only with a record in a block, so when blocks stop, epochs stop and the counter never runs. Counting by each member's own clock is worse: some return while a slow block of the new rules still becomes final, and there are two histories (the same argument as Theorem B in INVENTION-ONLINE.md). *Repair:* the agreement on blocks is itself kernel code and does not need the rules. When the block of the new rules fails, members agree on an **empty kernel block**. After a fixed number of empty blocks in a row the kernel returns to the old rules, at the same height for everybody. If a third is silent, there are no empty blocks either, and nothing returns; correct, because the rules are not the cause.
+5. **What was paid under the new rules stays paid.** So notes need one form that all rule sets share (kernel form); a rule set adds kinds of locks, never a new kind of note.
+6. **Exit law:** "a note can always move under its old lock" is a payment kind of the kernel, voted like any other. For locks with two possible spenders it goes through a block.
+7. **Everything runs out** (FRONTIER, W5): see section 6. A lapse by height in a block does not fit votes: a payment could lapse between two votes and hold its note for ever.
 
 ## 8. Proofs
 "Final" means that a valid count exists. Everything here needs A1 to A3 only, unless said.
@@ -102,10 +115,35 @@ M4 keeps this true: a member who forgot is one who takes no more steps; his new 
 
 **Why not faster or without the week:** with one round and crooks up to a third, no rule can always free such a note (ROOT-CAUSE.md, Theorem 3).
 
+**A payment that ran out.** No echo and no count exists after its last epoch `u`, so every count is from `u` or before; by Lemma 2 it was accepted at most three days after record `u`. Theorem 3 holds with `u` in place of `h+1`. ∎
+
 ## 9. What the machine checked
 `docs/models/joined.rs`. It tries **every order** of echoes, reports, records, crooked lies and hidden counts, inside small bounds. Results in the table below; method and limits after it.
 
-RESULTS_TABLE
+| Case, all rules on | Members | Epochs | States | Result |
+|---|---|---|---|---|
+| Honest owner: nobody can stop him, in every state, without a new record | 4 | 5 | 117,796 | no fault, all orders |
+| the same, one member replaced / a new one every epoch / unequal weights | 4 | 5 | 5,865,006 / 54,515,458 / 253,651 | no fault, all orders |
+| the same with 7 members, 2 crooked | 7 | 4 | 3,331,665 | no fault, all orders |
+| One note signed twice, same list / one replaced / one replaced every epoch / unequal weights | 4 | 3 | 23,392 / 499,248 / 2,559,155 / 58,964 | no fault, all orders |
+| One note signed twice, freed after the week, spent again; same list / unequal weights | 4 | 4 | 352,192 / 738,132 | no fault, all orders |
+| Payment on a payment, the first signed twice; same list / one replaced / unequal weights | 4 | 3 | 1,003,295 / 66,790,574 / 1,978,629 | no fault, all orders |
+| the same with the week | 4 | 4 | 20,460,083 | no fault, all orders |
+| Honest payment on a payment, same list / one replaced / unequal | 4 | 3 | 370,370 / 16,907,408 / 812,649 | no fault, all orders |
+| One owner, two notes, three payments; same list / unequal weights | 4 | 3 | 5,946,864 / 13,934,764 | no fault, all orders |
+| One owner, two notes, two payments, freed after the week; same / unequal | 4 | 4 | 668,687 / 1,440,564 | no fault, all orders |
+| A payment that ran out, freed, note spent again; same / unequal / one replaced | 4 | 5 | 24,185 / 42,261 / 3,186,532 | no fault, all orders |
+| A lost disk, one note signed twice, with the week | 4 | 4 | 6,896,715 | no fault, all orders |
+| WEIGHTS_ROW |
+| Zone steps | 4 | 2 steps | 820 | nothing stolen, nobody trapped or stuck |
+| *Not finished:* two notes, three payments, with the week, same / unequal | 4 | 4 | stopped at 58,000,000 each | no fault so far, **not all orders** |
+| *Not finished:* two notes, three payments, one replaced; payment on a payment, one replaced every epoch | 4 | 3 | stopped at 58,000,000 each | no fault so far, **not all orders** |
+SEVEN_ROW
+DISK_ROW
+
+**One rule broken at a time. All 17 were caught,** each with a story of at most a dozen steps: C3 with one list; payee does not look into the record; own book ignored; echo after the report; record forgets what it saw; "seen alone counts as paid"; disk restored and votes on; disk restored and silent for the running epoch only; paid but silent for the week; votes of any age; week starts too early; only the quarrelled note freed; beaten payment not struck; built on a payment without its count; leaving member stops at once; two owners in one payment; crooks above a third. For zones all 3: signing unchecked, signing without the data, one signature per step.
+The good ends really occur in the search (a freed note is paid again, a payment on a payment becomes final, and so on).
+**One mistake of the checker was found and repaired on the way:** it forgot a report made *before* a disk was lost and so called the two-epoch rule unsafe. The table is from after the repair.
 
 **Bounds.** 4 members (7 in the last rows), of which the crooked hold the largest whole share below a third; 3 to 5 epochs; at most 2 notes and 3 payments; one lost disk per run. Members of equal weight count as the same, and `x` and `y` may change places.
 **What it does not check:** the program (there is none), the agreement on blocks (taken as given), signatures, sampled counting, packets and streams, eras, real time (the day and the week are events in the right order), larger numbers. A new freed note in turn signed twice is covered only by the proof, not by the machine.
@@ -115,7 +153,7 @@ RESULTS_TABLE
 2. **The payee's day (P3).** Without it a crook can hide a count for a week and then use it after the freeing. Found by thinking, confirmed by the checker.
 3. **The week starts one record later.** Otherwise votes of the next epoch can still make a count that is accepted after the freeing.
 4. **Notes are freed together, and dead payments are struck (S3).** The earlier rules left the second note of a two-note payment waiting for ever. The checker showed both.
-5. **A lost disk means a new key.** "Silent for two epochs" (old B3) is also safe in the checker, but needs the member to know the true epoch; a new key does not.
+5. **A lost disk means a new key.** "Silent for the running epoch and the next one" (old B3) is also safe in the checker, but the member must know the true epoch; a new key does not need that. Silent for the running epoch only is **not** enough: double payment.
 6. **Members need not read records** for safety (M7).
 7. **Versions**, so that old slips cannot be thrown at a freed note.
 
