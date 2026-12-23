@@ -56,7 +56,7 @@ pub enum Action {
     Combine {},
     /// Move money into the private pool, to your own private address.
     PrivateIn { #[serde(with = "crate::amount::micro")] amount: u64 },
-    /// Pay a private address (bhrp1...) out of private money.
+    /// Pay a private address (bhrp2...) out of private money.
     PrivateSend { to: String, #[serde(with = "crate::amount::micro")] amount: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")] note: Option<String> },
     /// Take private money out, to yourself or straight to `to`.
@@ -306,6 +306,8 @@ pub struct Plan<'a> {
     pub heir_of: &'a [String],
     /// Latest time of a block that may contain it.
     pub valid_until_ms: u64,
+    /// Time of the newest block when it was made.
+    pub base_ms: u64,
     /// Newest block when it was prepared.
     pub base: u64,
     /// A module call, and this device's key if it has to sign too.

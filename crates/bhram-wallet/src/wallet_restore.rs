@@ -75,9 +75,9 @@ impl State {
             else { return Vec::new() };
         let to = if let Action::Send { to, .. } = a { Some(to) } else { None };
         let gone = |t: &TxFact| t.sent.saturating_sub(t.received).saturating_sub(t.fee);
-        let private = |t: &TxFact| t.private_sent.saturating_sub(t.private_received).saturating_sub(crate::pool::FEE);
+        let private = |t: &TxFact| bhram_private::FEE_STEPS.iter().any(|f| amount.checked_add(*f) == Some(t.private_sent.saturating_sub(t.private_received)));
         let mut out: Vec<PaidBefore> = self.history.iter().filter(|t| gone(t) == *amount && to.is_none_or(|to| t.with.contains(to)))
-            .map(|t| (t, false)).chain(self.pool.history.iter().filter(|t| private(t) == *amount).map(|t| (t, true)))
+            .map(|t| (t, false)).chain(self.pool.history.iter().filter(|t| private(t)).map(|t| (t, true)))
             .filter(|(t, _)| t.time_ms <= r.until_ms && !self.payments.iter().any(|p| p.id == t.id))
             .map(|(t, private)| PaidBefore { id: t.id, time_ms: t.time_ms, private }).collect();
         out.sort_by_key(|p| core::cmp::Reverse(p.time_ms));
