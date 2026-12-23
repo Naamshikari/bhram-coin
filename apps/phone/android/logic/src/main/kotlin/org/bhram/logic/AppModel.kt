@@ -117,7 +117,7 @@ class AppModel(
     fun settleNow(done: (Result<Unit>) -> Unit) = run({ it.settleOffline(true); set(state.copy(waiting = 0)); read() }, done)
 
     private fun refresh() {
-        val way = wallet.routeState(); if (way != state.route) set(state.copy(route = way))
+        val way = try { wallet.routeState() } catch (_: PhoneException) { RouteState.Direct }; if (way != state.route) set(state.copy(route = way))
         val trouble = if (way is RouteState.Connecting) "Connecting to Tor: ${way.percent}%" else if (way is RouteState.Failed) way.why else if (way is RouteState.Direct && node.address == null) "Choose a node to see your coins." else try {
             val r = wallet.sync(); wallet.resend(false)
             set(state.copy(height = r.height))

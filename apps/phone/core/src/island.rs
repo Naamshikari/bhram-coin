@@ -128,7 +128,7 @@ impl PhoneWallet {
         let (first, parts) = unpack(text)?;
         let mut w = self.w()?;
         if first {
-            let v = block_on(w.island_look(parts.first().map_or(&[], Vec::as_slice)))?;
+            let v = block_on(w.island_look(parts.first().map(Vec::as_slice).unwrap_or_default()))?;
             return Ok(IslandHeard::Asked { amount: v.amount, to: v.to, digits: v.digits });
         }
         let (mut sale, mut replies) = (None, Vec::new());

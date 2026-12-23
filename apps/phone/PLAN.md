@@ -66,13 +66,11 @@ Once a note is offered, the receiver's phone puts a 48-byte question where every
 
 ## Known gaps
 - A second phone with the same note is found only over Bluetooth, only while its wallet is open, and only if its app is unchanged. A finding is a warning; silence proves nothing. The carrying over Bluetooth has never run.
-- No notification when a payment becomes final; the app has to be open.
-- The page before signing prints only the wallet's own lines. The number of the network and "official or not" (desktop) are not on the phones yet.
+- Notices while the app is closed work without any push server, so the systems decide how well. Android runs a job about every half hour, later when the phone sleeps, never after a forced stop. iOS wakes the app when it likes, often a few times a day, never after it was swiped away. Dates known beforehand (offline cash, islands) come on time on both. Private payments cannot be noticed while the wallet is locked. Not with Tor: no look in the background, only dates.
 - Zones: the page explains them; no wallet or node call exists yet on any platform.
-- Island payments (seven keepers) are not on the phone's Offline page. The storage for them is there.
+- A phone pays and is paid on an island. It cannot be a keeper or open one: no counter that a restore leaves alone.
 - A phone can stake, but earns nothing without a node of the same wallet on a computer.
-- A warning about the vault or a takeover appears only while the app is open.
-- Tor, Nym and stem routing (`bhram-privnet`) are not in the apps yet.
+- Tor is inside the apps (`core/src/route.rs`, `bhram-privnet`), for onion addresses only. It has never run on a phone. Nym is not: its libraries and the private pool's cannot be in one program.
 - English only.
 
 ## Tests
