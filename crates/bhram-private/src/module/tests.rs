@@ -52,7 +52,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
 
     let first = deposit(&c, 60_000_000, 1);
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&first));
-    let mut wallet = PoolWallet::new(alice.viewing_key().clone());
+    let mut wallet = PoolWallet::for_new_keys(alice.viewing_key().clone());
     wallet.apply(&crate::body::parse(&first).unwrap().0);
     let notes: Vec<_> = wallet
         .choose(amt(1_010_000), &Default::default())

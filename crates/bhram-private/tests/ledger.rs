@@ -38,8 +38,8 @@ fn shield_pay_unshield_in_blocks() {
         valid_until: 1_000,
     };
     let mut wallets = [
-        PoolWallet::new(alice.viewing_key().clone()),
-        PoolWallet::new(bob.viewing_key().clone()),
+        PoolWallet::for_new_keys(alice.viewing_key().clone()),
+        PoolWallet::for_new_keys(bob.viewing_key().clone()),
     ];
     let follow = |tx: &Tx, wallets: &mut [PoolWallet; 2]| {
         let (b, _) = body::parse(tx).unwrap();
@@ -89,6 +89,19 @@ fn shield_pay_unshield_in_blocks() {
     assert_eq!(
         c.why(&cheaper),
         Error::Module("the private proof does not verify".into())
+    );
+    // A pool transaction must expire, and within a day of blocks; this
+    // is checked before the proof.
+    let mut never = pay.clone();
+    never.valid_until = 0;
+    assert_eq!(
+        c.why(&never),
+        Error::Module("a pool transaction must have valid_until".into())
+    );
+    never.valid_until = c.ledger.height() + 1 + bhram_private::state::MAX_VALIDITY + 1;
+    assert_eq!(
+        c.why(&never),
+        Error::Module("valid_until is more than 1,440 blocks ahead".into())
     );
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&pay));
     follow(&pay, &mut wallets);
