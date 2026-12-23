@@ -321,6 +321,12 @@ impl Decode for VoteMsg {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TrueVote(VoteMsg);
 impl TrueVote {
+    #[cfg(any(test, feature = "sim"))]
+    pub(crate) fn without_signature(msg: VoteMsg) -> bhram_core::Result<Self> {
+        msg.signed.vote.check_shape()?;
+        msg.check_lists()?;
+        Ok(Self(msg))
+    }
     pub fn vote(&self) -> &Vote {
         &self.0.signed.vote
     }
