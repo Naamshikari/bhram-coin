@@ -173,7 +173,11 @@ fn nothing_from_nothing() {
     let n = note(1, &a, 5 * B, None);
     let honest = || Tale::new(vec![n.clone()], vec![pay(&n, &b, &a)]);
     let nothing = |t: Tale, what: &str| {
-        assert!(matches!(t.check(), Err(Breach::FromNothing(_))), "{what}: {:?}", t.check());
+        assert!(
+            matches!(t.check(), Err(Breach::FromNothing(_))),
+            "{what}: {:?}",
+            t.check()
+        );
     };
     // One micro-BHRAM more, in every single place a coin can be.
     let places: [fn(&mut Books) -> &mut u64; 7] = [
@@ -263,7 +267,10 @@ fn no_coin_leaves_its_owner_without_his_rule() {
     let (a, thief, heir) = (key(1), key(2), key(3));
     let own = |t: &Tale| matches!(t.check(), Err(Breach::WithoutItsOwner(_)));
     let n = note(1, &a, 5 * B, None);
-    assert!(own(&Tale::new(vec![n.clone()], vec![pay(&n, &thief, &thief)])));
+    assert!(own(&Tale::new(
+        vec![n.clone()],
+        vec![pay(&n, &thief, &thief)]
+    )));
     // It just disappears, or changes hands in place.
     let mut t = Tale::new(vec![n.clone()], vec![]);
     t.gone.push(n.clone());
@@ -298,7 +305,11 @@ fn no_coin_leaves_its_owner_without_his_rule() {
     }
     // A bond or stake on its way back belongs to its owner alone.
     let id = Hash32([5; 32]);
-    for (by, amount, ok) in [(&a, 7 * B, true), (&thief, 7 * B, false), (&a, 8 * B, false)] {
+    for (by, amount, ok) in [
+        (&a, 7 * B, true),
+        (&thief, 7 * B, false),
+        (&a, 8 * B, false),
+    ] {
         let mut tx = Tx::new(
             GenesisHash([1; 32]),
             Payload::Withdraw { id },
@@ -314,7 +325,13 @@ fn no_coin_leaves_its_owner_without_his_rule() {
         tx.sign(by).unwrap();
         let mut t = Tale::new(vec![], vec![tx]);
         let owner = a.commit();
-        t.old.releases.insert(id, Release { owner, amount: 7 * B });
+        t.old.releases.insert(
+            id,
+            Release {
+                owner,
+                amount: 7 * B,
+            },
+        );
         t.before.bonded = 8 * B;
         t.before.issued = 8 * B;
         t.after.issued = 8 * B;
@@ -343,11 +360,18 @@ fn no_coin_leaves_its_owner_without_his_rule() {
         round: 0,
         block: Some(BlockHash([b; 32])),
         pol_round: None,
-        voter: cheat,
-        sig: a.sign(SigPurpose::Vote, &[b; 32]).unwrap(),
+        validator: cheat,
+        sig: a.sign(SigPurpose::Transaction, &[b; 32]).unwrap(),
     };
     let proof = Payload::Evidence(Box::new((vote(1), vote(2))));
-    t.txs.push(Tx::new(GenesisHash([1; 32]), proof, vec![], vec![], amt(0), 0));
+    t.txs.push(Tx::new(
+        GenesisHash([1; 32]),
+        proof,
+        vec![],
+        vec![],
+        amt(0),
+        0,
+    ));
     assert_eq!(t.check(), Ok(()));
     t.old.stakes.insert(cheat, B - 1);
     assert!(own(&t), "more than he had");
@@ -420,7 +444,10 @@ fn an_allowance_gives_its_limit_and_no_more() {
         change(&mut left);
         let mut tx = spend(
             &[(&n, Unlock::Draw)],
-            &[(owner.commit(), 10 * B - taken), (shop.commit(), taken - 1_000)],
+            &[
+                (owner.commit(), 10 * B - taken),
+                (shop.commit(), taken - 1_000),
+            ],
             1_000,
             &[],
         );
@@ -505,12 +532,16 @@ fn a_module_pays_what_it_has_at_its_rate() {
     let mut t = tale(start, 0);
     t.after.modules.clear();
     t.after.insurance = start;
+    t.flows.modules_insured = start;
     assert!(exit(t), "a module and its money are gone");
     // Yesterday's use wiped off the meter.
     let mut t = tale(start, 0);
     t.before.modules[0].meter.left = 5;
     t.before.modules[0].bucket -= 5;
     t.before.insurance = 5;
+    t.after.insurance = 5;
+    t.after.modules[0].bucket -= 5;
+    t.after.modules[0].meter.had -= 5;
     assert!(exit(t));
     // More room by claiming that more came in.
     let mut t = tale(start - 10_001 * B, 10_001 * B);
@@ -587,7 +618,12 @@ fn what_sank_was_burned_or_insured() {
         id: 1,
         bucket,
         waiting: 0,
-        meter: Meter { day, had: start, left: 0, sunk },
+        meter: Meter {
+            day,
+            had: start,
+            left: 0,
+            sunk,
+        },
         exits: vec![1, 2],
     };
     t.before.issued = start;
@@ -604,7 +640,12 @@ fn what_sank_was_burned_or_insured() {
     t.flows.rewards = start;
     assert!(t.check().is_err());
     // Really burned: allowed.
-    let mut t = Tale { come: vec![], made: vec![], flows: Flows::default(), ..t };
+    let mut t = Tale {
+        come: vec![],
+        made: vec![],
+        flows: Flows::default(),
+        ..t
+    };
     t.after.notes = 0;
     t.after.burned = start;
     t.flows.modules_burned = start;

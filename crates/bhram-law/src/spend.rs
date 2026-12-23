@@ -37,7 +37,10 @@ pub(crate) fn allowed(
     };
     if let Some((owner, may)) = backup {
         let home = !matches!(tx.payload, Payload::Recover(_))
-            || tx.outputs.iter().all(|o| o.owner == owner && o.lock.is_none());
+            || tx
+                .outputs
+                .iter()
+                .all(|o| o.owner == owner && o.lock.is_none());
         return may
             && home
             && note.lock.is_none()

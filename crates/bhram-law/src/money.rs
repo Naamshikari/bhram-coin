@@ -333,9 +333,7 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
             money_in += u128::from(note.value.micro());
         }
         let outputs: u128 = tx.outputs.iter().map(|o| u128::from(o.value.micro())).sum();
-        let out = outputs
-            + u128::from(tx.fee.micro())
-            + u128::from(tx.payload.absorbs().micro());
+        let out = outputs + u128::from(tx.fee.micro()) + u128::from(tx.payload.absorbs().micro());
         match &tx.payload {
             // The bucket pays or takes the difference; the sums and the
             // meter below hold it to what it has.
@@ -345,17 +343,12 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
                     .records
                     .release(id)
                     .ok_or(Breach::FromNothing("an unknown release was paid"))?;
-                or(
-                    who.by(&r.owner),
-                    Breach::WithoutItsOwner("a bond or stake"),
-                )?;
+                or(who.by(&r.owner), Breach::WithoutItsOwner("a bond or stake"))?;
                 or(
                     money_in + u128::from(r.amount) == out,
                     Breach::FromNothing("a withdrawal"),
                 )?;
-                withdrawn = withdrawn
-                    .checked_add(r.amount)
-                    .ok_or(Breach::AboveTheCap)?;
+                withdrawn = withdrawn.checked_add(r.amount).ok_or(Breach::AboveTheCap)?;
             }
             _ => or(
                 money_in == out,
@@ -399,8 +392,7 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
     )?;
     let value = |list: &[Note]| -> u128 { list.iter().map(|n| u128::from(n.value.micro())).sum() };
     or(
-        u128::from(c.before.notes) + value(c.come)
-            == u128::from(c.after.notes) + value(c.gone),
+        u128::from(c.before.notes) + value(c.come) == u128::from(c.after.notes) + value(c.gone),
         Breach::FromNothing("the notes are not what the books say"),
     )?;
     Ok(withdrawn)

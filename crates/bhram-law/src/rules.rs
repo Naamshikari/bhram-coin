@@ -225,7 +225,10 @@ mod tests {
         let ok = |c: &RuleChange, stopped: bool| c.check(now, |_| stopped);
         let up = |id| step(Some(rule(id, 3)), rule(id, 4));
         assert_eq!(ok(&change(false, vec![up(1), up(2)]), false), Ok(()));
-        assert_eq!(ok(&change(false, vec![step(None, rule(5, 1))]), false), Ok(()));
+        assert_eq!(
+            ok(&change(false, vec![step(None, rule(5, 1))]), false),
+            Ok(())
+        );
         assert_eq!(ok(&change(true, vec![up(1)]), true), Ok(()));
         for (c, stopped) in [
             (change(false, vec![]), false),
@@ -235,10 +238,19 @@ mod tests {
             (change(true, vec![up(1)]), false),
             (change(true, vec![up(1), up(2)]), true),
             // Written over other rules; back to an older version; nothing.
-            (change(false, vec![step(Some(rule(1, 2)), rule(1, 4))]), false),
+            (
+                change(false, vec![step(Some(rule(1, 2)), rule(1, 4))]),
+                false,
+            ),
             (change(false, vec![step(None, rule(1, 4))]), false),
-            (change(false, vec![step(Some(rule(1, 3)), rule(1, 2))]), false),
-            (change(false, vec![step(Some(rule(1, 3)), rule(1, 3))]), false),
+            (
+                change(false, vec![step(Some(rule(1, 3)), rule(1, 2))]),
+                false,
+            ),
+            (
+                change(false, vec![step(Some(rule(1, 3)), rule(1, 3))]),
+                false,
+            ),
         ] {
             assert!(ok(&c, stopped).is_err(), "{c:?}");
         }
