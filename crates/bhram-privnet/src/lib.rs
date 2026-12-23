@@ -11,6 +11,10 @@
 #![forbid(unsafe_code)]
 
 mod carrier;
+/// The same file as in `bhram-rpc`; this crate has a lock file of its own.
+#[cfg(feature = "host")]
+#[path = "../../bhram-rpc/src/door.rs"]
+pub mod door;
 mod http;
 mod net;
 mod route;

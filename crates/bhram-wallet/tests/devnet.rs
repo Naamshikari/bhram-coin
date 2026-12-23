@@ -1051,8 +1051,8 @@ fn five_neighbours_finish_a_payment_without_internet() {
     d.0.borrow_mut().down = true;
     let meet = block_on(a.island_meet(n[0].id)).unwrap();
     assert_eq!(block_on(k[0].island_receive(&meet)).unwrap(), (Heard::Noted, None));
-    let asked = block_on(a.island_look(&invite)).unwrap();
-    assert_eq!((asked.amount, asked.to.as_str(), asked.digits.as_str()), (10 * B, block_on_address(&b).as_str(), sale.digits.as_str()));
+    let (asked, own) = (block_on(a.island_look(&invite)).unwrap(), b.info().unwrap().address);
+    assert_eq!((asked.amount, asked.to.as_str(), asked.digits.as_str()), (10 * B, own.as_str(), early.digits.as_str()));
     let (v, m) = block_on(a.island_pay(&invite, None)).unwrap();
     assert_eq!(v.note, n[0].id);
     assert_eq!(block_on(a.island_pay(&invite, None)).unwrap().1, m, "the same sale, the same bytes");

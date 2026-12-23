@@ -73,6 +73,11 @@ struct Only {
     /// starts the node and must not leave it behind.
     #[arg(long)]
     stop_with_stdin: bool,
+    /// For the same program: the next line of standard input is a key of 64
+    /// hexadecimal digits, and the API answers only questions marked with it.
+    /// The first line of standard output then says where the API is.
+    #[arg(long)]
+    key_stdin: bool,
 }
 impl Only {
     fn apply(&self, c: &mut Config) {
@@ -541,6 +546,11 @@ fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Re
     cfg.check()?;
     start_log(&cfg)?;
     let secrets = keys::load(dir, &pass.source()?).map_err(text)?;
+    let key = if only.key_stdin {
+        Some(bhram_rpc::door::Key::from_line(&stdin_line()?).ok_or("the key on standard input is not 64 hexadecimal digits")?)
+    } else {
+        None
+    };
     // For tests that check what a wrong clock does.
     let clock_offset_ms = std::env::var("BHRAM_TEST_CLOCK_OFFSET_MS")
         .ok()
@@ -566,8 +576,14 @@ fn run_node(dir: &Path, api: Option<SocketAddr>, only: &Only, pass: &Pass) -> Re
                 config: cfg.clone(),
                 secrets: secrets.copy(),
                 clock_offset_ms,
+                key: key.clone(),
             })
             .await?;
+            if key.is_some() {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "{}", serde_json::json!({ "api": node.api })).and_then(|()| out.flush()).map_err(text)?;
+            }
             let again = loop {
                 tokio::select! {
                     _ = &mut stop => break false,

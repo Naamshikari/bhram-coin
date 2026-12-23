@@ -5,12 +5,13 @@
 //! [`onward`] is for a node with visitors: it hands them to the node's
 //! public API on this computer.
 use crate::carrier::{Fault, State};
+use crate::door::{self, Key};
 use crate::http::{self, Reply};
 use crate::net::Privnet;
 use crate::route::Route;
 use axum::body::{to_bytes, Bytes};
 use axum::extract::{ConnectInfo, Request};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use serde::{Deserialize, Serialize};
@@ -68,9 +69,10 @@ fn told(r: Reply) -> Response {
     (status, kind, r.body).into_response()
 }
 
-/// Programs name this computer and no web site. A page in a browser
-/// always names its site when it sends, and its own host when it pretends
-/// to be local.
+/// Programs name this computer and no web site. A page names its site when
+/// it sends, but not when it only loads a picture; browsers then still say
+/// `sec-fetch-…`, which a page cannot leave out. Only a key keeps out all
+/// other programs as well.
 fn from_here(h: &HeaderMap) -> bool {
     let host = h.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
     let name = match host.strip_prefix('[').and_then(|h| h.split_once(']')) {
@@ -78,7 +80,7 @@ fn from_here(h: &HeaderMap) -> bool {
         None => host.split(':').next().unwrap_or_default(),
     };
     let local = name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok_and(|a| a.is_loopback());
-    local && !h.contains_key(header::ORIGIN)
+    local && !h.contains_key(header::ORIGIN) && !h.keys().any(|k| k.as_str().starts_with("sec-fetch-"))
 }
 
 /// Whose question it is: the address in `/v1/…/address/<address>/…`.
@@ -93,11 +95,27 @@ async fn body(req: Request) -> Result<Bytes, Response> {
         .map_err(|_| plain(StatusCode::PAYLOAD_TOO_LARGE, serde_json::json!({ "why": "too long" })))
 }
 
-/// A node's API, answered by another node over the private route.
-pub fn router(net: Privnet) -> Router {
+/// A node's API, answered by another node over the private route. With a
+/// key only for the program that has it too: whatever else on this computer
+/// asked here would share circuits with the wallet, and a mark in its
+/// question would tell the far node whose wallet that is.
+pub fn router(net: Privnet, key: Option<Key>) -> Router {
     Router::new().fallback(move |req: Request| {
-        let net = net.clone();
-        async move { answer(&net, req).await.unwrap_or_else(|r| r) }
+        let (net, key) = (net.clone(), key.clone());
+        async move {
+            let Some(key) = key else { return answer(&net, req).await.unwrap_or_else(|r| r) };
+            let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or_default();
+            let ask = req.headers().get(door::ASK).and_then(|a| a.to_str().ok()).unwrap_or_default();
+            let Some(number) = key.asked(ask, req.method().as_str(), path) else {
+                return plain(StatusCode::FORBIDDEN, serde_json::json!({ "why": "only for the program that started this one" }));
+            };
+            let (mut head, body) = answer(&net, req).await.unwrap_or_else(|r| r).into_parts();
+            let Ok(body) = to_bytes(body, usize::MAX).await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+            if let Ok(v) = HeaderValue::from_str(&key.told(&number, head.status.as_u16(), &body)) {
+                head.headers.insert(HeaderName::from_static(door::TOLD), v);
+            }
+            Response::from_parts(head, body.into())
+        }
     })
 }
 async fn answer(net: &Privnet, req: Request) -> Result<Response, Response> {
