@@ -116,7 +116,8 @@ async fn peers_exchange_votes_payments_questions_and_heights() {
         Err(NetError::TooLarge)
     ));
     a.broadcast_consensus(&vec![7; MAX_CONSENSUS]).unwrap();
-    assert_eq!(recv(&mut rb.consensus).await.bytes.len(), MAX_CONSENSUS);
+    let big = timeout(Duration::from_secs(60), rb.consensus.recv()).await;
+    assert_eq!(big.expect("the largest in time").unwrap().bytes.len(), MAX_CONSENSUS);
     // Once is enough, unless a repeat is asked for.
     assert_eq!(a.broadcast_consensus(b"vote").unwrap(), 0);
     assert_eq!(a.repeat_consensus(b"vote").unwrap(), 1);

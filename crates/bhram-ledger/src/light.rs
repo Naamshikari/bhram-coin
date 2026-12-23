@@ -11,9 +11,12 @@ use crate::state::{
 use crate::table::EntryProof;
 use crate::validators::ValidatorSet;
 use bhram_core::encoding::{put_bytes, put_list};
+use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_root, merkle_root_from_path};
 use bhram_core::{BlockHash, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash};
-use bhram_core::{Hash32, Note, Reader};
+use bhram_core::{Hash32, Note, NoteId, Reader, Tx};
+use bhram_vote::records::MarkProof;
+use bhram_vote::types::{Mark, State};
 
 /// Proof that a note exists and is unspent in one exact state. Spent
 /// notes are removed from the state, so there is nothing to prove for
@@ -141,6 +144,100 @@ impl Decode for ModuleProof {
             path: r.list(16, "path")?,
         })
     }
+}
+
+/// Proof that a record booked a payment, from the `RecordNote::body` of a
+/// final block alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookedProof {
+    /// As the record has it: without signatures if it only pays.
+    pub tx: Tx,
+    pub(crate) record: Hash32,
+    pub(crate) payments: u64,
+    pub(crate) index: u64,
+    pub(crate) path: Vec<Hash32>,
+}
+impl BookedProof {
+    pub fn verify(&self, body: &Hash32) -> Result<&Tx> {
+        let leaf = self.tx.full_hash();
+        let all = merkle_root_from_path(PAYMENTS_TREE, self.payments, self.index, &leaf, &self.path)?;
+        if body_hash(&self.record, &all) == *body {
+            Ok(&self.tx)
+        } else {
+            Err(Error::StateRootMismatch)
+        }
+    }
+}
+impl Encode for BookedProof {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.tx.encode(o);
+        self.record.encode(o);
+        self.payments.encode(o);
+        self.index.encode(o);
+        put_list(o, &self.path);
+    }
+}
+impl Decode for BookedProof {
+    const MAX_BYTES: usize = Tx::MAX_BYTES + 52 + 32 * 32;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        Ok(Self {
+            tx: Decode::decode(r)?,
+            record: Decode::decode(r)?,
+            payments: r.u64()?,
+            index: r.u64()?,
+            path: r.list(32, "path")?,
+        })
+    }
+}
+
+/// What a record says about a note, from the `RecordNote::body` of a final
+/// block alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteMark {
+    pub note: NoteId,
+    pub(crate) mark: Mark,
+    pub(crate) record: Hash32,
+    pub(crate) proof: MarkProof,
+    pub(crate) payments: Hash32,
+}
+impl NoteMark {
+    /// Does this record leave the note to nobody? Then no payment whose
+    /// last epoch it closed, or one before, can still be booked for it: a
+    /// count would have shown up in the reports.
+    pub fn is_free(&self, body: &Hash32) -> Result<bool> {
+        if body_hash(&self.record, &self.payments) != *body
+            || !self.proof.verify(&self.record, &self.note.into(), &self.mark)
+        {
+            return Err(Error::StateRootMismatch);
+        }
+        Ok(self.mark.state == State::Nothing)
+    }
+}
+impl Encode for NoteMark {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.note.encode(o);
+        self.mark.encode(o);
+        self.record.encode(o);
+        self.proof.encode(o);
+        self.payments.encode(o);
+    }
+}
+impl Decode for NoteMark {
+    const MAX_BYTES: usize = usize::MAX;
+    fn decode(r: &mut Reader<'_>) -> std::result::Result<Self, CoreError> {
+        Ok(Self {
+            note: Decode::decode(r)?,
+            mark: Decode::decode(r)?,
+            record: Decode::decode(r)?,
+            proof: Decode::decode(r)?,
+            payments: Decode::decode(r)?,
+        })
+    }
+}
+
+pub(crate) const PAYMENTS_TREE: &str = "record-payments";
+pub(crate) fn body_hash(record: &Hash32, payments: &Hash32) -> Hash32 {
+    Hash32(tagged_hash("record-body", &[&record.0, &payments.0]))
 }
 
 const HASHES_TREE: &str = "epoch-hashes";

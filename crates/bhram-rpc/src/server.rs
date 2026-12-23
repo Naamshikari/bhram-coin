@@ -274,6 +274,20 @@ async fn block_proof(State(c): Shared, Path(height): Path<String>) -> Reply<Bloc
         .map_err(|_| bad("height must be a whole number"))?;
     call(&c, move |a| a.block_proof(h)).await.map(Json)
 }
+async fn booked_proof(
+    State(c): Shared,
+    Path((height, tx)): Path<(String, String)>,
+) -> Reply<BlockProof> {
+    let h = height
+        .parse()
+        .map_err(|_| bad("height must be a whole number"))?;
+    let tx = hash(&tx, "transaction hash")?;
+    call(&c, move |a| a.booked_proof(h, tx)).await.map(Json)
+}
+async fn note_mark(State(c): Shared, Path(id): Path<String>) -> Reply<BlockProof> {
+    let id = hash(&id, "note id")?;
+    call(&c, move |a| a.note_mark(id)).await.map(Json)
+}
 async fn module_proof(
     State(c): Shared,
     Path((id, key)): Path<(String, String)>,
@@ -565,11 +579,13 @@ pub fn router(api: Arc<dyn Api>, opts: Options) -> Router {
         .route("/v1/genesis", simple!(genesis))
         .route("/v1/block/{height}", get(block))
         .route("/v1/block/{height}/proof", get(block_proof))
+        .route("/v1/block/{height}/booked/{tx}", get(booked_proof))
         .route("/v1/tx/{hash}", get(tx))
         .route("/v1/address/{addr}/notes", get(notes))
         .route("/v1/address/{addr}/history", get(history))
         .route("/v1/address/{addr}/positions", get(positions))
         .route("/v1/note/{id}/proof", get(note_proof))
+        .route("/v1/note/{id}/mark", get(note_mark))
         .route("/v1/module/{id}/record/{key}/proof", get(module_proof))
         .route("/v1/offline/address/{addr}", get(offline_account))
         .route("/v1/offline/flags", get(offline_flags))

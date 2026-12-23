@@ -7,12 +7,13 @@
 //! back to its owner, never nowhere.
 
 use crate::error::{Error, Result};
+use crate::light::{body_hash, BookedProof, NoteMark, PAYMENTS_TREE};
 use crate::params::MAX_VALIDATORS;
 use crate::state::{add, sub, Ledger, TxReceipt};
 use crate::validators::{Member, ValidatorSet};
 use bhram_core::encoding::put_list;
 use bhram_core::hash::tagged_hash;
-use bhram_core::merkle::merkle_root;
+use bhram_core::merkle::{merkle_path, merkle_root};
 use bhram_core::{
     Amount, CoreError, Decode, Encode, Hash32, Note, NoteId, OwnerCommit, Payload, PublicKeys,
     Reader, RecordNote, Tx, TxHash, TxKind, Unlock,
@@ -53,7 +54,9 @@ pub struct Voted {
     pub spends: Vec<Spend>,
     /// Who holds the rights of the notes' owner now.
     pub owner: OwnerCommit,
-    /// Signed by the backup key.
+    /// No bar holds it back: signed by the backup key, or the owner's word
+    /// against a recovery. A thief with the everyday key gains nothing by
+    /// that word: he could stop the recovery anyway.
     pub by_backup: bool,
 }
 
@@ -85,11 +88,24 @@ pub struct RecordBody {
 }
 impl RecordBody {
     pub fn hash(&self) -> Hash32 {
-        let ids: Vec<[u8; 32]> = self.payments.iter().map(Tx::full_hash).collect();
-        Hash32(tagged_hash(
-            "record-body",
-            &[&self.closing.id().0, &merkle_root("record-payments", &ids).0],
-        ))
+        body_hash(&self.closing.id(), &self.payments_root())
+    }
+    fn leaves(&self) -> Vec<[u8; 32]> {
+        self.payments.iter().map(Tx::full_hash).collect()
+    }
+    fn payments_root(&self) -> Hash32 {
+        merkle_root(PAYMENTS_TREE, &self.leaves())
+    }
+    /// For a wallet that has only the block.
+    pub fn prove(&self, id: &TxHash) -> Option<BookedProof> {
+        let at = self.payments.iter().position(|t| t.hash() == *id)?;
+        Some(BookedProof {
+            tx: self.payments.get(at)?.clone(),
+            record: self.closing.id(),
+            payments: self.payments.len() as u64,
+            index: at as u64,
+            path: merkle_path(&self.leaves(), at).ok()?,
+        })
     }
 }
 impl Encode for RecordBody {
@@ -163,6 +179,21 @@ fn bare(tx: &Tx) -> Tx {
 }
 
 impl Ledger {
+    /// What the record of `body`, one of the last three, says about a note.
+    pub fn prove_mark(&self, body: &RecordBody, note: &NoteId) -> Option<NoteMark> {
+        let (record, key) = (body.closing.number(), (*note).into());
+        Some(NoteMark {
+            note: *note,
+            mark: self.records.mark(record, &key)?,
+            record: body.closing.id(),
+            proof: self.records.prove(record, &key)?,
+            payments: body.payments_root(),
+        })
+    }
+    /// The last block with a record: it opened the epoch now running.
+    pub fn record_height(&self) -> Option<u64> {
+        (self.records.newest() > 0).then_some(self.epoch_first)
+    }
     pub fn records(&self) -> &Arc<Records> {
         &self.records
     }
@@ -215,7 +246,10 @@ impl Ledger {
             })
             .collect();
         spends.sort_unstable();
-        let by_backup = matches!(tx.payload, Payload::BackupTransfer(_) | Payload::Recover(_));
+        let by_backup = matches!(
+            tx.payload,
+            Payload::BackupTransfer(_) | Payload::Recover(_) | Payload::CancelRecovery { .. }
+        );
         Ok(Some((
             Voted {
                 spends,
@@ -244,6 +278,9 @@ impl Ledger {
             .ok_or(Error::Votes("this goes into a block, not to the vote"))?;
         if matches!(tx.payload, Payload::BackupTransfer(_)) && !self.locked() {
             return Err(Error::Emergency("backup payments need the lock"));
+        }
+        if matches!(tx.payload, Payload::CancelRecovery { .. }) && self.locked() {
+            return Err(Error::Emergency("only backup keys count now"));
         }
         if !checked {
             tx.check_signatures()?;
@@ -484,6 +521,7 @@ impl Ledger {
         &mut self,
         note: &RecordNote,
         body: &RecordBody,
+        next: &MemberList,
     ) -> Result<Vec<TxReceipt>> {
         if note.epoch != self.vote_epoch() || body.hash() != note.body {
             return Err(Error::Block("not the body of this record"));
@@ -497,8 +535,6 @@ impl Ledger {
         if !ascending || !list.is_quorum(list.weigh(&note.reporters)) {
             return Err(Error::Block("the reports are no quorum"));
         }
-        // From the state before the block, as `plan_record` had it.
-        let next = self.due_list()?;
         let mut receipts = Vec::with_capacity(body.payments.len());
         for tx in &body.payments {
             receipts.push(self.book(tx, false)?);
@@ -506,7 +542,7 @@ impl Ledger {
         Arc::make_mut(&mut self.records)
             .apply(body.closing.clone())
             .map_err(|e| Error::Record(format!("{e:?}")))?;
-        if self.records.list(note.epoch.saturating_add(2)).map(AsRef::as_ref) != Some(&next) {
+        if self.records.list(note.epoch.saturating_add(2)).map(AsRef::as_ref) != Some(next) {
             return Err(Error::Block("the record names other members"));
         }
         self.records_root = self.records.root();

@@ -711,6 +711,9 @@ impl Ledger {
         time_ms: u64,
         record: Option<(&RecordNote, &RecordBody)>,
     ) -> Result<(Vec<TxReceipt>, Option<EpochSummary>, Vec<Note>)> {
+        // From the state before the block, as `plan_record` had it: which
+        // leader chains have begun depends on the height.
+        let due = self.due_list()?;
         self.seed.get_or_insert(self.tip);
         if self.height > 0 {
             Arc::make_mut(&mut self.epoch_hashes).push(Hash32(self.tip.0));
@@ -722,7 +725,7 @@ impl Ledger {
         let Some((note, body)) = record else {
             return Ok((Vec::new(), None, self.modules_on_block()?));
         };
-        let paid = self.apply_record(note, body)?;
+        let paid = self.apply_record(note, body, &due)?;
         // On a fixed grid: a record that comes late takes nothing from the
         // next epoch. After a standstill it goes on with the next whole one.
         let g = &self.genesis;

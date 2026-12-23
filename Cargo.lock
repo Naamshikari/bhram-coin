@@ -852,6 +852,7 @@ dependencies = [
  "bhram-consensus",
  "bhram-core",
  "bhram-ledger",
+ "bhram-vote",
 ]
 
 [[package]]

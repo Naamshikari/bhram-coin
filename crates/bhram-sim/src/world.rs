@@ -1,12 +1,15 @@
 use crate::disk::{Disk, Files, Pool};
 use crate::Rng;
+use bhram_consensus::votes::Votes as Ballots;
 use bhram_consensus::wire::{Here, ProbeReply, Sealed, Votes};
-use bhram_consensus::{Config, Engine, Fatal, KeySigner, LedgerApp, Msg, Now, Output, PeerId};
+use bhram_consensus::{App, Config, Engine, Fatal, KeySigner, LedgerApp, Msg, Now, Output, PeerId};
+use bhram_consensus::{Stored, TxSource};
 use bhram_core::{
     Amount, BlockHash, Decode, Encode, Hash32, KeyPair, KeyRole, NoteId, Payload, SigPurpose, Tx,
     TxIn, TxOut, Unlock, Vote, VoteKind,
 };
-use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent};
+use bhram_ledger::{Beside, Genesis, GenesisValidator, Ledger, Parent};
+use bhram_vote::member::Disk as Copy;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -179,6 +182,8 @@ struct Instance {
     pool: Pool,
     skew: i64,
     wake: u64,
+    /// When the votes on payments are due again.
+    beat: u64,
     /// Peers this instance can talk to; twins see different halves.
     sees: Vec<bool>,
     liar: bool,
@@ -194,6 +199,8 @@ enum Event {
         msg: Arc<Msg>,
     },
     Wake(usize),
+    /// Time for the votes on payments.
+    Ballot(usize),
     Crash(usize),
     Start(usize),
     Backup(usize),
@@ -249,6 +256,8 @@ impl Default for Fixture {
     }
 }
 
+/// Between two looks at the votes on payments.
+const BALLOT_MS: u64 = 250;
 /// First height of a joiner's leader chain.
 const JOIN_HEIGHT: u64 = 72;
 
@@ -299,7 +308,6 @@ impl<'a> World<'a> {
                 })
                 .collect(),
             modules: vec![],
-            outside: 0,
         };
         let mut nodes = Vec::new();
         for i in 0..plan.n + plan.joiners + plan.followers {
@@ -332,6 +340,7 @@ impl<'a> World<'a> {
                     disk,
                     skew: r.below(2 * plan.skew_ms + 1) as i64 - plan.skew_ms as i64,
                     wake: u64::MAX,
+                    beat: 0,
                     sees: vec![],
                     liar: style == 2,
                     backups: vec![],
@@ -446,8 +455,9 @@ impl<'a> World<'a> {
         self.at(end, Event::Heal);
     }
 
-    /// Each joiner's owner draws the minimum bond from the faucet, a
-    /// second wallet draws the fee, and one transaction bonds it all.
+    /// Each joiner's owner draws the minimum bond from the faucet, a second
+    /// wallet draws the fee and pays it to him, and one transaction bonds
+    /// it all.
     fn plan_bonds(&mut self) {
         let net = self.genesis.hash();
         let hundred = Amount::from_micro(100_000_000).expect("amount");
@@ -472,6 +482,23 @@ impl<'a> World<'a> {
                     self.wanted.push(tx);
                 }
             }
+            // One payment spends the money of one owner, so the second
+            // wallet pays the first. Both are voted on.
+            let fee = Amount::from_micro(1_000_000).expect("amount");
+            let gift = TxOut {
+                value: Amount::from_micro(99_000_000).expect("amount"),
+                owner: owner.commit(),
+                lock: None,
+            };
+            let last = inputs.split_off(10);
+            let mut pay = Tx::new(net, Payload::Transfer, last, vec![gift], fee, 0);
+            pay.last_epoch = 100;
+            pay.sign(&payer).expect("sign");
+            inputs.push(TxIn {
+                note: NoteId::from_tx(&pay.hash(), 0),
+                unlock: Unlock::Key,
+            });
+            self.wanted.push(pay);
             let p = Payload::Bond {
                 validator: validator.commit(),
                 owner: owner.commit(),
@@ -481,13 +508,13 @@ impl<'a> World<'a> {
                     .public(),
             };
             let change = TxOut {
-                value: Amount::from_micro(99_000_000).expect("amount"),
-                owner: payer.commit(),
+                value: Amount::from_micro(98_000_000).expect("amount"),
+                owner: owner.commit(),
                 lock: None,
             };
-            let fee = Amount::from_micro(1_000_000).expect("amount");
             let mut tx = Tx::new(net, p, inputs, vec![change], fee, 0);
-            for k in [&validator, &owner, &payer] {
+            tx.last_epoch = 100;
+            for k in [&validator, &owner] {
                 tx.sign(k).expect("sign");
             }
             self.wanted.push(tx);
@@ -558,15 +585,19 @@ impl<'a> World<'a> {
             .find(|n| n.honest)
             .ok_or(Failure::StateDiffers)?;
         let blocks = any.disk.0.borrow().blocks[..common].to_vec();
-        for (b, _) in &blocks {
+        for b in &blocks {
+            let beside = Beside {
+                body: b.body.clone(),
+                ..Beside::default()
+            };
             replay
-                .apply_block(b, Parent::Proven)
+                .apply_block(&b.block, Parent::Proven, &beside)
                 .map_err(|_| Failure::StateDiffers)?;
         }
         replay.audit().map_err(|_| Failure::StateDiffers)?;
         for n in self.nodes.iter().filter(|n| n.honest) {
             let d = n.disk.0.borrow();
-            if d.blocks[common - 1].0.header.state_root != replay.state_root() {
+            if d.blocks[common - 1].block.header.state_root != replay.state_root() {
                 return Err(Failure::StateDiffers);
             }
             self.report.evidence += *n.pool.evidence.borrow();
@@ -634,6 +665,13 @@ impl<'a> World<'a> {
                 if let (true, Msg::Probe { nonce, .. }) = (self.nodes[to].liar, &msg) {
                     self.lie_about_place(to, from, *nonce);
                 }
+                if let Msg::Pay(g) = msg {
+                    let honest = self.nodes[from].honest;
+                    return self.ballot(to, |v, l, now| {
+                        let r = v.handle(l, now, peer(from), g);
+                        assert!(!honest || r.is_ok(), "an honest vote is refused: {r:?}");
+                    });
+                }
                 self.call(to, |e, now| e.handle(now, peer(from), msg))
             }
             Event::Wake(i) => {
@@ -642,6 +680,20 @@ impl<'a> World<'a> {
                 }
                 self.nodes[i].wake = u64::MAX;
                 self.call(i, |e, now| e.tick(now))
+            }
+            Event::Ballot(i) => {
+                if self.nodes[i].engine.is_none() || self.nodes[i].beat > self.now {
+                    return Ok(());
+                }
+                self.nodes[i].beat = self.now + BALLOT_MS;
+                self.at(self.now + BALLOT_MS, Event::Ballot(i));
+                self.ballot(i, |v, l, now| v.tick(l, now))?;
+                // A record that is due waits for the engine to look.
+                let due = self.nodes[i].engine.as_ref().is_some_and(|e| e.app.has_work());
+                if due {
+                    self.call(i, |e, now| e.tick(now))?;
+                }
+                Ok(())
             }
             Event::Crash(i) => {
                 // Half of the crashes hit in the middle of a write.
@@ -707,6 +759,14 @@ impl<'a> World<'a> {
                         continue;
                     }
                     for tx in &next {
+                        if tx.last_epoch > 0 {
+                            // Refused as long as its notes are not there.
+                            let tx = Arc::new(tx.clone());
+                            self.ballot(i, |v, l, _| {
+                                let _ = v.pay(l, tx, true);
+                            })?;
+                            continue;
+                        }
                         let known = self.nodes[i].pool.txs.borrow().contains(tx);
                         if !known {
                             self.nodes[i].pool.txs.borrow_mut().push(tx.clone());
@@ -793,7 +853,19 @@ impl<'a> World<'a> {
             _ => LedgerApp::open(&self.genesis, n.disk.clone(), n.pool.clone()),
         };
         let fail = |why: String| Failure::Stopped { node: i, why };
-        let app = app.map_err(fail)?;
+        let mut app = app.map_err(fail)?;
+        // As a node does: a key that had a seat has written something.
+        let book = n.disk.0.borrow().book.clone();
+        let sat = n.key.as_ref().is_some_and(|k| {
+            let r = app.ledger.records();
+            r.newest() > 0 && r.key_was_used(&k.commit())
+        });
+        let copy = if sat && book.is_empty() {
+            Copy::Restored
+        } else {
+            Copy::Newest
+        };
+        app.votes = Ballots::new(n.key.clone(), book, copy, &app.ledger);
         let e = Engine::new(
             app,
             n.signer.clone(),
@@ -810,7 +882,53 @@ impl<'a> World<'a> {
             )
         });
         self.nodes[i].engine = Some(e);
+        self.at(self.now + BALLOT_MS, Event::Ballot(i));
         self.call(i, |e, now| e.tick(now))
+    }
+
+    /// The votes on payments and the reports of an epoch, which run beside
+    /// the engine: takes what came, and sends only what is written.
+    fn ballot(
+        &mut self,
+        i: usize,
+        f: impl FnOnce(&mut Ballots, &Ledger, u64),
+    ) -> Result<(), Failure> {
+        let wall = self.clock(i).wall_ms;
+        let disk = self.nodes[i].disk.clone();
+        let Some(engine) = self.nodes[i].engine.as_mut() else {
+            return Ok(());
+        };
+        let app = &mut engine.app;
+        f(&mut app.votes, &app.ledger, wall);
+        let out = app.votes.take(&app.ledger);
+        if !out.write().is_empty() && disk.write_book(out.write()).is_err() {
+            return self.power_gone(i);
+        }
+        let done = out.written();
+        for proof in done.evidence {
+            let p = Payload::EchoEvidence(proof);
+            let tx = Tx::new(self.genesis.hash(), p, vec![], vec![], Amount::ZERO, 0);
+            if app.ledger.check_tx(&tx).is_ok() {
+                app.txs.add(tx);
+            }
+        }
+        for (to, g) in done.send {
+            let m = Arc::new(Msg::Pay(g));
+            for j in 0..self.nodes.len() {
+                if j != i && to.is_none_or(|p| usize::from(p[0]) == j) {
+                    self.carry(i, j, m.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn power_gone(&mut self, i: usize) -> Result<(), Failure> {
+        self.report.crashes_mid_write += 1;
+        self.crash(i);
+        let t = self.now + self.r.between(50, 10_000);
+        self.at(t, Event::Start(i));
+        Ok(())
     }
 
     fn call(
@@ -831,11 +949,7 @@ impl<'a> World<'a> {
         let out = match out {
             Ok(o) => o,
             Err(_) if self.nodes[i].disk.0.borrow().blown => {
-                self.report.crashes_mid_write += 1;
-                self.crash(i);
-                let t = self.now + self.r.between(50, 10_000);
-                self.at(t, Event::Start(i));
-                return Ok(());
+                return self.power_gone(i);
             }
             Err(_) if !self.nodes[i].honest => {
                 // A cheater's copy may well meet its own contradictions.
@@ -864,10 +978,12 @@ impl<'a> World<'a> {
                         }
                         if self.report.finals.last().is_none_or(|f| f.0 < height) {
                             let d = self.nodes[i].disk.0.borrow();
-                            let txs = &d.blocks[height as usize - 1].0.txs;
+                            let txs = &d.blocks[height as usize - 1].block.txs;
                             self.report.finals.push((height, self.now, txs.len()));
                             if !self.wanted.is_empty() {
-                                let done: Vec<_> = txs.iter().map(Tx::hash).collect();
+                                let body = d.blocks[height as usize - 1].body.iter();
+                                let booked = body.flat_map(|b| &b.payments);
+                                let done: Vec<_> = txs.iter().chain(booked).map(Tx::hash).collect();
                                 self.wanted.retain(|t| !done.contains(&t.hash()));
                             }
                         }
@@ -1078,8 +1194,8 @@ impl<'a> World<'a> {
         // A block that breaks the rules, or a time far off.
         let known = self.nodes[i].disk.0.borrow().blocks.last().cloned();
         let before = self.nodes[i].disk.0.borrow().blocks.len().checked_sub(2);
-        let parent = before.and_then(|k| self.nodes[i].disk.0.borrow().blocks[k].1.clone());
-        if let Some((b, Some(c))) = known {
+        let parent = before.and_then(|k| self.nodes[i].disk.0.borrow().blocks[k].commit.clone());
+        if let Some(Stored { block: b, commit: Some(c), body }) = known {
             let mut bad = (*b).clone();
             match self.r.below(3) {
                 0 => bad.header.state_root = Hash32([1; 32]),
@@ -1108,7 +1224,7 @@ impl<'a> World<'a> {
             cert.height = bad.header.height;
             lies.push(Msg::Blocks {
                 tip: u64::MAX,
-                blocks: vec![(Arc::new(bad), Some(cert))],
+                blocks: vec![Stored { block: Arc::new(bad), body, commit: Some(cert) }],
             });
         }
         // What cannot be written as bytes cannot be sent.

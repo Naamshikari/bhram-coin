@@ -16,6 +16,6 @@ bhram-vm = { path = "../bhram-vm" }
 
 [dev-dependencies]
 bhram-core = { path = "../bhram-core" }
-bhram-ledger = { path = "../bhram-ledger" }
+bhram-ledger = { path = "../bhram-ledger", features = ["testkit"] }
 bhram-lang = { path = "../bhram-lang" }
 proptest = "=1.12.0"

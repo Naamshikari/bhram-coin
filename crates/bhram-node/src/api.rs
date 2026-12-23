@@ -106,6 +106,10 @@ impl NodeApi {
             .ok_or(ApiError::NotFound("block"))?;
         Ok((Stored::read(&b.block).map_err(broken)?.0, b))
     }
+    fn record_body(&self, h: u64) -> ApiResult<Option<std::sync::Arc<bhram_ledger::RecordBody>>> {
+        let b = self.0.store.block(h).map_err(broken)?.ok_or(ApiError::NotFound("block"))?;
+        Ok(Stored::read(&b.block).map_err(broken)?.1)
+    }
     fn detail(&self, h: u64, i: u32) -> ApiResult<Detail> {
         self.0
             .store
@@ -277,7 +281,7 @@ impl Api for NodeApi {
                 .collect(),
             signers: c.iter().flat_map(|c| &c.sigs).map(|s| s.validator.to_string()).collect(),
             round: c.as_ref().map_or(0, |c| c.round),
-            raw: hex::encode(&stored.block),
+            raw: hex::encode(b.to_bytes()),
             commit: stored.commit.map(hex::encode),
         })
     }
@@ -519,6 +523,31 @@ impl Api for NodeApi {
             id: NoteId(id).to_string(),
             height: l.height(),
             state_root: l.state_root().to_string(),
+            raw: hex::encode(p.to_bytes()),
+        })
+    }
+
+    fn booked_proof(&self, height: u64, tx: [u8; 32]) -> ApiResult<BlockProof> {
+        let p = self
+            .record_body(height)?
+            .and_then(|b| b.prove(&bhram_core::TxHash(tx)))
+            .ok_or(ApiError::NotFound("payment in the record of this block"))?;
+        Ok(BlockProof {
+            height,
+            raw: hex::encode(p.to_bytes()),
+        })
+    }
+
+    fn note_mark(&self, id: [u8; 32]) -> ApiResult<BlockProof> {
+        let l = self.0.ledger();
+        let none = ApiError::NotFound("record");
+        let Some(height) = l.record_height() else {
+            return Err(none);
+        };
+        let body = self.record_body(height)?.ok_or(ApiError::Internal)?;
+        let p = l.prove_mark(&body, &NoteId(id)).ok_or(none)?;
+        Ok(BlockProof {
+            height,
             raw: hex::encode(p.to_bytes()),
         })
     }

@@ -157,7 +157,8 @@ fn shield_pay_unshield_in_blocks() {
     assert_eq!(refused.len(), 1);
     let mut block = block.unwrap();
     block.txs.push(b);
-    assert!(c.ledger.apply_block(&block, Parent::Signed(c.sigs().as_ref())).is_err());
+    let (sigs, beside) = (c.sigs(), c.built.borrow().clone());
+    assert!(c.ledger.apply_block(&block, Parent::Signed(sigs.as_ref()), &beside).is_err());
     assert_eq!(c.ledger.state_root(), root);
     assert!(matches!(pay.payload, Payload::Module { .. }));
 }

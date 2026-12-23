@@ -19,5 +19,6 @@ bhram-core = { path = "../bhram-core", default-features = false }
 bhram-ledger = { path = "../bhram-ledger", default-features = false }
 
 [dev-dependencies]
+bhram-ledger = { path = "../bhram-ledger", features = ["testkit"] }
 proptest = "=1.12.0"
 stateright = "=0.31.0"

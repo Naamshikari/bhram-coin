@@ -2,18 +2,20 @@
 //! in the middle of anything the node does.
 
 use crate::Rng;
+use bhram_consensus::votes::BookEntry;
 use bhram_consensus::wal::WalStore;
-use bhram_consensus::{BlockStore, TxSource};
-use bhram_core::{Block, Commit, Tx, TxHash};
+use bhram_consensus::{BlockStore, Stored, TxSource};
+use bhram_core::{Block, Tx, TxHash};
 use bhram_ledger::{Ledger, Receipt};
 use std::cell::RefCell;
 use std::io;
 use std::rc::Rc;
-use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Files {
-    pub blocks: Vec<(Arc<Block>, Option<Commit>)>,
+    pub blocks: Vec<Stored>,
+    /// What the vote key wrote before it signed.
+    pub book: Vec<BookEntry>,
     /// Drop old commits as a node does, only much sooner.
     pub prunes: bool,
     /// State after the last block, so a restart need not replay all.
@@ -33,6 +35,7 @@ impl Default for Disk {
     fn default() -> Self {
         Self::from(Files {
             blocks: vec![],
+            book: vec![],
             prunes: false,
             ledger: None,
             wal: vec![],
@@ -69,6 +72,12 @@ impl Disk {
         f.wal.extend(tail);
         f.fuse = None;
         f.blown = false;
+    }
+    /// The book of votes, durable when it returns.
+    pub fn write_book(&self, new: &[BookEntry]) -> io::Result<()> {
+        self.step()?;
+        self.0.borrow_mut().book.extend_from_slice(new);
+        Ok(())
     }
     /// Counts one operation. `Err` means the power went just before it.
     fn step(&self) -> io::Result<()> {
@@ -116,24 +125,24 @@ impl BlockStore for Disk {
     fn height(&self) -> u64 {
         self.0.borrow().blocks.len() as u64
     }
-    fn load(&self, height: u64) -> Option<(Arc<Block>, Option<Commit>)> {
+    fn load(&self, height: u64) -> Option<Stored> {
         self.0
             .borrow()
             .blocks
             .get(height.checked_sub(1)? as usize)
             .cloned()
     }
-    fn save(&mut self, b: &Block, c: Option<&Commit>) -> Result<(), String> {
+    fn save(&mut self, b: &Stored) -> Result<(), String> {
         self.step().map_err(|e| e.to_string())?;
         let mut f = self.0.borrow_mut();
-        assert_eq!(b.header.height, f.blocks.len() as u64 + 1);
-        f.blocks.push((Arc::new(b.clone()), c.cloned()));
+        assert_eq!(b.block.header.height, f.blocks.len() as u64 + 1);
+        f.blocks.push(b.clone());
         if f.prunes {
             // One in eight stays, and the last of every set.
             if let Some(at) = f.blocks.len().checked_sub(6).filter(|at| *at > 0) {
-                let set = |i: usize| f.blocks[i].0.header.next_validators;
+                let set = |i: usize| f.blocks[i].block.header.next_validators;
                 if (at + 1) % 8 != 0 && set(at) == set(at - 1) {
-                    f.blocks[at].1 = None;
+                    f.blocks[at].commit = None;
                 }
             }
         }

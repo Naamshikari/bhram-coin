@@ -33,7 +33,7 @@ pub mod validators;
 pub use emergency::{Emergency, LockAsk, LockProof, LockRecord};
 pub use error::{Error, Result};
 pub use genesis::{Genesis, GenesisValidator};
-pub use light::{verify_headers, BlockProof, ModuleProof, NoteProof};
+pub use light::{verify_headers, BlockProof, BookedProof, ModuleProof, NoteMark, NoteProof};
 pub use module::{Module, ModuleId, ModuleVersion};
 pub use paid::{evidence_bytes, only_pays, record_bytes, Beside, RecordBody, Voted, MAX_RECORD_BYTES, RETURNED};
 pub use outlook::{BondOutlook, NextMinimum};

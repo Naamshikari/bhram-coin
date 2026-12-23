@@ -36,5 +36,6 @@ minicbor = { version = "=2.3.1", default-features = false, features = ["alloc"] 
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
+bhram-ledger = { path = "../bhram-ledger", features = ["testkit"] }
 serde_json = "1"
 proptest = "=1.12.0"

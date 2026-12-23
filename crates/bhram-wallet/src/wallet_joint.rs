@@ -200,8 +200,8 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
             // The payer's notes; they say when it has happened.
             let inputs = r.tx.inputs.iter().map(|i| Id(i.note.0)).chain(r.run.notes.iter().map(|n| Id(n.0))).collect();
             st.payments.push(Payment { id, draft: format!("joint-{id}"), action, inputs, input_total: 0, change: 0, fee: v.fee, raw,
-                created_ms: now, base_height: st.synced_height, valid_until: 0, private: false, joint: Some(joint), status: Status::Pending,
-                sends: 0, last_send_ms: 0, node_said: None });
+                created_ms: now, base_height: st.synced_height, valid_until: 0, last_epoch: r.tx.last_epoch, private: false, joint: Some(joint), status: Status::Pending,
+                sends: 0, last_send_ms: 0, out: false, node_said: None });
         }
         if let Err(e) = self.save().await {
             // Not on disk, so it must not be sent.

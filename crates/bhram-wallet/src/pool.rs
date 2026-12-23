@@ -99,7 +99,7 @@ impl Pool {
     /// Private notes by nullifier, the one-time id a payment uses up.
     pub fn notes(&self) -> Vec<NoteFact> {
         self.wallet.notes().map(|n| NoteFact { id: Id(n.nullifier), value: n.secret.value, height: 0, lock: None,
-            owner: None, proven: true }).collect()
+            owner: None, proven: true, version: 0 }).collect()
     }
 
     /// For keys made after `record` was read: nothing earlier can be
@@ -178,7 +178,7 @@ impl Pool {
 
     /// A payment out of private notes, proof included. Slow.
     pub fn sign(&self, notes: &[NoteFact], to: &Dest<'_>, value: u64, fee: u64, valid_until: u64) -> Result<Signed> {
-        let terms = Terms { network: self.genesis, fee: amount(fee)?, valid_until };
+        let terms = Terms { network: self.genesis, fee: amount(fee)?, valid_until, last_epoch: 0 };
         let ids: Vec<[u8; 32]> = notes.iter().map(|n| n.id.0).collect();
         let entropy = Zeroizing::new(random::<32>()?);
         let private = |to: &PoolAddress| self.wallet.transfer(&self.key, &terms, to, amount(value)?, &ids, &entropy).map_err(pool);
@@ -197,10 +197,10 @@ impl Pool {
 
 /// Move public notes into the pool, to this wallet's own private address.
 /// The owner still has to sign.
-pub fn shield(key: &SpendingKey, genesis: GenesisHash, inputs: Vec<TxIn>, change: Vec<TxOut>,
-    value: u64, fee: u64, valid_until: u64) -> Result<Tx> {
-    let terms = Terms { network: genesis, fee: amount(fee)?, valid_until };
-    bhram_private::shield(key, &terms, inputs, change, &key.address(), amount(value)?, &random()?).map_err(pool)
+pub fn shield(key: &SpendingKey, genesis: GenesisHash, inputs: Vec<TxIn>, versions: Vec<u32>, change: Vec<TxOut>,
+    value: u64, fee: u64, life: crate::model::Life) -> Result<Tx> {
+    let terms = Terms { network: genesis, fee: amount(fee)?, valid_until: life.valid_until, last_epoch: life.last_epoch };
+    bhram_private::shield(key, &terms, inputs, versions, change, &key.address(), amount(value)?, &random()?).map_err(pool)
 }
 
 /// Our own work, read back with the rules every node uses.

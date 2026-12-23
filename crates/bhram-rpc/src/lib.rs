@@ -73,6 +73,10 @@ pub trait Api: Send + Sync + 'static {
     fn positions(&self, address: &str) -> ApiResult<Positions>;
     fn note_proof(&self, id: [u8; 32]) -> ApiResult<NoteProof>;
     fn block_proof(&self, height: u64) -> ApiResult<BlockProof>;
+    /// A payment that the record in this block booked.
+    fn booked_proof(&self, height: u64, tx: [u8; 32]) -> ApiResult<BlockProof>;
+    /// What the newest record says about a note; `height` is its block.
+    fn note_mark(&self, id: [u8; 32]) -> ApiResult<BlockProof>;
     fn module_proof(&self, module: u8, key: [u8; 32]) -> ApiResult<ModuleProof>;
     fn offline_account(&self, address: &str) -> ApiResult<OfflineAccount>;
     /// `after` is a key from an earlier answer.

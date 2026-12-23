@@ -14,3 +14,4 @@ workspace = true
 bhram-core = { path = "../bhram-core" }
 bhram-ledger = { path = "../bhram-ledger" }
 bhram-consensus = { path = "../bhram-consensus" }
+bhram-vote = { path = "../bhram-vote" }

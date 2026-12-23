@@ -2,7 +2,7 @@
 //! the HTTP format, against an in-process chain that a test can corrupt.
 use bhram_core::*;
 use bhram_core::keys::KeyRole;
-use bhram_ledger::{Genesis, GenesisValidator, Ledger, Parent, ValidatorSet};
+use bhram_ledger::{testkit, Beside, Genesis, GenesisValidator, Ledger, Parent, RecordBody, ValidatorSet};
 use bhram_wallet::bhram::{secret_hash, shared_parse, Bhram};
 use bhram_wallet::host::{Clock, Expect, Node, Reply, Slot, Storage, StorageError, Swap, Unreachable};
 use bhram_wallet::model::{Action, Id, PositionKind, Status, Template, Unlock as How};
@@ -24,7 +24,11 @@ const EPOCH_MS: u64 = 60_000;
 
 type Tamper = Box<dyn Fn(&str, Value) -> Value>;
 struct Net {
-    ledger: Ledger, genesis: Genesis, keys: Vec<KeyPair>, now: u64,
+    ledger: Ledger, genesis: Genesis, keys: Vec<std::sync::Arc<KeyPair>>, now: u64,
+    /// What each block's record booked.
+    bodies: Vec<Option<std::sync::Arc<RecordBody>>>,
+    /// Payments wait for the record instead of the next block.
+    by_record: bool,
     blocks: Vec<(Block, Commit)>, sets: Vec<ValidatorSet>, pool: Vec<Tx>,
     receipts: Vec<bhram_ledger::Receipt>, tamper: Option<Tamper>, down: bool,
     /// Drops the signatures of old blocks where nobody needs them.
@@ -52,12 +56,12 @@ struct Dev(Rc<RefCell<Net>>);
 
 impl Dev {
     fn new(validators: u8) -> Self {
-        let keys: Vec<KeyPair> = (0..validators).map(|i| KeyPair::from_seed(&[100 + i; 32], KeyRole::Validator).unwrap()).collect();
-        let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), outside: 0, time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
+        let keys: Vec<std::sync::Arc<KeyPair>> = (0..validators).map(|i| KeyPair::from_seed(&[100 + i; 32], KeyRole::Validator).unwrap().into()).collect();
+        let genesis = Genesis { modules: modules().iter().map(|m| bhram_ledger::ModuleVersion::of(m.as_ref())).collect(), time_ms: 1_800_000_000_000, epoch_ms: EPOCH_MS, validators: keys.iter()
             .map(|k| GenesisValidator { keys: k.public().clone(), chain: *leads(k, 1, 1).public(), owner: k.commit() }).collect() };
         let ledger = Ledger::genesis_with(&genesis, modules()).unwrap();
         let sets = vec![(*ledger.validators_at(1).unwrap()).clone()];
-        Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, blocks: vec![], sets,
+        Self(Rc::new(RefCell::new(Net { now: genesis.time_ms, ledger, genesis, keys, bodies: vec![], by_record: false, blocks: vec![], sets,
             pool: vec![], receipts: vec![], tamper: None, down: false, prune: false, refuse: false, watch_flags: vec![] })))
     }
     fn genesis_hash(&self) -> GenesisHash { self.0.borrow().ledger.genesis_hash() }
@@ -65,13 +69,19 @@ impl Dev {
     fn mine_after(&self, ms: u64) {
         let mut n = self.0.borrow_mut();
         n.now += ms;
-        let pool = std::mem::take(&mut n.pool);
+        let mut pool = std::mem::take(&mut n.pool);
+        let over = n.now >= n.ledger.epoch_ends_ms();
+        let mut later = vec![];
+        if n.by_record { (later, pool) = pool.into_iter().partition(|t| t.last_epoch > 0); }
+        let mut beside = if over { testkit::close(&n.ledger, &n.keys, &later) } else { Beside::default() };
+        if !over { n.pool = later; }
+        beside.counts = testkit::counts(&n.ledger, &n.keys, &pool);
         let (last, sigs) = n.blocks.last().map(|b| b.1.split()).unzip();
         let proposer = n.sets.last().unwrap().proposer(&n.ledger.genesis_hash(), n.ledger.height() + 1, 0).id;
         let c = n.ledger.leader_chain(&proposer).unwrap();
         let reveal = leads(n.keys.iter().find(|k| k.commit() == proposer).unwrap(), c.number, c.first_height)
             .reveal(n.ledger.height() + 1).unwrap();
-        let (b, _) = n.ledger.build_block(n.now, proposer, reveal, None, last, &pool).unwrap();
+        let (b, _) = n.ledger.build_block(n.now, proposer, reveal, last, &pool, &beside).unwrap();
         let Some(b) = b else { return };
         let h = b.header.height;
         let set = n.sets.last().unwrap().clone();
@@ -79,7 +89,8 @@ impl Dev {
         let votes: Vec<Vote> = n.keys.iter().filter(|k| set.get(&k.commit()).is_some())
             .map(|k| Vote::sign(k, &g, VoteKind::Precommit, h, 0, Some(b.hash()), None).unwrap()).collect();
         let c = Commit::from_votes(h, 0, b.hash(), votes).unwrap();
-        let r = n.ledger.apply_block(&b, Parent::Signed(sigs.as_ref())).unwrap();
+        let r = n.ledger.apply_block(&b, Parent::Signed(sigs.as_ref()), &beside).unwrap();
+        n.bodies.push(r.body.clone());
         let next = (*n.ledger.validators_at(h + 1).unwrap()).clone();
         n.receipts.push(r);
         n.sets.push(next);
@@ -104,10 +115,10 @@ impl Net {
         let (p, q) = path.split_once('?').unwrap_or((path, ""));
         let q: BTreeMap<&str, &str> = q.split('&').filter_map(|x| x.split_once('=')).collect();
         let note = |n: &Note| json!({ "id": n.id.to_string(), "owner": Address(n.owner).to_string(),
-            "value": n.value.micro().to_string(), "lock": n.lock.as_ref().map(|l| json!({ "kind": "x", "raw": hx(l) })) });
+            "value": n.value.micro().to_string(), "version": l.records().current(&n.id.into()).version, "lock": n.lock.as_ref().map(|l| json!({ "kind": "x", "raw": hx(l) })) });
         let limit: usize = q.get("limit").map_or(50, |l| l.parse().unwrap());
         Some(match p.split('/').skip(2).collect::<Vec<_>>().as_slice() {
-            ["status"] => json!({ "genesis": l.genesis_hash().to_string(), "height": l.height(), "block_time_ms": l.time_ms() }),
+            ["status"] => json!({ "genesis": l.genesis_hash().to_string(), "height": l.height(), "block_time_ms": l.time_ms(), "vote_epoch": l.vote_epoch() }),
             ["genesis"] => json!({ "raw": hx(&self.genesis) }),
             ["block", h] => { let (b, c) = self.blocks.get(h.parse::<usize>().ok()?.checked_sub(1)?)?; let at = b.header.height;
                 let keep = !self.prune || l.epoch_of(at).is_none() || b.header.next_validators != self.sets[at as usize - 1].hash();
@@ -117,6 +128,17 @@ impl Net {
                 let e = l.epoch_of(h)?;
                 let hashes: Vec<BlockHash> = self.blocks[e.first_height as usize - 1..].iter().take(e.blocks as usize).map(|(b, _)| b.hash()).collect();
                 json!({ "height": l.height(), "raw": hx(&l.prove_block(h, &hashes)?) })
+            }
+            ["block", h, "booked", id] => {
+                let b = self.bodies.get(h.parse::<usize>().ok()?.checked_sub(1)?)?.as_ref()?;
+                let id = TxHash(bhram_core::hash::from_hex(id, 32).ok()?.try_into().ok()?);
+                json!({ "height": h.parse::<u64>().ok()?, "raw": hx(&b.prove(&id)?) })
+            }
+            ["note", id, "mark"] => {
+                let h = l.record_height()?;
+                let b = self.bodies[h as usize - 1].as_ref()?;
+                let id = NoteId(bhram_core::hash::from_hex(id, 32).ok()?.try_into().ok()?);
+                json!({ "height": h, "raw": hx(&l.prove_mark(b, &id)?) })
             }
             ["validators"] => json!({ "raw": hx(self.sets.get(q["height"].parse::<usize>().ok()? - 1)?) }),
             ["address", a, "notes"] => {
@@ -137,10 +159,13 @@ impl Net {
                         items.push((r.height, 100_000 + i, json!({ "kind": "module_payout", "id": n.id.to_string(), "height": r.height })));
                     }
                     for (i, t) in r.txs.iter().enumerate() {
-                        let signer = b.txs[i].signer_commits().contains(&me);
+                        let signer = b.txs.get(i).is_some_and(|t| t.signer_commits().contains(&me));
                         if signer || t.spent.iter().chain(&t.created).any(|n| n.owner == me) {
                             items.push((r.height, i, json!({ "kind": "tx", "id": t.hash.to_string(), "height": r.height })));
                         }
+                    }
+                    for (i, t) in r.paid.iter().enumerate().filter(|(_, t)| t.spent.iter().chain(&t.created).any(|n| n.owner == me)) {
+                        items.push((r.height, 50_000 + i, json!({ "kind": "tx", "id": t.hash.to_string(), "height": r.height })));
                     }
                 }
                 items.reverse();
@@ -340,6 +365,62 @@ fn faucet_pay_stake_and_back() {
     d.0.borrow().ledger.audit().unwrap();
 }
 
+/// Payments that wait for the record of the epoch, one that never leaves
+/// this device, and one whose action has become impossible by then.
+#[test]
+fn payments_in_a_record_come_with_a_proof_and_lapse_only_with_one() {
+    let d = Dev::new(4);
+    let ((mut a, aa), (mut b, bb)) = (wallet(&d), wallet(&d));
+    for _ in 0..4 { act(&mut a, &d, Action::Faucet { amount: 50 * B }); }
+    act(&mut a, &d, Action::Stake { amount: 20 * B });
+    d.0.borrow_mut().by_record = true;
+    let go = |a: &mut W, x: Action| { let p = block_on(a.prepare(x)).unwrap(); block_on(a.confirm(&p.draft)).unwrap() };
+    let x = go(&mut a, send(&bb, 30 * B));
+    assert!(x.last_epoch > 0 && x.valid_until == 0);
+    d.mine();
+    sync(&mut a);
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Pending);
+    // Others have it, so a second payment of the same notes is refused.
+    assert!(matches!(block_on(a.prepare(Action::Cancel { payment: x.id })), Err(WalletError::NotAllowed(_))));
+    d.epochs(2);
+    // A node cannot pass off something else as booked.
+    d.tamper(|p, mut v| { if p.contains("/booked/") { let r = v["raw"].as_str().unwrap().replace("00", "01"); v["raw"] = json!(r); } v });
+    assert!(block_on(a.sync()).is_err());
+    d.honest();
+    sync(&mut a);
+    sync(&mut b);
+    assert!(matches!(a.payment(x.id).unwrap().status, Status::Final { .. }));
+    assert_eq!((b.balance().unwrap().available, a.balance().unwrap().available), (30 * B, truth(&d, &aa)));
+
+    // Asked for twice: the second can only fail, and its money comes back.
+    let s = a.positions().unwrap()[0].id;
+    let (one, two) = (go(&mut a, Action::Unstake { position: s }), go(&mut a, Action::Unstake { position: s }));
+    assert_ne!(one.id, two.id);
+    d.epochs(2);
+    sync(&mut a);
+    let kinds: Vec<String> = a.history(0, 9).unwrap().iter().filter(|t| t.id == one.id || t.id == two.id).map(|t| t.kind.clone()).collect();
+    assert_eq!(kinds.iter().filter(|k| *k == "came_back").count(), 1, "{kinds:?}");
+    assert_eq!(a.balance().unwrap().available, truth(&d, &aa));
+
+    // It never arrives anywhere. Until its last epoch is over it may; then
+    // the record proves that nobody voted for it.
+    let before = a.balance().unwrap().available;
+    d.0.borrow_mut().refuse = true;
+    let x = go(&mut a, send(&bb, B));
+    d.epochs(20);
+    sync(&mut a);
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Pending);
+    d.epochs(10);
+    d.tamper(|p, mut v| { if p == "/v1/status" { v["vote_epoch"] = json!(1); } v });
+    sync(&mut a);
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Pending);
+    d.honest();
+    sync(&mut a);
+    assert_eq!(a.payment(x.id).unwrap().status, Status::Refused { by: None });
+    assert!(a.balance().unwrap().available >= before);
+    d.0.borrow().ledger.audit().unwrap();
+}
+
 #[test]
 fn the_four_locks_on_the_real_ledger() {
     let d = Dev::new(1);
@@ -453,7 +534,7 @@ fn bonding_a_validator_and_following_the_new_set() {
     // What a node does with the exported seed.
     let seed = block_on(a.reveal_validator_seed(PW)).unwrap();
     let seed: [u8; 32] = bhram_core::hash::from_hex(&seed, 32).unwrap().try_into().unwrap();
-    d.0.borrow_mut().keys.push(KeyPair::from_seed(&seed, KeyRole::Validator).unwrap());
+    d.0.borrow_mut().keys.push(KeyPair::from_seed(&seed, KeyRole::Validator).unwrap().into());
     // Its leader chain counts from the first block after the last one that
     // could have held the bond (plus the ledger's wait), and two epochs on.
     let first = a.positions().unwrap().iter().find_map(|p| p.leads).unwrap().1;
@@ -1655,7 +1736,7 @@ fn a_joint_transaction_is_bound_and_ends() {
     bare.signers.clear();
     assert!(block_on(cold.joint_sign(&joint::to_text(&bare))).is_err());
 
-    // It can be given up like any payment.
+    // Never sent, so it can be given up.
     let p = block_on(me.prepare(Action::Cancel { payment: x.id })).unwrap();
     block_on(me.confirm(&p.draft)).unwrap();
     d.mine();
@@ -1672,9 +1753,14 @@ fn a_joint_transaction_is_bound_and_ends() {
     sync(&mut me);
     assert_eq!(me.payment(x.id).unwrap().status, Status::Pending);
     d.mine_after(120_000);
+    sync(&mut cold);
     assert!(block_on(cold.joint_sign(&t)).is_err() && block_on(cold.joint_send(&full)).is_err());
     let r = d.0.borrow().ledger.check_tx(&joint::from_text(&full).unwrap());
     assert!(r.is_err(), "{r:?}");
+    // Its money is free once nobody can vote for it any more.
+    sync(&mut me);
+    assert_eq!(me.payment(x.id).unwrap().status, Status::Pending);
+    d.epochs(150);
     sync(&mut me);
     assert_eq!((me.payment(x.id).unwrap().status, me.balance().unwrap().pending), (Status::Refused { by: None }, 0));
     assert_eq!(me.balance().unwrap().available, truth(&d, &a));

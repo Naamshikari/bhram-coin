@@ -627,9 +627,16 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
     c.block(gap, &[]);
     assert_eq!(c.ledger.epoch(), 1);
     let gap = HEARTBEAT_MS;
-    let (b, refused) = c.build(gap, &[stale]);
-    assert!(b.is_some());
-    assert_eq!(refused.len(), 1, "refused in the opening block");
+    // It was final by votes, so the block takes it; the answer is too late
+    // and the value comes back.
+    let (b, refused) = c.build(gap, std::slice::from_ref(&stale));
+    assert!(refused.is_empty());
+    let mut d = Chain { ledger: c.ledger.clone(), ..Chain::new(1, EPOCH) };
+    d.blocks = c.blocks.clone();
+    d.built.replace(c.built.borrow().clone());
+    let r = d.push(b.unwrap());
+    assert_eq!(r.txs[0].returned, Some(Error::Duty("another epoch")));
+    c.build(gap, &[]);
     let mut other = Vec::new();
     for extra in 0..6 {
         let l = &mut c.ledger.clone();

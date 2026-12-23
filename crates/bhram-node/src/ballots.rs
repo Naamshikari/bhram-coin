@@ -50,8 +50,9 @@ impl<S: WalStore> Book<S> {
                 let all: Option<Vec<_>> =
                     r.iter().map(|b| BookEntry::from_bytes(b).ok()).collect();
                 match all {
-                    Some(all) => (all, Disk::Newest),
-                    None => (Vec::new(), Disk::Restored),
+                    // A key that had a seat has written something.
+                    Some(all) if !(sat && all.is_empty()) => (all, Disk::Newest),
+                    _ => (Vec::new(), Disk::Restored),
                 }
             }
             _ if sat => (Vec::new(), Disk::Restored),

@@ -38,6 +38,7 @@ zeroize = { version = "1", features = ["derive"] }
 bhram-counter = { path = "../bhram-counter" }
 
 [dev-dependencies]
+bhram-ledger = { path = "../bhram-ledger", features = ["testkit"] }
 bhram-private = { path = "../bhram-private", features = ["ledger"] }
 pollster = "0.4"
 proptest = "1"

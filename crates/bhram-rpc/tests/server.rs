@@ -23,6 +23,7 @@ impl Api for Fake {
             block: "b".into(),
             block_time_ms: 1,
             state_root: "r".into(),
+            vote_epoch: 1,
             epoch: 0,
             peers: 0,
             claimed_height: 0,
@@ -82,6 +83,12 @@ impl Api for Fake {
     }
     fn block_proof(&self, height: u64) -> ApiResult<BlockProof> {
         Ok(BlockProof { height, raw: String::new() })
+    }
+    fn booked_proof(&self, height: u64, _: [u8; 32]) -> ApiResult<BlockProof> {
+        Ok(BlockProof { height, raw: String::new() })
+    }
+    fn note_mark(&self, _: [u8; 32]) -> ApiResult<BlockProof> {
+        Err(ApiError::NotFound("record"))
     }
     fn module_proof(&self, id: u8, key: [u8; 32]) -> ApiResult<ModuleProof> {
         match (id, key) {
@@ -237,6 +244,8 @@ async fn answers_and_errors_have_the_documented_shape() {
         ("/v1/validators?height=7", 503, "UNAVAILABLE"),
         ("/v1/validators?height=x", 400, "BAD_REQUEST"),
         ("/v1/note/00/proof", 400, "BAD_REQUEST"),
+        ("/v1/note/00/mark", 400, "BAD_REQUEST"),
+        ("/v1/block/1/booked/00", 400, "BAD_REQUEST"),
         ("/v1/module/2/record/ab/proof", 400, "BAD_REQUEST"),
         ("/v1/module/offline/record/ab/proof", 400, "BAD_REQUEST"),
         ("/v1/offline/flags?limit=201", 400, "BAD_REQUEST"),

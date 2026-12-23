@@ -84,15 +84,17 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         plain.retain(|n| n.lock.is_none() && n.value > fee);
         plain.sort_by_key(|n| (n.value, n.id));
         let ids: Vec<Id> = plain.iter().take(MAX_LOOK).map(|n| n.id).collect();
-        let Some(note) = self.chain.prove_notes(&mut trust, &from, &ids).await?.into_iter().find(|n| n.value > fee && n.lock.is_none())
+        let Some(mut note) = self.chain.prove_notes(&mut trust, &from, &ids).await?.into_iter().find(|n| n.value > fee && n.lock.is_none())
             else { return no("that wallet has no ordinary money to pay the fee; send it a little first") };
+        note.version = plain.iter().find(|n| n.id == note.id).map_or(0, |n| n.version);
+        let vote = self.vote_epoch().await?;
         let same_as_pending = self.open_session()?.state.payments.iter().rev()
             .find(|p| p.status == Status::Pending && p.action == action).map(|p| p.id);
         let change = note.value.checked_sub(fee).ok_or(WalletError::Internal("change"))?;
         let preview = Preview { draft: hex::encode(random::<16>()?), amount: 0, fee, total: 0, receives: 0, change,
             notes_used: 1, call: None, same_as_pending, action: action.clone() };
         self.keep_draft(&preview.draft, Draft { action, order: None, private: false, notes: vec![note], extra: None, claims: vec![],
-            change, fee, income: 0, turn: 0, leads: None, lost: Some(lost), base, at: now, deposit: 0 });
+            change, fee, income: 0, turn: 0, leads: None, lost: Some(lost), base, vote, at: now, deposit: 0 });
         Ok(preview)
     }
 

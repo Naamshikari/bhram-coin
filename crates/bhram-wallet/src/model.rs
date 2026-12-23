@@ -184,7 +184,11 @@ pub struct NoteFact {
     /// True: seen in a certified transaction, or proven against the state
     /// of a certified block. False: only the node says so; never spent.
     #[serde(default = "yes")] pub proven: bool,
+    /// How often it was held and set free again; a payment names it. The
+    /// node says so: a wrong one only makes the payment void.
+    #[serde(default, skip_serializing_if = "none")] pub version: u32,
 }
+fn none(v: &u32) -> bool { *v == 0 }
 fn yes() -> bool { true }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,12 +282,12 @@ pub trait Protocol {
     /// with the same id.
     fn sign(&self, keys: &Self::Keys, plan: &Plan<'_>) -> Result<Signed>;
     /// A contract call before anybody signed it, to ask what it would do.
-    fn unsigned(&self, _me: &str, _notes: &[NoteFact], _change: u64, _order: &Order, _valid_until: u64) -> Result<Vec<u8>> {
+    fn unsigned(&self, _me: &str, _notes: &[NoteFact], _change: u64, _order: &Order, _life: Life) -> Result<Vec<u8>> {
         Err(WalletError::NotAllowed("this network has no contracts".into()))
     }
     /// Start handing over the wallet of `lost` to this one. `note`: a plain
     /// note of that wallet; it pays the fee, the rest goes back to it.
-    fn recover(&self, _keys: &Self::Keys, _lost: &Secret, _note: &NoteFact, _fee: u64, _valid_until: u64) -> Result<Signed> {
+    fn recover(&self, _keys: &Self::Keys, _lost: &Secret, _note: &NoteFact, _fee: u64, _life: Life) -> Result<Signed> {
         Err(WalletError::NotAllowed("this network has no recovery".into()))
     }
 }
@@ -302,8 +306,7 @@ pub struct Plan<'a> {
     pub leads: Option<(u32, u64)>,
     /// Addresses whose rights this wallet holds after a recovery.
     pub heir_of: &'a [String],
-    /// Last block that may contain it.
-    pub valid_until: u64,
+    pub life: Life,
     /// A module call, and this device's key if it has to sign too.
     pub call: Option<&'a ModuleCall>,
     pub device: Option<&'a bhram_core::KeyPair>,
@@ -311,6 +314,12 @@ pub struct Plan<'a> {
     /// A contract call or publication.
     pub order: Option<&'a Order>,
 }
+
+/// How long a transaction may still happen. One that spends ordinary notes
+/// is voted on and names its last vote epoch; any other waits for a block
+/// and names the last one that may contain it. 0: none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Life { pub valid_until: u64, pub last_epoch: u64 }
 
 /// Input for a ledger module and the money that goes with it.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -357,6 +366,12 @@ pub trait Chain {
     /// Read every block after `from` up to `to`. True only if all of them
     /// were checked and none contains the transaction.
     async fn absent(&self, trust: &mut String, id: Id, from: u64, to: u64) -> Result<bool>;
+    /// The epoch in which payments are voted on now, says the node. None:
+    /// every payment waits for a block.
+    async fn vote_epoch(&self) -> Result<Option<u64>> { Ok(None) }
+    /// True only if it is proven that no payment of this note of `payer`
+    /// whose last vote epoch is `last` can still happen.
+    async fn lapsed(&self, _trust: &mut String, _payer: &str, _note: Id, _last: u64) -> Result<bool> { Ok(false) }
     async fn submit(&self, bytes: &[u8]) -> Submitted;
     /// Is this address passing to another one? Proven either way, also
     /// that it is not. An error means: nobody knows.
@@ -441,6 +456,8 @@ pub struct Payment {
     /// (0: no limit).
     pub base_height: u64,
     pub valid_until: u64,
+    /// The last epoch in which it may be voted for. 0: it is not voted on.
+    #[serde(default)] pub last_epoch: u64,
     /// Paid with private notes; `inputs` are their one-time ids.
     #[serde(default)] pub private: bool,
     /// Set if another wallet signs it too.
@@ -448,6 +465,8 @@ pub struct Payment {
     #[serde(flatten)] pub status: Status,
     pub sends: u32,
     pub last_send_ms: u64,
+    /// A node took it, or gave no answer: others may have it by now.
+    #[serde(default)] pub out: bool,
     /// The node's last complaint. Information for the person, not a state.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub node_said: Option<String>,
 }
@@ -463,6 +482,9 @@ pub struct Joint {
     pub waits: bool,
 }
 
+/// Kind of a transaction that was final, but what it asked for had become
+/// impossible: the money came back, less the fee.
+pub const CAME_BACK: &str = "came_back";
 /// Kind of the transaction with which this wallet takes another one over.
 pub const TAKES: &str = "recovery_started";
 
@@ -485,6 +507,8 @@ pub struct State {
     /// Oldest first.
     pub history: Vec<TxFact>,
     pub synced_height: u64,
+    /// For dating payments when the node is out of reach.
+    #[serde(default)] pub vote_epoch: Option<u64>,
     pub synced_ms: u64,
     pub trust: String,
     /// Other addresses whose locked notes may concern this wallet.
@@ -545,6 +569,7 @@ impl State {
             self.positions = other.positions;
             self.history = other.history;
             self.synced_height = other.synced_height;
+            self.vote_epoch = other.vote_epoch;
             self.synced_ms = other.synced_ms;
             self.trust = other.trust;
             self.chain_ms = other.chain_ms;
@@ -568,6 +593,7 @@ impl State {
                     m.joint = p.joint;
                 }
                 m.sends = m.sends.max(p.sends);
+                m.out |= p.out;
                 m.last_send_ms = m.last_send_ms.max(p.last_send_ms);
             }
             None => self.payments.push(p),

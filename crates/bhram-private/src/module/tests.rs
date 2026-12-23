@@ -119,7 +119,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     lie::during(|| {
         assert!(c
             .ledger
-            .apply_block(&with_pay, Parent::Signed(parent.as_ref()))
+            .apply_block(&with_pay, Parent::Signed(parent.as_ref()), &c.built.borrow())
             .is_err());
         c.block(MIN_BLOCK_MS, &txs[..2]);
     });

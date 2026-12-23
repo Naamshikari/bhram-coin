@@ -70,9 +70,12 @@ const LOOK_AROUND: Duration = Duration::from_secs(60);
 const BAN: Duration = Duration::from_secs(30 * 60);
 const MAX_BANS: usize = 4096;
 const MAX_HANDSHAKES: usize = 64;
-/// Bytes of one peer's messages waiting for the node at any time.
-const PEER_BUDGET: usize = MAX_CONSENSUS;
-const _: () = assert!(PEER_BUDGET >= MAX_CONSENSUS && PEER_BUDGET >= MAX_TX);
+/// Bytes of one peer's payments waiting for the node at any time.
+const PEER_BUDGET: usize = 5 * 1024 * 1024;
+/// The same for votes and blocks, apart, so that neither holds up the
+/// other. One block with the body of its record needs all of it.
+const CONSENSUS_BUDGET: usize = MAX_CONSENSUS;
+const _: () = assert!(PEER_BUDGET >= MAX_TX);
 /// Smallest cost of a message, so tiny ones cannot flood the queues.
 const MIN_COST: usize = 64 * 1024;
 const SEEN: usize = 32 * 1024;
@@ -1016,11 +1019,10 @@ async fn run_peer(net: Arc<Shared>, link: Arc<dyn Link>, inbound: bool, ip: Opti
     tracing::info!(peer = %id.fmt_short(), inbound, "peer connected");
     net.changed.notify_waiters();
     let started = Instant::now();
-    let budget = Arc::new(Semaphore::new(PEER_BUDGET));
     let end = tokio::select! {
         r = send_consensus(link.as_ref(), queues.consensus) => r,
         r = send_gossip(&net, link.as_ref(), queues.gossip) => r,
-        r = receive(&net, link.as_ref(), budget) => r,
+        r = receive(&net, link.as_ref()) => r,
         r = answer(&net, link.as_ref()) => r,
         _ = link.closed() => Err(ReadFail::Closed),
     };
@@ -1094,7 +1096,7 @@ async fn send_gossip(
     }
 }
 
-async fn receive(net: &Arc<Shared>, link: &dyn Link, budget: Arc<Semaphore>) -> LinkEnd {
+async fn receive(net: &Arc<Shared>, link: &dyn Link) -> LinkEnd {
     // The peer must open its two streams promptly.
     let first = timeout(HANDSHAKE, take_stream(link))
         .await
@@ -1107,8 +1109,8 @@ async fn receive(net: &Arc<Shared>, link: &dyn Link, budget: Arc<Semaphore>) -> 
     }
     let id = link.peer();
     tokio::select! {
-        r = read_stream(net, id, first, budget.clone()) => r,
-        r = read_stream(net, id, second, budget) => r,
+        r = read_stream(net, id, first) => r,
+        r = read_stream(net, id, second) => r,
     }
 }
 async fn take_stream(link: &dyn Link) -> Result<(u8, Reader), ReadFail> {
@@ -1124,16 +1126,16 @@ async fn read_stream(
     net: &Arc<Shared>,
     from: PeerId,
     (stream, mut r): (u8, Reader),
-    budget: Arc<Semaphore>,
 ) -> LinkEnd {
-    let (mut count, mut size) = if stream == wire::STREAM_CONSENSUS {
-        (Bucket::new(1000, 4000), Bucket::new(8 << 20, 16 << 20))
+    let (mut count, mut size, most) = if stream == wire::STREAM_CONSENSUS {
+        (Bucket::new(1000, 4000), Bucket::new(8 << 20, 16 << 20), CONSENSUS_BUDGET)
     } else {
-        (Bucket::new(500, 2000), Bucket::new(4 << 20, 8 << 20))
+        (Bucket::new(500, 2000), Bucket::new(4 << 20, 8 << 20), PEER_BUDGET)
     };
+    let budget = Arc::new(Semaphore::new(most));
     loop {
         let (kind, len) = wire::read_header(&mut r, stream).await?;
-        let cost = u32::try_from(len.clamp(MIN_COST, PEER_BUDGET)).unwrap_or(u32::MAX);
+        let cost = u32::try_from(len.clamp(MIN_COST, most)).unwrap_or(u32::MAX);
         let permit = budget
             .clone()
             .acquire_many_owned(cost)

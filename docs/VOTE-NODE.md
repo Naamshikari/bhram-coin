@@ -170,6 +170,15 @@ Record 0 is empty; `L_1` and `L_2` are the validators of the genesis file with e
 
 A wallet takes `version` from the note, sets last epoch = present + 144, writes, sends, waits for `final`. A light wallet does not believe `final`: it checks the count with `bhram-vote` against lists that follow from the genesis file.
 
+### What the wallet does with it (built 23 Dec)
+
+- A payment of ordinary notes names its last vote epoch (four hours ahead, a day if another wallet signs too) and the version of each note. Locked, private and free transactions wait for a block and name the last one, as before.
+- A payment that a record booked stands in no block. `/v1/block/{height}/booked/{tx}` gives it with a path to the hash in the block (`BookedProof`), so the wallet still believes no node. Such a payment comes without signatures, so the history of the one who was paid does not say who paid. **Open.**
+- "It can no longer happen" is proven, not believed: `/v1/note/{id}/mark` shows that the record of a later epoch leaves the note to nobody (`NoteMark`), and the note is still in the state after it. Only then its money is free again.
+- A payment cannot be cancelled once a node has it: a second payment of the same notes can hold both for a week (rule W1). One that no node took, or that still waits for a signature here, can.
+- An action that had become impossible is shown as `came_back`, with the note that brought the value back.
+- **Not built:** the wallet shows a payment as final when a block or record has it, up to ten minutes after the votes made it final. For less it has to check the count itself.
+
 ## 11. Gate before the old path is deleted
 Several engines in one process, simulated clock and disk, real signatures:
 1 pay, final, no block made. 2 two of seven off. 3 three off: nothing final, nothing lost, final after they return. 4 no blocks for three epochs, payments go on. 5 one note signed twice: at most one final, held, free after a shortened week, spent in version 1. 6 crash between writing and sending. 7 old disk: no second vote. 8 members change each epoch while a cheater signs twice at each boundary. 9 ten payments in a chain within one epoch. 10 bond with a fresh note. 11 supply after each record. 12 a latecomer reaches the same state root. 13 recovery and lock against running votes.
@@ -213,4 +222,7 @@ Reports as counts: yes, C1 only. Reports outside the block: yes, if nobody votes
 
 | The node program: vote book, voting thread, pool, API, own wallet; blocks stored with bodies | `bhram-node/src/{ballots,core,app,shared,api,bonding}.rs` (compiles, not run) |
 
-Not built: wallet, simulator, tests of the other crates on records; sending only what changed in a vote; `Have`; region counters.
+| Wallet: dating, versions, proofs of booked and of lapsed payments | `bhram-wallet/src/{wallet,node,bhram}.rs`, `bhram-ledger/src/light.rs` (compiles, not run) |
+| Simulator: every node runs the driver beside the engine, its book on the simulated disk | `bhram-sim/src/{world,disk}.rs` (compiles, not run) |
+
+Not built: the wallet's own check of a count; sending only what changed in a vote; `Have`; region counters.

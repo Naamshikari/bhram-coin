@@ -53,6 +53,14 @@ fn owner(address: &str) -> Result<OwnerCommit> {
 }
 fn text(c: OwnerCommit) -> String { Address(c).to_string() }
 
+fn versions(notes: &[NoteFact]) -> Vec<u32> { notes.iter().map(|n| n.version).collect() }
+fn dated(mut tx: Tx, notes: &[NoteFact], life: Life) -> Tx {
+    tx.valid_until = life.valid_until;
+    tx.last_epoch = life.last_epoch;
+    if life.last_epoch > 0 { tx.set_versions(versions(notes)); }
+    tx
+}
+
 /// The open wallet's signing keys.
 pub struct Keys { wallet: KeyPair, validator: KeyPair, pool: SpendingKey }
 
@@ -174,10 +182,7 @@ impl Bhram {
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },
             Action::Bond { amount: a } => {
-                // A new validator's chain starts after the last block that
-                // may still contain this transaction, plus the ledger's wait.
-                let (number, first) = p.leads.unwrap_or((0, p.valid_until
-                    .saturating_add(bhram_ledger::params::CHAIN_LEAD_HEIGHTS).saturating_add(1)));
+                let (number, first) = p.leads.ok_or(WalletError::Internal("no leader chain"))?;
                 Payload::Bond { validator: validator.commit(), owner: me, amount: amount(*a)?,
                     chain: *validator.leader_chain(number, first).public() }
             }
@@ -202,7 +207,7 @@ impl Bhram {
             }
         };
         if p.change > 0 { outputs.push(plain(p.change, me)?); }
-        Ok(Tx::new(self.genesis, payload, inputs, outputs, amount(p.fee)?, p.valid_until))
+        Ok(dated(Tx::new(self.genesis, payload, inputs, outputs, amount(p.fee)?, 0), p.notes, p.life))
     }
 
     /// The unlock for the input, and what stays locked.
@@ -221,10 +226,11 @@ impl Bhram {
     // ---- multi-key payments ----
 
     /// Start spending a shared note: everything goes to `to`, minus the fee.
-    fn ordered(&self, me: OwnerCommit, notes: &[NoteFact], change: u64, o: &Order, valid_until: u64) -> Result<Tx> {
+    fn ordered(&self, me: OwnerCommit, notes: &[NoteFact], change: u64, o: &Order, life: Life) -> Result<Tx> {
         let inputs = notes.iter().map(|n| TxIn { note: NoteId(n.id.0), unlock: bhram_core::Unlock::Key }).collect();
         let out = if change > 0 { vec![TxOut { value: amount(change)?, owner: me, lock: None }] } else { Vec::new() };
-        Ok(Tx::new(self.genesis, Payload::Module { kind: o.kind, body: o.body.clone() }, inputs, out, amount(o.fee)?, valid_until))
+        let tx = Tx::new(self.genesis, Payload::Module { kind: o.kind, body: o.body.clone() }, inputs, out, amount(o.fee)?, 0);
+        Ok(dated(tx, notes, life))
     }
 
     pub fn shared_start(&self, keys: &Keys, note: &NoteFact, to: &str) -> Result<String> {
@@ -307,8 +313,8 @@ impl Protocol for Bhram {
             pool: SpendingKey::from_mnemonic(&mnemonic(secret)?, "", 0) })
     }
     fn offline(&self) -> Option<GenesisHash> { Some(self.genesis) }
-    fn unsigned(&self, me: &str, notes: &[NoteFact], change: u64, order: &Order, valid_until: u64) -> Result<Vec<u8>> {
-        Ok(self.ordered(owner(me)?, notes, change, order, valid_until)?.to_bytes())
+    fn unsigned(&self, me: &str, notes: &[NoteFact], change: u64, order: &Order, life: Life) -> Result<Vec<u8>> {
+        Ok(self.ordered(owner(me)?, notes, change, order, life)?.to_bytes())
     }
     fn pool(&self, keys: &Keys, saved: &crate::pool::PoolState) -> Option<crate::pool::Pool> {
         Some(crate::pool::Pool::open(keys.pool.clone(), self.genesis, saved))
@@ -390,14 +396,15 @@ impl Protocol for Bhram {
         }
     }
 
-    fn recover(&self, keys: &Keys, lost: &Secret, note: &NoteFact, fee: u64, valid_until: u64) -> Result<Signed> {
+    fn recover(&self, keys: &Keys, lost: &Secret, note: &NoteFact, fee: u64, life: Life) -> Result<Signed> {
         let words = mnemonic(lost)?;
         let bad = |_| WalletError::Internal("keys");
         let normal = KeyPair::from_mnemonic(&words, "", KeyRole::Wallet, 0).map_err(bad)?.public().normal_hash();
         let backup = BackupKeyPair::from_mnemonic(&words, "", KeyRole::Wallet, 0).map_err(bad)?;
         let back = note.value.checked_sub(fee).filter(|v| *v > 0).ok_or(WalletError::Internal("fee over note"))?;
         let mut tx = Tx::recover(self.genesis, normal, &backup, keys.wallet.commit(),
-            vec![TxIn { note: NoteId(note.id.0), unlock: bhram_core::Unlock::Key }], amount(back)?, amount(fee)?, valid_until).map_err(core)?;
+            vec![TxIn { note: NoteId(note.id.0), unlock: bhram_core::Unlock::Key }], amount(back)?, amount(fee)?,
+            life.last_epoch, vec![note.version]).map_err(core)?;
         tx.sign(&keys.wallet).map_err(core)?;
         tx.check(&self.genesis).map_err(core)?;
         Ok(Signed { id: Id(tx.hash().0), bytes: tx.to_bytes() })
@@ -419,7 +426,7 @@ impl Protocol for Bhram {
             into_pool = *v;
             // An ordinary payment of the change alone has the right inputs.
             let t = self.build(k.commit(), &keys.validator, &Plan { action: &Action::Combine {}, ..*p })?;
-            crate::pool::shield(&keys.pool, self.genesis, t.inputs, t.outputs, *v, p.fee, p.valid_until)?
+            crate::pool::shield(&keys.pool, self.genesis, t.inputs, versions(p.notes), t.outputs, *v, p.fee, p.life)?
         } else if let Some(call) = p.call {
             (into_pool, freed) = (call.deposit, call.release);
             let mut out = Vec::new();
@@ -427,10 +434,10 @@ impl Protocol for Bhram {
                 if v > 0 { out.push(TxOut { value: amount(v)?, owner: k.commit(), lock: None }); }
             }
             let inputs = p.notes.iter().map(|n| TxIn { note: NoteId(n.id.0), unlock: bhram_core::Unlock::Key }).collect();
-            Tx::new(self.genesis, Payload::Module { kind: call.kind, body: call.body.clone() }, inputs, out, amount(p.fee)?, p.valid_until)
+            dated(Tx::new(self.genesis, Payload::Module { kind: call.kind, body: call.body.clone() }, inputs, out, amount(p.fee)?, 0), p.notes, p.life)
         } else if let Some(o) = p.order {
             into_pool = o.deposit;
-            self.ordered(k.commit(), p.notes, p.change, o, p.valid_until)?
+            self.ordered(k.commit(), p.notes, p.change, o, p.life)?
         } else { self.build(k.commit(), &keys.validator, p)? };
         tx.sign(k).map_err(core)?;
         if matches!(p.action, Action::Bond { .. }) { tx.sign(&keys.validator).map_err(core)?; }
@@ -468,10 +475,10 @@ mod tests {
         (b, s, me, other)
     }
     fn note(v: u64) -> NoteFact {
-        NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true }
+        NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true, version: 0 }
     }
     fn plan<'a>(a: &'a Action, notes: &'a [NoteFact], change: u64) -> Plan<'a> {
-        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
+        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, life: Life { valid_until: 99, last_epoch: 0 }, leads: Some((0, 132)), heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
     }
 
     #[test]
@@ -492,6 +499,12 @@ mod tests {
             let x = b.sign(&s, &plan(&a, &notes, 110_000 - 1_000 - out)).unwrap();
             let tx = Tx::from_bytes(&x.bytes).unwrap();
             assert_eq!((tx.hash().0, tx.valid_until), (x.id.0, 99), "{a:?}");
+            // The same for the vote: it names the epoch and the versions.
+            let old = [NoteFact { version: 2, ..note(50_000) }, note(60_000)];
+            let life = Life { valid_until: 0, last_epoch: 7 };
+            let x = b.sign(&s, &Plan { life, ..plan(&a, &old, 110_000 - 1_000 - out) }).unwrap();
+            let tx = Tx::from_bytes(&x.bytes).unwrap();
+            assert_eq!((tx.valid_until, tx.last_epoch, tx.version(0), tx.version(1)), (0, 7, 2, 0), "{a:?}");
             // Wrong change is caught before anything leaves the wallet.
             assert!(b.sign(&s, &plan(&a, &notes, 110_000 - 1_001 - out)).is_err());
         }

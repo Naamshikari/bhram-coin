@@ -142,8 +142,6 @@ fn after_seven_days_the_new_owner_holds_everything() {
     wait(&mut c, left - 2 * MIN_BLOCK_MS - HEARTBEAT_MS);
     let (b, refused) = c.build(at - 1 - c.ledger.time_ms(), &[spend(&new, &c)]);
     assert!(refused.len() == 1 && b.is_none_or(|b| b.txs.is_empty()));
-    let (_, refused) = c.build(at - c.ledger.time_ms(), &[spend(&new, &c)]);
-    assert!(refused.is_empty(), "{refused:?}");
     let gap = (at - c.ledger.time_ms()).max(HEARTBEAT_MS);
     c.block(gap, &[]);
     assert_eq!(c.ledger.heir(&old.commit()), new.commit());

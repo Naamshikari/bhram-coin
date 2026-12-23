@@ -3,7 +3,7 @@
 //! money. Uses no stored data and no network.
 use crate::bhram::{keys, Bhram};
 use crate::error::{Result, WalletError};
-use crate::model::{Action, Id, NoteFact, Plan, Protocol};
+use crate::model::{Action, Id, Life, NoteFact, Plan, Protocol};
 use crate::request::PaymentRequest;
 use crate::vault::Vault;
 use crate::words::{random, Secret};
@@ -30,16 +30,16 @@ pub fn run() -> Result<Vec<&'static str>> {
     need(keys(&s, KeyRole::Validator)?.commit() != keys(&s, KeyRole::Wallet)?.commit(), "separate keys")?;
     done.push("address");
 
-    let note = NoteFact { id: Id([1; 32]), value: 5_000_000, height: 1, lock: None, owner: None, proven: true };
+    let note = NoteFact { id: Id([1; 32]), value: 5_000_000, height: 1, lock: None, owner: None, proven: true, version: 0 };
     let action = Action::Send { to: me.clone(), amount: 1_000_000, note: None };
     let fee = b.fee(&action, 1, true)?;
     let change = note.value.checked_sub(fee).and_then(|v| v.checked_sub(1_000_000)).ok_or(WalletError::Internal("fee"))?;
     let notes = [note];
     let signed = b.sign(&b.unlock(&s)?, &Plan { action: &action, notes: &notes, extra: None, change, fee, income: 0, turn: 0, leads: None, order: None, heir_of: &[],
-        valid_until: 9, call: None, device: None, now_ms: 1 })?;
+        life: Life { valid_until: 0, last_epoch: 9 }, call: None, device: None, now_ms: 1 })?;
     let mut tx = Tx::from_bytes(&signed.bytes).map_err(|_| WalletError::Internal("transaction"))?;
     need(tx.hash().0 == signed.id.0 && tx.check_signatures().is_ok(), "signatures")?;
-    tx.valid_until = 10;
+    tx.last_epoch = 10;
     need(tx.check_signatures().is_err(), "a changed transaction is noticed")?;
     done.push("signatures");
 

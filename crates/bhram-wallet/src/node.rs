@@ -7,7 +7,7 @@ use crate::model::*;
 use crate::pool::{self, FeedItem, Record};
 use crate::bhram::Bhram;
 use bhram_core::{Address, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Payload, Tx, TxKind};
-use bhram_ledger::{Genesis, ModuleId, ModuleProof, NoteProof, RecoveryProof, ValidatorSet};
+use bhram_ledger::{only_pays, BookedProof, Genesis, ModuleId, ModuleProof, NoteMark, NoteProof, RecoveryProof, ValidatorSet, RETURNED};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -32,7 +32,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::Onc
 #[derive(Deserialize)] struct ChangeJ { account: String, asset: Id, units: String }
 #[derive(Deserialize)] struct ErrBody { error: ErrInfo }
 #[derive(Deserialize)] struct ErrInfo { code: String, message: String }
-#[derive(Deserialize)] struct StatusJ { genesis: String, height: u64, block_time_ms: u64 }
+#[derive(Deserialize)] struct StatusJ { genesis: String, height: u64, block_time_ms: u64, vote_epoch: u64 }
 #[derive(Deserialize)] struct RawJ { raw: String }
 #[derive(Deserialize)] struct BlockJ { raw: String, #[serde(default)] commit: Option<String> }
 #[derive(Deserialize)] struct ProofJ { height: u64, raw: String }
@@ -42,7 +42,7 @@ pub struct HttpChain<N> { node: N, genesis: GenesisHash, modules: std::sync::Onc
 #[derive(Deserialize)] struct FeedJ { items: Vec<FeedItemJ> }
 #[derive(Deserialize)] struct FeedItemJ { height: u64, time_ms: u64, tx: Id, raw: String }
 #[derive(Deserialize)] struct NotesJ { height: u64, notes: Vec<NoteJ>, next: Option<String> }
-#[derive(Deserialize)] struct NoteJ { id: Id, value: Micro, lock: Option<RawJ> }
+#[derive(Deserialize)] struct NoteJ { id: Id, value: Micro, #[serde(default)] version: u32, lock: Option<RawJ> }
 #[derive(Deserialize)] struct HistoryJ { items: Vec<ItemJ>, next: Option<String> }
 #[derive(Deserialize)] struct ItemJ { kind: String, id: Id, height: u64 }
 #[derive(Deserialize)] struct PositionsJ { positions: Vec<PositionJ>, faucet_turns: u64 }
@@ -142,7 +142,7 @@ impl<N: Node> HttpChain<N> {
         let (used, contracts) = crate::programs::traces(tx);
         spent.extend(used);
         let mut created: Vec<NoteFact> = tx.output_notes().into_iter().filter(|n| n.owner == me)
-            .map(|n| NoteFact { id: Id(n.id.0), value: n.value.micro(), height, owner: None, proven: true,
+            .map(|n| NoteFact { id: Id(n.id.0), value: n.value.micro(), height, owner: None, proven: true, version: 0,
                 lock: n.lock.map(|l| hex::encode(l.to_bytes())) }).collect();
         match &tx.payload {
             Payload::Withdraw { id } => spent.push(Id(id.0)),
@@ -150,7 +150,7 @@ impl<N: Node> HttpChain<N> {
                 spent.push(Bhram::faucet_claim(to, *nonce));
                 if *to == me {
                     created.push(NoteFact { id: Id(bhram_core::NoteId::from_tx(&hash, 0).0), value: amount.micro(),
-                        height, owner: None, proven: true, lock: None });
+                        height, owner: None, proven: true, version: 0, lock: None });
                 }
             }
             _ => {}
@@ -239,21 +239,47 @@ impl<N: Node> Chain for HttpChain<N> {
         let mut out = Vec::new();
         for (height, ids) in payouts { out.extend(self.payouts(trust, address, height, &ids).await?); }
         let mut l = Light::load(self.genesis, trust);
-        for (height, ids) in at {
+        // Final by votes, but what they ask for besides paying can have
+        // failed: (id, note that brings the money back, its value).
+        let mut acts = Vec::new();
+        for (height, mut ids) in at {
             let b = l.block(self, height).await?;
-            let mut found = 0usize;
+            ids.sort();
+            ids.dedup();
+            let mut take = |tx: &Tx| {
+                out.push(self.facts(tx, me, height, b.header.time_ms));
+                if tx.last_epoch > 0 && !only_pays(tx) && tx.signer_commits().contains(&me) {
+                    let hash = tx.hash();
+                    let back = tx.total_out().map_or(0, |t| t.micro()).saturating_sub(tx.fee.micro());
+                    acts.push((Id(hash.0), Id(bhram_core::NoteId::from_tx(&hash, RETURNED).0), back));
+                }
+            };
             for tx in &b.txs {
                 let id = Id(tx.hash().0);
                 if !ids.contains(&id) { continue; }
-                found = found.saturating_add(1);
-                out.push(self.facts(tx, me, height, b.header.time_ms));
+                ids.retain(|i| *i != id);
+                take(tx);
             }
-            let mut ids = ids;
-            ids.sort();
-            ids.dedup();
-            if found < ids.len() { return Err(bad("a transaction that is not in its block")); }
+            // The others were booked by the record in this block.
+            for id in ids {
+                let Some(note) = &b.record else { return Err(bad("a transaction that is not in its block")) };
+                let p: ProofJ = self.get(&format!("/v1/block/{height}/booked/{id}")).await?;
+                let p = BookedProof::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("a proof that cannot be read"))?;
+                let tx = p.verify(&note.body).map_err(|_| bad("a proof that proves nothing"))?;
+                if tx.hash().0 != id.0 { return Err(bad("another transaction than asked for")); }
+                take(tx);
+            }
         }
         *trust = l.save();
+        for (id, note, value) in acts {
+            let there = self.prove_notes(trust, address, &[note]).await?;
+            let spent = out.iter().any(|t| t.spent.contains(&note));
+            if there.is_empty() && !spent { continue; }
+            for t in out.iter_mut().filter(|t| t.id == id) {
+                t.kind = crate::model::CAME_BACK.into();
+                t.created = if there.is_empty() { vec![NoteFact { id: note, value, height: t.height, lock: None, owner: None, proven: true, version: 0 }] } else { there.clone() };
+            }
+        }
         // Stable: in a block, modules pay before the transactions.
         out.sort_by_key(|t| t.height);
         Ok(out)
@@ -265,7 +291,7 @@ impl<N: Node> Chain for HttpChain<N> {
             let q = after.map(|a| format!("&after={a}")).unwrap_or_default();
             let n: NotesJ = self.get(&format!("/v1/address/{address}/notes?limit={PAGE}{q}")).await?;
             out.extend(n.notes.into_iter().map(|x| NoteFact { id: x.id, value: x.value.0, height: n.height,
-                lock: x.lock.map(|l| l.raw), owner: None, proven: false }));
+                lock: x.lock.map(|l| l.raw), owner: None, proven: false, version: x.version }));
             if out.len() > MAX_ITEMS { return Err(bad("an endless list of notes")); }
             let Some(next) = n.next else { return Ok(out) };
             let next: Id = next.parse().map_err(|()| bad("an unreadable list of notes"))?;
@@ -297,7 +323,7 @@ impl<N: Node> Chain for HttpChain<N> {
             let Ok(proof) = NoteProof::from_bytes(&unhex(&p.raw)?) else { continue };
             let Ok(n) = proof.verify(&root) else { continue };
             if n.id.0 != id.0 || n.owner != owner { continue; }
-            out.push(NoteFact { id: *id, value: n.value.micro(), height: p.height, owner: None, proven: true,
+            out.push(NoteFact { id: *id, value: n.value.micro(), height: p.height, owner: None, proven: true, version: 0,
                 lock: n.lock.as_ref().map(|l| hex::encode(l.to_bytes())) });
         }
         *trust = l.save();
@@ -317,6 +343,24 @@ impl<N: Node> Chain for HttpChain<N> {
         l.walk(self, from, to, |b| seen |= b.txs.iter().any(|t| t.hash().0 == id.0)).await?;
         *trust = l.save();
         Ok(!seen)
+    }
+
+    async fn vote_epoch(&self) -> Result<Option<u64>> {
+        Ok(Some(self.get::<StatusJ>("/v1/status").await?.vote_epoch))
+    }
+
+    async fn lapsed(&self, trust: &mut String, payer: &str, note: Id, last: u64) -> Result<bool> {
+        let p: ProofJ = self.get(&format!("/v1/note/{note}/mark")).await?;
+        let mut l = Light::load(self.genesis, trust);
+        let b = l.block(self, p.height).await?;
+        *trust = l.save();
+        // One record more than needed: the reports of the last epoch are
+        // surely in it.
+        let Some(r) = b.record.filter(|r| r.epoch > last) else { return Ok(false) };
+        let m = NoteMark::from_bytes(&unhex(&p.raw)?).map_err(|_| bad("a proof that cannot be read"))?;
+        if m.note.0 != note.0 || !m.is_free(&r.body).map_err(|_| bad("a proof that proves nothing"))? { return Ok(false); }
+        // Still there after that record, so nothing has spent it.
+        Ok(self.prove_notes(trust, payer, &[note]).await?.iter().any(|n| n.height >= p.height))
     }
 
     async fn submit(&self, bytes: &[u8]) -> Submitted {

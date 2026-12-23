@@ -130,17 +130,17 @@ impl Chain for ToyChain {
             .map(|(i, t)| TxFact { id: t.id(), height: i as u64 + 1, time_ms: 0, kind: "transfer".into(),
                 spent: t.spends.clone(), received: 0, sent: 0, private_received: 0, private_sent: 0,
                 created: t.pays.iter().enumerate().filter(|(_, p)| p.0 == a && p.1 > 0).map(|(n, p)| NoteFact {
-                    id: h(&[&t.id().0, &[n as u8]]), value: p.1, height: i as u64 + 1, lock: None, owner: None, proven: true }).collect(), fee: t.fee, contracts: vec![], with: vec![] }).collect())
+                    id: h(&[&t.id().0, &[n as u8]]), value: p.1, height: i as u64 + 1, lock: None, owner: None, proven: true, version: 0 }).collect(), fee: t.fee, contracts: vec![], with: vec![] }).collect())
     }
     async fn reported_notes(&self, a: &str) -> Result<Vec<NoteFact>> {
         Ok(self.0.ledger.borrow().coins.iter().filter(|(_, c)| c.owner == a)
             .chain(self.0.fake.borrow().iter())
-            .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None, owner: None, proven: true }).collect())
+            .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None, owner: None, proven: true, version: 0 }).collect())
     }
     async fn prove_notes(&self, _: &mut String, a: &str, ids: &[Id]) -> Result<Vec<NoteFact>> {
         // Only what the ledger really has can be proven.
         Ok(self.0.ledger.borrow().coins.iter().filter(|(id, c)| c.owner == a && ids.contains(id))
-            .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None, owner: None, proven: true }).collect())
+            .map(|(id, c)| NoteFact { id: *id, value: c.value, height: c.height, lock: None, owner: None, proven: true, version: 0 }).collect())
     }
     async fn positions(&self, _: &str) -> Result<Vec<Position>> { Ok(vec![]) }
     async fn faucet_turn(&self, _: &str) -> Result<u64> { Ok(0) }
@@ -179,7 +179,7 @@ impl Protocol for Toy {
         let mut pays = vec![];
         if let Action::Send { to, amount, .. } = p.action { pays.push((to.clone(), *amount)); }
         if p.change > 0 { pays.push((me.clone(), p.change)); }
-        let t = ToyTx { spends: p.notes.iter().map(|n| n.id).collect(), pays, fee: p.fee, owner: me, until: p.valid_until };
+        let t = ToyTx { spends: p.notes.iter().map(|n| n.id).collect(), pays, fee: p.fee, owner: me, until: p.life.valid_until };
         Ok(Signed { id: t.id(), bytes: serde_json::to_vec(&t).unwrap() })
     }
 }
