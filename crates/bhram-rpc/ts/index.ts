@@ -245,7 +245,8 @@ count: number,
 items: Array<PrivatePayment>, };
 export type PrivatePayment = { height: number, time_ms: number, 
 /**
- * The transaction it came in.
+ * The transaction it came in; all zeros if the ledger itself paid
+ * into the pool, as at the end of an offline note.
  */
 tx: string, 
 /**
@@ -278,7 +279,11 @@ export type WaitingRecovery = { new_owner: string,
  * From this block time on it is in force.
  */
 at_ms: number, };
-export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, in_zones: Micro, insurance: Micro, 
+export type Supply = { height: number, cap: Micro, issued: Micro, burned: Micro, remaining: Micro, in_notes: Micro, in_bonds: Micro, in_stakes: Micro, in_private_pool: Micro, in_offline: Micro, in_zones: Micro, 
+/**
+ * In every other module: self-naming notes, contracts, islands.
+ */
+in_other_modules: Micro, insurance: Micro, 
 /**
  * Fees collected in the present epoch.
  */

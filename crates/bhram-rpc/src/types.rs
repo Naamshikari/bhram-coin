@@ -350,6 +350,8 @@ api! {
         pub in_private_pool: Micro,
         pub in_offline: Micro,
         pub in_zones: Micro,
+        /// In every other module: self-naming notes, contracts, islands.
+        pub in_other_modules: Micro,
         pub insurance: Micro,
         /// Fees collected in the present epoch.
         pub fees: Micro,

@@ -3,6 +3,9 @@
 mod common;
 use bhram_core::encoding::{Decode, Encode};
 use bhram_selfname::circuit::{Shape, Statement};
+use bhram_core::GenesisHash;
+use bhram_selfname::hardware::{Evidence, Hardware, Locks, Subject};
+use bhram_selfname::module::{Call, KINDS};
 use bhram_selfname::note::{NoteRecord, Opening, Request, Tap};
 use bhram_selfname::proof::{self, Proof};
 use bhram_selfname::wallet::Arming;
@@ -24,6 +27,29 @@ proptest! {
         round::<Request>(&bytes);
         round::<Tap>(&bytes);
         round::<Arming>(&bytes);
+        round::<Hardware>(&bytes);
+        // The first byte says which device family.
+        for kind in 0..3 {
+            let mut e = bytes.clone();
+            if let Some(b) = e.first_mut() { *b = kind }
+            round::<Evidence>(&e);
+            if let Ok(e) = Evidence::from_bytes(&e) {
+                let about = Subject {
+                    genesis: GenesisHash([1; 32]),
+                    owner: who(2),
+                    bond: [3; 32],
+                    epoch: 4,
+                    now_ms: 1_900_000_000_000,
+                };
+                prop_assert!(Hardware::default().check(&about, &e).is_err());
+            }
+        }
+        for kind in KINDS {
+            if let Ok(c) = Call::parse(kind, &bytes) {
+                let bhram_core::Payload::Module { body, .. } = c.payload() else { panic!() };
+                prop_assert_eq!(&body, &bytes);
+            }
+        }
     }
 }
 

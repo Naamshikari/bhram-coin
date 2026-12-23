@@ -597,6 +597,8 @@ impl Api for NodeApi {
         };
         let private_pool = module(ModuleId::PrivatePool);
         let (offline, zones) = (module(ModuleId::Offline), module(ModuleId::Zones));
+        let modules: u64 = s.modules.iter().map(|(_, held)| *held).sum();
+        let others = modules.saturating_sub(private_pool + offline + zones);
         let held = [
             s.in_notes,
             s.bonded,
@@ -604,6 +606,7 @@ impl Api for NodeApi {
             private_pool,
             offline,
             zones,
+            others,
             s.insurance,
             s.fees_this_epoch,
             s.burned,
@@ -621,6 +624,7 @@ impl Api for NodeApi {
             in_private_pool: Micro(private_pool),
             in_offline: Micro(offline),
             in_zones: Micro(zones),
+            in_other_modules: Micro(others),
             insurance: Micro(s.insurance),
             fees: Micro(s.fees_this_epoch),
             balanced: total == u128::from(s.issued),

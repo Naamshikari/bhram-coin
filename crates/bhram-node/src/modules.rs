@@ -225,3 +225,6 @@ impl FeedEntry {
 pub fn record_proof(l: &Ledger, id: u8, key: [u8; 32]) -> Option<bhram_ledger::ModuleProof> {
     l.prove_module(ModuleId::from_u8(id)?, &Hash32(key))
 }
+
+#[cfg(test)]
+mod tests;
