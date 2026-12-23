@@ -26,7 +26,9 @@ export function overlay(env: Env, genesis = false, bundlerSigns = true): Record<
     if (!url.startsWith("https://")) throw new Error("updates: BHRAM_UPDATE_URL must start with https://");
     // Elsewhere build.ts signs when the bundler is done.
     bundle["createUpdaterArtifacts"] = bundlerSigns;
-    out["plugins"] = { updater: { pubkey: env["BHRAM_UPDATE_PUBKEY"], endpoints: [url], windows: { installMode: "passive" } } };
+    // latest.json is not signed. Without this an old program with holes
+    // could be handed out under a new number, with its genuine signature.
+    out["plugins"] = { updater: { pubkey: env["BHRAM_UPDATE_PUBKEY"], endpoints: [url], requireSignedVersion: true, windows: { installMode: "passive" } } };
   }
   if (has("BHRAM_WINDOWS_THUMBPRINT")) {
     bundle["windows"] = { certificateThumbprint: env["BHRAM_WINDOWS_THUMBPRINT"], digestAlgorithm: "sha256",

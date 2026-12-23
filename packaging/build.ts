@@ -83,8 +83,11 @@ const walk = (d: string): string[] => readdirSync(d).flatMap((n) => {
   const p = join(d, n);
   return statSync(p).isDirectory() ? (n.endsWith(".app") || n.endsWith(".AppDir") ? [] : walk(p)) : [p];
 });
-if (!mac && process.env["TAURI_SIGNING_PRIVATE_KEY"]?.trim())
-  for (const p of walk(folder).filter((p) => /(-setup\.exe|\.AppImage)$/.test(p))) run("npx", ["tauri", "signer", "sign", p], app, process.env);
+if (process.env["TAURI_SIGNING_PRIVATE_KEY"]?.trim()) {
+  const { version } = JSON.parse(readFileSync(join(shell, "tauri.conf.json"), "utf8")) as { version: string };
+  for (const p of walk(folder).filter((p) => /(-setup\.exe|\.AppImage|\.app\.tar\.gz)$/.test(p)))
+    run("npx", ["tauri", "signer", "sign", "--app-version", version, p], app, process.env);
+}
 const files = walk(folder).filter((p) => wanted.test(p));
 if (!files.length) throw new Error("the bundler made no installer");
 const sums = files.map((p) => {

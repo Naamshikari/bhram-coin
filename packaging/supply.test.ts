@@ -58,7 +58,7 @@ test("compilers, package scripts and fetched tools never see a key", () => {
   const full = build.split("\n").filter((l) => /\brun\(.*process\.env\)/.test(l)).map((l) => l.trim());
   assert.equal(full.length, 2);
   assert.equal(full[0], 'if (mac) run("npx", make, app, process.env);');
-  assert.match(full[1]!, /run\("npx", \["tauri", "signer", "sign", p\], app, process\.env\);$/);
+  assert.match(full[1]!, /run\("npx", \["tauri", "signer", "sign", "--app-version", version, p\], app, process\.env\);$/);
 });
 
 test("every package comes from the public registry with a checksum", () => {
