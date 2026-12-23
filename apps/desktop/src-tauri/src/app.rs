@@ -415,6 +415,7 @@ impl Core {
             time_ms: Some(i.time_ms),
             height: Some(i.height),
             reason: None,
+            joint_until_ms: None,
         }));
         // Undecided first, then by time.
         out.sort_by_key(|p| (p.state != PaymentState::Pending, std::cmp::Reverse(p.time_ms)));

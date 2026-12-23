@@ -241,16 +241,99 @@ test("a stopped private pool says so and offers no private payment", () => open(
   for (const name of ["Send privately", "Make coins private", "Make public"]) assert.equal(await p.getByRole("button", { name }).isVisible(), false, name);
 }));
 
-test("coins leaving the vault are seen on every screen and can be stopped", () => open("wallet=open&pays=1&all=1&out=1", async (p) => {
-  await p.getByText("250 BHRAM leave the vault in 19 hours. If this was not you, stop it.").waitFor();
-  assert.equal(await p.getByRole("button", { name: "Open recovery" }).isVisible(), false);
-  await press(p, "Open vault");
-  assert.equal(await p.getByRole("button", { name: "Take coins out" }).isVisible(), false, "one request at a time");
-  await press(p, "Stop it");
-  await p.getByRole("dialog").getByText("Everything in the vault goes to the recovery address at once").waitFor();
-  await p.getByRole("dialog").getByRole("button", { name: "Stop it" }).click();
-  await p.locator("dialog").waitFor({ state: "detached" });
-}));
+const VAULT = "wallet=open&pays=1&all=1&safe=";
+const sees = async (p: Page, names: string[], not: string[]): Promise<void> => {
+  for (const name of names) await p.getByRole("button", { name, exact: true }).waitFor();
+  for (const name of not) assert.equal(await p.getByRole("button", { name, exact: true }).count(), 0, name);
+};
+const RESCUE = "Send everything to the recovery wallet";
+
+test("coins leaving the vault are seen on every screen, before and after the wait, and can be stopped", async () => {
+  await open(`${VAULT}ask`, async (p) => {
+    await p.locator(".alarm").getByText(/250 BHRAM leave the vault for .* in 19 hours. Not you\? Say no now./).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Open recovery" }).isVisible(), false);
+    await press(p, "Open vault");
+    await sees(p, ["No, keep them in", RESCUE], ["Take coins out", "Let them go", "No, this was not me"]);
+    await press(p, "No, keep them in");
+    await p.getByRole("dialog").getByRole("button", { name: "No, keep them in" }).click();
+    await p.locator("dialog").waitFor({ state: "detached" });
+    // The way out to the recovery wallet asks about that wallet first.
+    await press(p, RESCUE);
+    const d = p.getByRole("dialog");
+    await d.getByText("Do you still have the recovery wallet, and only you?").waitFor();
+    await d.getByRole("button", { name: "Review" }).click();
+    await d.getByText("Tick the box if this is true.").waitFor();
+    await d.getByLabel("I can open that wallet, and nobody else can.").check();
+    await d.getByRole("button", { name: "Review" }).click();
+    await p.getByText("BHRAM go to the recovery wallet at once and the vault closes.").waitFor();
+  });
+  await open(`${VAULT}over`, async (p) => {
+    await p.locator(".alarm").getByText("The wait is over: 250 BHRAM can leave the vault at any moment. You can still say no.").waitFor();
+    await press(p, "Open vault");
+    await sees(p, ["No, keep them in", "Let them go"], []);
+  });
+});
+
+test("a fetch by the recovery key is refused, never answered by sending everything to it", async () => {
+  await open(`${VAULT}fetch`, async (p) => {
+    await p.locator(".alarm").getByText("Your recovery key wants to take everything from the vault, 18,400 BHRAM, in 6 days. Not you? Say no now.").waitFor();
+    await press(p, "Open vault");
+    const b = p.locator(".hero .actions").first().getByRole("button");
+    assert.equal(await b.first().textContent(), "No, this was not me");
+  });
+});
+
+test("the recovery wallet sees the vault, can say no and can fetch", async () => {
+  await open(`${VAULT}r-ask`, async (p) => {
+    await p.locator(".alarm").getByText(/The owner's key takes 250 BHRAM .* Not the owner\? Say no now./).waitFor();
+    await press(p, "Open vault");
+    await p.getByText("You hold the recovery key.").waitFor();
+    await sees(p, ["No, this was not the owner", "Fill a new vault"], [RESCUE, "No, keep them in"]);
+  });
+  await open(`${VAULT}r-quiet`, async (p) => {
+    assert.equal(await p.locator(".alarm").isVisible(), false);
+    await go(p, "Vault");
+    await press(p, "I lost my main wallet");
+    await p.getByRole("dialog").getByText("in 7 days, unless the owner's key says no").waitFor();
+  });
+  await open(`wallet=open&all=1&safe=r-dispute`, async (p) => {
+    await go(p, "Vault");
+    await p.getByText("The two keys disagree.").waitFor();
+    await p.getByText("could not pay the small fee for saying no").waitFor();
+    await press(p, "I lost my main wallet");
+    await p.getByRole("dialog").getByText("in 30 days").waitFor();
+  });
+});
+
+test("both keys together: one device signs, the other looks and signs", async () => {
+  await open(`${VAULT}dispute`, async (p) => {
+    await go(p, "Vault");
+    await press(p, "Move with both keys");
+    const d = p.getByRole("dialog");
+    await d.getByLabel("To").fill(OTHER);
+    await d.getByRole("button", { name: "Review" }).click();
+    await d.getByText("has to sign as well, on its own device, within 24 hours").waitFor();
+    await d.getByRole("button", { name: "Sign", exact: true }).click();
+    await d.getByText("Nothing was sent yet.").waitFor();
+    await d.getByText("Picture 1 of 2").waitFor();
+    await d.getByText("Picture 2 of 2").waitFor();
+    await d.getByRole("button", { name: "Copy text" }).waitFor();
+  });
+  await open(`${VAULT}none`, async (p) => {
+    await go(p, "Vault");
+    await press(p, "Sign with this key");
+    const d = p.getByRole("dialog");
+    await d.getByLabel("Text from the other device").fill("hello");
+    await d.getByRole("button", { name: "Look at it" }).click();
+    await d.getByText("damaged").waitFor();
+    await d.getByLabel("Text from the other device").fill("BHRAM-JOINT:AAAA");
+    await d.getByRole("button", { name: "Look at it" }).click();
+    await d.getByText("This empties a vault: all 18,400 BHRAM leave it after 24 hours for").waitFor();
+    await d.getByText("Compare this address letter by letter").waitFor();
+    await d.getByRole("button", { name: "Sign it" }).click();
+    await p.getByText("Both keys signed. It is on its way.").waitFor();
+  });
+});
 
 test("a vote for the emergency lock sends people online to claim, on every screen", async () => {
   await open("wallet=open&pays=1&all=1&lock=vote", async (p) => {
@@ -286,20 +369,13 @@ test("a vote for the emergency lock says what it does, needs the word, and can b
   assert.equal(await p.getByRole("button", { name: "Vote for the emergency lock" }).isVisible(), false, "once a round");
 }));
 
-test("every vault is watched, a recovered wallet's too, and the alarm outlasts the day", async () => {
-  await open("wallet=open&pays=1&all=1&vaults=2", async (p) => {
-    await p.getByText("3,000 BHRAM leave the vault in 5 hours.").waitFor();
-    await press(p, "Open vault");
-    await p.getByText("Leaving the vault").waitFor();
-    assert.equal(await p.getByRole("button", { name: "Take coins out" }).isVisible(), true, "the newest vault is free");
-    await p.getByLabel("Vault", { exact: true }).last().selectOption({ index: 1 });
-    await p.getByText("that you recovered").waitFor();
-    assert.equal(await p.getByRole("button", { name: "Take coins out" }).isVisible(), false);
-  });
-  await open("wallet=open&pays=1&all=1&out=ready", async (p) => {
-    await p.locator(".alarm").getByText("The day is over: 250 BHRAM can leave the vault at any moment. If this was not you, stop it now.").waitFor();
-  });
-});
+test("every vault is watched, a recovered wallet's too, with the alarm first", () => open(`${VAULT}quiet&vaults=2`, async (p) => {
+  await press(p, "Open vault");
+  await p.getByText("that you recovered").waitFor();
+  await sees(p, ["No, keep them in"], ["Take coins out"]);
+  await p.locator(".hero select").selectOption({ index: 1 });
+  await sees(p, ["Take coins out", "Put coins in"], ["No, keep them in"]);
+}));
 
 test("a Mac says that it cannot be a keeper and can still pay", () => open("wallet=open&pays=1&all=1&os=macos", async (p) => {
   await go(p, "Offline");
@@ -383,7 +459,7 @@ test("text is readable against its background", () => open("wallet=open&pays=1&a
 }));
 
 test("the vault's door says what is true: closed, counting, open", async () => {
-  for (const [q, says] of [["", "Closed"], ["&out=1", /^19:00:00$|^18:59:/], ["&out=ready", "Open"]] as const) await open(`wallet=open&all=1${q}`, async (p) => {
+  for (const [q, says] of [["", "Closed"], ["&safe=ask", /^19:00:00$|^18:59:/], ["&safe=over", "Open"]] as const) await open(`wallet=open&all=1${q}`, async (p) => {
     await go(p, "Vault");
     await p.locator(".door-time", { hasText: says }).waitFor();
   });

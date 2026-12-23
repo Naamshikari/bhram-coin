@@ -35,14 +35,14 @@ export function door(): { el: HTMLElement; set(v: SafeView | null): void; stop()
   const line = h("p", { class: "door-time" }), under = h("p", { class: "door-line" });
   let safe: SafeView | null = null;
   const tick = (): void => {
-    const now = Date.now(), wait = safe?.waitMs || 86_400_000, out = (safe?.leaving ?? []).map((l) => l.readyMs - now).filter((x) => x > 0).sort((a, b) => a - b);
+    const now = Date.now(), wait = safe?.waitMs || 86_400_000, out = (safe?.leaving ? [safe.leaving] : []).map((l) => l.readyMs - now).filter((x) => x > 0).sort((a, b) => a - b);
     arcs.replaceChildren(...out.slice(0, 6).map((left, i) => {
       const t = Math.min(0.9999, left / wait), r = 178 - i * 7, big = t > 0.5 ? 1 : 0;
       return s("g", null, s("path", { class: "arc", d: `M${at(r, 0)}A${r} ${r} 0 ${big} 1 ${at(r, t)}` }), s("path", { class: "arc-end", d: `M${at(r + 12, t)}L${at(r - 14, t)}` }));
     }));
     // The wheel stands where the first arc ends, so it turns with the time left.
     wheel.style.transform = `rotate(${(((out[0] ?? 0) / wait) * 360).toFixed(3)}deg)`;
-    const free = !out.length && (safe?.leaving.length ?? 0) > 0;
+    const free = !out.length && safe?.leaving != null;
     text(line, out[0] ? clock(out[0]) : free ? "Open" : "Closed");
     text(under, out[0] ? "until the first coins leave" : free ? "The coins can go now" : "Nothing is leaving");
   };

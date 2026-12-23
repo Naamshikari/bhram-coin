@@ -68,6 +68,8 @@ pub struct Payment {
     pub time_ms: Option<u64>,
     pub height: Option<u64>,
     pub reason: Option<String>,
+    /// Not sent: another wallet has to sign it before this time.
+    pub joint_until_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -575,25 +577,104 @@ pub struct IslandStep {
     pub reply: Option<Handover>,
 }
 
-/// The vault: savings that leave only after a wait.
+/// A vault as the owner's or the recovery wallet sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SafeView {
     pub id: String,
+    pub amount: Micro,
+    pub owner: String,
+    pub recovery: String,
+    pub is_owner: bool,
+    pub is_recovery: bool,
     /// Of the wallet with this address, whose rights are here now.
     pub inherited: Option<String>,
-    pub amount: Micro,
-    pub recovery: String,
+    pub stage: SafeStage,
+    pub leaving: Option<SafeLeaving>,
+    /// Coins are leaving, and this wallet can say no.
+    pub alarm: bool,
+    pub can: Vec<SafeMove>,
+    /// How long the running wait is in all.
     pub wait_ms: u64,
-    pub leaving: Vec<SafeLeaving>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SafeLeaving {
     pub amount: Micro,
     pub to: String,
+    pub to_me: bool,
     pub ready_ms: u64,
+    /// The wait is over by the network's clock. A no still counts.
+    pub over: bool,
+    /// This device's payment list has the request.
+    pub asked_here: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SafeStage {
+    Quiet,
+    Owner,
+    Recovery,
+    Both,
+    Dispute,
+    Closed,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SafeMove {
+    PutIn,
+    Ask,
+    TakeBack,
+    Rescue,
+    RefuseFetch,
+    Refuse,
+    Fetch,
+    Agree,
+    Finish,
+}
+
+/// A transaction that needs another wallet's signature, to hand over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct JointOut {
+    pub text: String,
+    /// The same as pictures, to show in turn.
+    pub parts: Vec<Picture>,
+    /// Set when nobody was missing any more and it was sent.
+    pub sent: Option<Payment>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Picture {
+    pub size: usize,
+    pub dark: String,
+}
+/// What such a transaction does, worked out from its bytes and the chain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointView {
+    pub name: String,
+    pub call: String,
+    pub values: Vec<(String, String)>,
+    pub rows: Vec<(String, String)>,
+    pub promises: Vec<String>,
+    pub can_change: bool,
+    /// It empties a vault with this much in it.
+    pub vault: Option<Micro>,
+    pub gets: Vec<CallChange>,
+    pub payer: String,
+    pub fee: Micro,
+    pub signers: Vec<JointSigner>,
+    pub complete: bool,
+    pub until_ms: u64,
+    pub expired: bool,
+    pub refused: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct JointSigner {
+    pub address: String,
+    pub signed: bool,
+    pub mine: bool,
+}
+
 /// What a call does at worst; the network refuses anything worse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
