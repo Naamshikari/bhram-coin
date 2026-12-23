@@ -70,7 +70,7 @@ The table above and the tree of eager votes are the plan of 22 Dec. Built today 
 | P4: the payee's node puts its count into a block when a record does not say *spent* | yes, already after the first such record |
 | P4 towards others: send the 32-byte id only, votes on request | no; nothing is sent today |
 | Packers: twenty named by the record, two at once, others after a second | two at once and others each second, drawn by the payment's id |
-| Exceptions as bits, votes with changes only, "send me the full bits" | no; waits for the crate |
+| Exceptions as bits, votes with changes only, "send me the whole vote" | yes |
 | Refuse new payments above the measured limit | a fixed 6 MB per member and epoch, about 40 a second |
 
 **So a network of more than seven members works, but with more traffic than planned.**
