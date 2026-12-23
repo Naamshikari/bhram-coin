@@ -35,11 +35,7 @@ fn shield_pay_unshield_in_blocks() {
     let terms = Terms {
         network: c.net(),
         fee: amt(MIN_POOL_FEE_MICRO),
-<<<<<<< HEAD
-        valid_until: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
-=======
         valid_until_ms: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
->>>>>>> 8a6ef39
     };
     let mut wallets = [
         PoolWallet::for_new_keys(alice.viewing_key().clone()),
