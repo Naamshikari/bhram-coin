@@ -115,6 +115,32 @@ fn every_vector_gets_its_reason() {
     assert_eq!(seen.len(), 10, "{seen:?}");
 }
 
+/// One changed byte at a time, with the answers of the second verifier
+/// (`bhram-verify2`, example `selfname_damage`): the same reason from both.
+#[test]
+fn both_verifiers_on_damaged_proofs() {
+    let read_json = |f: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(dir().join(f)).unwrap()).unwrap()
+    };
+    let (index, damage) = (read_json("vectors.json"), read_json("verify2-damage.json"));
+    let mut n = 0;
+    for v in index["proofs"].as_array().unwrap() {
+        let name = v["file"].as_str().unwrap();
+        let Some(list) = damage[name].as_array() else {
+            continue;
+        };
+        let (s, bytes) = (read(&v["statement"]), std::fs::read(dir().join(name)).unwrap());
+        for d in list {
+            let mut b = bytes.clone();
+            b[d[0].as_u64().unwrap() as usize] ^= d[1].as_u64().unwrap() as u8;
+            assert_eq!(answer(&s, &b), d[2], "{name} {d}");
+            n += 1;
+        }
+    }
+    println!("{n} damaged proofs, the same answers");
+    assert!(n > 1000, "{n}");
+}
+
 /// Hash counts for queries that lie as far apart as they can.
 #[test]
 fn the_largest_proof_fits() {

@@ -142,31 +142,39 @@ def seed(name, steps, instance):
     pid = bytes([1]) + name + bytes(62 - len(name)) + bytes([len(name)])
     return pid + keccak256(text.encode()) + len(label).to_bytes(4, "big") + label + b"\x80"
 A = "Atomic"
-SEED_STARK = seed(b"p3-uni-stark", [
+def seed_stark(p): return seed(b"p3-uni-stark", [
     step(A, "Message", "trace_commitment", "Scalar", "Opaque"),
-    step(A, "Public", "public_values", "Fixed(102)", BASE),
+    step(A, "Public", "public_values", f"Fixed({p.public})", BASE),
     step(A, "Challenge", "alpha", "Scalar", EXT),
     step(A, "Message", "quotient_commitment", "Scalar", "Opaque"),
     step(A, "Message", "random_commitment", "Scalar", "Opaque"),
     step(A, "Challenge", "zeta", "Scalar", EXT),
     step("Begin", "Protocol", "opening_argument", "None", "Marker"),
     step("End", "Protocol", "opening_argument", "None", "Marker"),
-], [12, 11, 333, 0, 32, 8, 1, 0])
-SEED_PCS = seed(b"p3-fri-pcs",
-    [step(A, "Message", "claimed_evaluations", f"Fixed({w})", EXT) for w in (10, 338, 338, *[10] * 8)] + [
+], [p.log + 1, p.log, p.width, 0, p.periodic, 8, 1, 0])
+def seed_pcs(p): return seed(b"p3-fri-pcs",
+    [step(A, "Message", "claimed_evaluations", f"Fixed({w})", EXT) for w in (10, p.width + 5, p.width + 5, *[10] * 8)] + [
     step(A, "Pow", "batch_pow", "Fixed(14)", BASE),
     step(A, "Challenge", "alpha", "Scalar", EXT),
     step("Begin", "Protocol", "low_degree_test", "None", "Marker"),
     step("End", "Protocol", "low_degree_test", "None", "Marker"),
 ], [3, 1, 1, 1, 2, 8, *[1] * 8])
-SEED_FRI = seed(b"p3-fri", [
+def seed_fri(p): return seed(b"p3-fri", [
     step(A, "Message", "commit_phase_commitment", "Scalar", "Opaque"),
     step(A, "Pow", "commit_pow", "Fixed(8)", BASE),
-    step(A, "Challenge", "fold_challenge", "Scalar", EXT)] * 3 + [
-    step(A, "Message", "final_poly", "Fixed(8)", EXT),
-    step(A, "Pow", "query_pow", "Fixed(20)", BASE),
-    step(A, "Challenge", "query_indices", "Fixed(36)", "Bits(17)"),
-], [5, 3, 3, 3, 3])
+    step(A, "Challenge", "fold_challenge", "Scalar", EXT)] * p.folds + [
+    step(A, "Message", "final_poly", f"Fixed({1 << p.final})", EXT),
+    step(A, "Pow", "query_pow", f"Fixed({p.work})", BASE),
+    step(A, "Challenge", "query_indices", f"Fixed({p.queries})", f"Bits({p.log + 6})"),
+], [5, 3] + [3] * p.folds)
+
+
+class Kind:
+    """The numbers in which the circuits differ (section 12.3)."""
+    def __init__(s, tag, log, width, periodic, public, queries, work, folds, final, size, table, rules):
+        s.tag, s.log, s.width, s.periodic, s.public = tag, log, width, periodic, public
+        s.queries, s.work, s.folds, s.final, s.size = queries, work, folds, final, size
+        s.table, s.rules, s.rows = table, rules, 1 << log
 
 
 # ---- section 5: proof bytes ----
@@ -242,21 +250,21 @@ def lens(v, *n):
     if len(n) > 1:
         for x in v: lens(x, *n[1:])
 
-WIDTHS = [[10], [338], [10] * 8]
-def check_shape(p):
+def check_shape(k, p):
+    widths, q = [[10], [k.width + 5], [10] * 8], k.queries
     shape(p["random"] is not None and p["next"] is not None and p["mask"] is not None)
     shape(p["pre"] is None and p["pre2"] is None)
     for c in [p["trace"], p["quotient"], p["random"], *p["folds"]]: shape(len(c) == 1)
-    if p["height"] != 12: raise Refuse("HEIGHT")
-    lens(p["local"], 333); lens(p["next"], 333); lens(p["chunks"], 8, 5); lens(p["mask"], 5)
+    if p["height"] != k.log + 1: raise Refuse("HEIGHT")
+    lens(p["local"], k.width); lens(p["next"], k.width); lens(p["chunks"], 8, 5); lens(p["mask"], 5)
     shape(len(p["extra"]) == 3)
     lens(p["extra"][0], 1, 1, 5); lens(p["extra"][1], 1, 2, 5); lens(p["extra"][2], 8, 1, 5)
-    shape(p["point_pow"] == 0 and len(p["fold_pow"]) == 3)
-    lens(p["folds"], 3); lens(p["steps"], 3); lens(p["final"], 8); lens(p["inputs"], 3)
+    shape(p["point_pow"] == 0 and len(p["fold_pow"]) == k.folds)
+    lens(p["folds"], k.folds); lens(p["steps"], k.folds); lens(p["final"], 1 << k.final); lens(p["inputs"], 3)
     for sib, (salt, _) in p["steps"]:
-        lens(sib, 36, 7); lens(salt, 36, 1, 5)
-    for (rows, (salt, _)), w in zip(p["inputs"], WIDTHS):
-        lens(rows, 36, len(w)); lens(salt, 36, len(w), 5)
+        lens(sib, q, 7); lens(salt, q, 1, 5)
+    for (rows, (salt, _)), w in zip(p["inputs"], widths):
+        lens(rows, q, len(w)); lens(salt, q, len(w), 5)
         for row in rows:
             for m, n in zip(row, w): shape(len(m) == n)
 
@@ -288,43 +296,48 @@ def rev(i, n): return int(format(i, f"0{n}b")[::-1], 2)
 
 
 def verify(st, raw):
-    if len(raw) > 174080: raise Refuse("SIZE")
+    if len(raw) > PAYMENT.size: raise Refuse("SIZE")
     if st["in"] >> 49 or st["out"] >> 49: raise Refuse("VALUE_RANGE")
-    pub = publics(st)
+    check(PAYMENT, publics(st), raw)
+
+
+def check(kind, pub, raw):
+    if len(raw) > kind.size: raise Refuse("SIZE")
+    depth = kind.log + 6
     p = parse(raw)
-    check_shape(p)
-    t = Transcript(tagged("pool-proof-v1"))
-    t.seed(SEED_STARK)
+    check_shape(kind, p)
+    t = Transcript(tagged(kind.tag))
+    t.seed(seed_stark(kind))
     t.absorb(p["trace"][0])
     for v in pub: t.fe(v)
     alpha = t.ext()
     t.absorb(p["quotient"][0]); t.absorb(p["random"][0])
     zeta = t.ext()
-    if epow(zeta, 2048) == ONE: raise Refuse("BAD_CHALLENGE")
-    g11 = ROOTS(11)
+    if epow(zeta, kind.rows) == ONE: raise Refuse("BAD_CHALLENGE")
+    g11 = ROOTS(kind.log)
     znext = escale(zeta, g11)
     x = p["extra"]
     # per tree: per matrix: (point, claimed values)
     claims = [[[(zeta, p["mask"] + x[0][0][0])]],
               [[(zeta, p["local"] + x[1][0][0]), (znext, p["next"] + x[1][0][1])]],
               [[(zeta, p["chunks"][i] + x[2][i][0])] for i in range(8)]]
-    t.seed(SEED_PCS)
+    t.seed(seed_pcs(kind))
     for tree in claims:
         for m in tree:
             for _, vals in m: t.exts(vals)
     t.work(p["batch_pow"], 14)
     batch = t.ext()
-    t.seed(SEED_FRI)
+    t.seed(seed_fri(kind))
     betas = []
     for c, w in zip(p["folds"], p["fold_pow"]):
         t.absorb(c[0]); t.work(w, 8); betas.append(t.ext())
     t.exts(p["final"])
-    t.work(p["query_pow"], 20)
-    idx = [t.bits(17) for _ in range(36)]
+    t.work(p["query_pow"], kind.work)
+    idx = [t.bits(depth) for _ in range(kind.queries)]
 
     for (rows, (salt, hashes)), root in zip(p["inputs"], (p["random"], p["trace"], p["quotient"])):
         leaves = [b"".join(fbytes(m) + fbytes(s) for m, s in zip(row, sl)) for row, sl in zip(rows, salt)]
-        tree_check(root[0], 17, idx, leaves, hashes, "INPUT_TREE")
+        tree_check(root[0], depth, idx, leaves, hashes, "INPUT_TREE")
 
     pw, at_z = [ONE], []
     total = sum(len(v) for tr in claims for m in tr for _, v in m)
@@ -336,12 +349,12 @@ def verify(st, raw):
                 s = ZERO
                 for i, v in enumerate(vals): s = eadd(s, emul(pw[k + i], v))
                 at_z.append((k, s)); k += len(vals)
-    g17 = ROOTS(17)
-    xs = [31 * pow(g17, rev(i, 17), P) % P for i in idx]
+    g17 = ROOTS(depth)
+    xs = [31 * pow(g17, rev(i, depth), P) % P for i in idx]
     dens = [esub(z, lift(xx)) for xx in xs for z in (zeta, znext)]
     if ZERO in dens: raise Refuse("BAD_CHALLENGE")
     inv = batch_inv(dens)
-    fold_rows = [[], [], []]
+    fold_rows = [[] for _ in range(kind.folds)]
     for q, i in enumerate(idx):
         cur, c = ZERO, 0
         for tr, (rows, _) in zip(claims, p["inputs"]):
@@ -353,12 +366,12 @@ def verify(st, raw):
                         for j in range(5): acc[j] += a[j] * v
                     d = esub(s, tuple(a % P for a in acc))
                     cur = eadd(cur, emul(d, inv[2 * q + (z is znext)]))
-        for r in range(3):
+        for r in range(kind.folds):
             sib = list(p["steps"][r][0][q])
             sib.insert(i % 8, cur)
             i >>= 3
             fold_rows[r].append((i, sib))
-            h = 14 - 3 * r
+            h = depth - 3 - 3 * r
             start = pow(ROOTS(h + 3), rev(i, h), P)
             pts = [start * pow(ROOTS(3), rev(j, 3), P) % P for j in range(8)]
             cur = ZERO
@@ -369,19 +382,19 @@ def verify(st, raw):
                         term = emul(term, esub(betas[r], lift(pts[l])))
                         den = den * (pts[j] - pts[l]) % P
                 cur = eadd(cur, escale(term, pow(den, -1, P)))
-        x_end = pow(g17, rev(i, 17), P)
+        x_end = pow(g17, rev(i, depth), P)
         want = ZERO
         for c in reversed(p["final"]): want = eadd(escale(want, x_end), c)
         if want != cur: raise Refuse("FINAL_POLYNOMIAL")
-    for r in range(3):
+    for r in range(kind.folds):
         salt, hashes = p["steps"][r][1]
         leaves = [fbytes([c for e in row for c in e] + sl[0]) for (_, row), sl in zip(fold_rows[r], salt)]
-        tree_check(p["folds"][r][0], 14 - 3 * r, [i for i, _ in fold_rows[r]], leaves, hashes, "FOLD_TREE")
+        tree_check(p["folds"][r][0], depth - 3 - 3 * r, [i for i, _ in fold_rows[r]], leaves, hashes, "FOLD_TREE")
 
     # quotient from its eight chunks
-    g14 = ROOTS(14)
+    g14 = ROOTS(kind.log + 3)
     shifts = [31 * pow(g14, i, P) % P for i in range(8)]
-    van = lambda i, pt: esub(escale(epow(pt, 2048), pow(shifts[i], -2048, P)), ONE)
+    van = lambda i, pt: esub(escale(epow(pt, kind.rows), pow(shifts[i], -kind.rows, P)), ONE)
     quotient = ZERO
     for i in range(8):
         f = ONE
@@ -393,9 +406,9 @@ def verify(st, raw):
             v = eadd(v, emul(c, tuple(int(n == b) for n in range(5))))
         quotient = eadd(quotient, emul(f, v))
     acc = ZERO
-    for c in constraints([E(v) for v in p["local"]], [E(v) for v in p["next"]], selectors_at(zeta), pub):
+    for c in kind.rules([E(v) for v in p["local"]], [E(v) for v in p["next"]], selectors_at(kind, zeta), pub):
         acc = eadd(emul(acc, alpha), c.v)
-    if acc != emul(quotient, esub(epow(zeta, 2048), ONE)): raise Refuse("CONSTRAINTS")
+    if acc != emul(quotient, esub(epow(zeta, kind.rows), ONE)): raise Refuse("CONSTRAINTS")
 
 
 # ---- section 3: public values ----
@@ -418,13 +431,16 @@ def publics(s):
 SLOT = "R0 R1 R2 H0 H1 H2 H3 KEEP_M FIN IN_SLOT".split()
 WHOLE = ("K_OWNER K_NOTE K_NULL K_NODE OWNER_END NOTE_END NULL_END NODE_END PATH TREE_END NULL_R1 INPUT_R1 "
          "NOTE_R1 SIGN FIRST LAST NULL0 NULL1 OUT0 OUT1 KEEP_NK KEEP_REAL").split()
-def selector_table():
-    s = {n: {} for n in SLOT + WHOLE}
+def slot_table(names):
+    s = {n: {} for n in SLOT + names}
     s["R0"][0] = s["R1"][1] = s["R2"][2] = s["FIN"][30] = 1
     for r in range(31):
         s["IN_SLOT"][r] = 1
         if 2 <= r < 30: s["H%d" % ((r - 2) % 4)][r] = 1
         if r not in s["H3"]: s["KEEP_M"][r] = 1
+    return s
+def selector_table():
+    s = slot_table(WHOLE)
     for r in range(2048): s["KEEP_NK"][r] = s["KEEP_REAL"][r] = 1
     for i in (0, 1):
         o = 31 * i
@@ -452,18 +468,18 @@ def selector_table():
     s["FIRST"][0] = s["LAST"][2047] = 1
     s["KEEP_NK"][2047] = s["KEEP_REAL"][2047] = 0
     return s
-TABLE = selector_table()
-def selectors_at(zeta):
+def selectors_at(kind, zeta):
     out = {}
-    for names, n in ((SLOT, 32), (WHOLE, 2048)):
-        z = epow(zeta, 2048 // n)
+    whole = [n for n in kind.table if n not in SLOT]
+    for names, n in ((SLOT, 32), (whole, kind.rows)):
+        z = epow(zeta, kind.rows // n)
         g = ROOTS(n.bit_length() - 1)
         pts = [pow(g, i, P) for i in range(n)]
         inv = batch_inv([esub(z, lift(x)) for x in pts])
         scale = escale(esub(epow(z, n), ONE), pow(n, -1, P))
         for name in names:
             v = ZERO
-            for r, c in TABLE[name].items(): v = eadd(v, escale(inv[r], pts[r] * c % P))
+            for r, c in kind.table[name].items(): v = eadd(v, escale(inv[r], pts[r] * c % P))
             out[name] = E(emul(v, scale))
     return out
 
@@ -476,14 +492,14 @@ def after():
     for _ in range(7): at = [at[PERM[i]] for i in range(16)]
     return [at.index(w) for w in range(16)]
 AFTER = after()
-def key(tag): 
-    d = blake3(b"", derive_key_context=f"BHRAM2 bhram-testnet-4 private pool v1 {tag}").digest()
+def key(tag, version=1):
+    d = blake3(b"", derive_key_context=f"BHRAM2 bhram-testnet-4 private pool v{version} {tag}").digest()
     return [int.from_bytes(d[i:i + 4], "little") for i in range(0, 32, 4)]
 
-def constraints(c, n, s, pub):
+def compression(c, n, s, flags, keys, own):
+    """4.4 A to E. `keys`: selector and key words, in order."""
     B, D = (lambda row, l, i: row[32 * l + i]), (lambda row, l, i: row[128 + 32 * l + i])
     A_, C_, K, M, NK = 256, 264, 272, 280, 312
-    DIR, POS, LO, HI, REAL = 328, 329, 330, 331, 332
     limb = lambda w, h: (w >> 16 * h) & 0xFFFF
     def pack(h, bit): 
         v = ZERO
@@ -491,8 +507,7 @@ def constraints(c, n, s, pub):
         return E(v)
     xor = lambda x, y: x + y - 2 * (x * y)
     for i in range(256): yield c[i] * (c[i] - 1)
-    yield c[DIR] * (c[DIR] - 1)
-    yield c[REAL] * (c[REAL] - 1)
+    for i in flags: yield c[i] * (c[i] - 1)
     for i in range(8): yield c[K + i] * (c[K + i] - 1) * (c[K + i] - 2)
     for w in range(16):
         for h in (0, 1):
@@ -504,12 +519,12 @@ def constraints(c, n, s, pub):
     for l in range(4):
         for h in (0, 1):
             b, d, kb = pack(h, lambda i: B(c, l, i)), pack(h, lambda i: D(c, l, i)), 4 + (l + 1) % 4
-            for name, tag in (("K_OWNER", "owner"), ("K_NOTE", "note"), ("K_NODE", "node")):
-                k = key(tag)
+            for name, k in keys:
                 yield s[name] * (c[A_ + 2 * l + h] - limb(k[l], h))
                 yield s[name] * (b - limb(k[kb], h))
-            yield s["K_NULL"] * (c[A_ + 2 * l + h] - c[NK + 2 * l + h])
-            yield s["K_NULL"] * (b - c[NK + 2 * kb + h])
+            if own:
+                yield s[own] * (c[A_ + 2 * l + h] - c[NK + 2 * l + h])
+                yield s[own] * (b - c[NK + 2 * kb + h])
             yield s["R2"] * (c[C_ + 2 * l + h] - limb(IV[(l + 2) % 4], h))
             yield s["R2"] * (d - limb(TAIL[(l + 3) % 4], h))
     for hr in range(4):
@@ -537,6 +552,13 @@ def constraints(c, n, s, pub):
             yield f * (c[C_ + 2 * ((j + 2) % 4) + h] - pack(h, lambda i: xor(B(n, j, i), D(n, j, i))))
             yield f * (n[A_ + 2 * j + h] - pack(h, lambda i: D(n, j, i)))
             yield f * (n[C_ + 2 * j + h] - pack(h, lambda i: xor(B(c, (j + 3) % 4, i), D(c, (j + 1) % 4, i))))
+
+def constraints(c, n, s, pub):
+    A_, K, M, NK = 256, 272, 280, 312
+    DIR, POS, LO, HI, REAL = 328, 329, 330, 331, 332
+    keys = [("K_OWNER", key("owner")), ("K_NOTE", key("note")), ("K_NODE", key("node"))]
+    yield from compression(c, n, s, (DIR, REAL), keys, "K_NULL")
+    B = lambda row, l, i: row[32 * l + i]
     dig = lambda l: c[A_ + l]
     was = lambda l: c[M + 2 * AFTER[l // 2] + l % 2]
     for l in range(16):
@@ -568,6 +590,104 @@ def constraints(c, n, s, pub):
     yield s["LAST"] * (c[LO] + (pub[82] - pub[84]) - (1 << 25) * carry)
     yield s["LAST"] * (c[HI] + (pub[83] - pub[85]) + carry)
 
+PAYMENT = Kind("pool-proof-v1", 11, 333, 32, 102, 36, 20, 3, 3, 174080, selector_table(), constraints)
+
+
+# ---- section 12: the two halves ----
+def spend_table():
+    s = slot_table("K_TAP K_TAG K_NOTE K_NODE TAP_R1 TAG_R1 NOTE_R1 T0 T1 C0 C1 TAG_END CLIMB TREE_END "
+                   "KEEP_B KEEP_IN".split())
+    for r in range(2047):
+        s["KEEP_B"][r] = 1
+        if r != 991: s["KEEP_IN"][r] = 1
+    for i in (0, 1):
+        at = lambda slot, r: 32 * (31 * i + slot) + r
+        for name, slot, r in (("K_TAP", 0, 2), ("TAP_R1", 0, 1), ("C%d" % i, 0, 31), ("K_TAG", 1, 2),
+                              ("TAG_R1", 1, 1), ("T%d" % i, 1, 1), ("TAG_END", 1, 31), ("K_NOTE", 2, 2),
+                              ("NOTE_R1", 2, 1), ("CLIMB", 2, 31), ("TREE_END", 30, 31)):
+            s[name][at(slot, r)] = 1
+        for l in range(28):
+            s["K_NODE"][at(3 + l, 2)] = 1
+            if l < 27: s["CLIMB"][at(3 + l, 31)] = 1
+    return s
+def spend_rules(c, n, s, pub):
+    A_, M, BL, DIR, REAL, V = 256, 280, 312, 328, 329, 330
+    keys = [("K_TAP", key("tap", 2)), ("K_TAG", key("tag", 2)), ("K_NOTE", key("note")), ("K_NODE", key("node"))]
+    yield from compression(c, n, s, (DIR, REAL), keys, None)
+    for l in range(16):
+        yield s["KEEP_B"] * (n[BL + l] - c[BL + l])
+        yield s["TAP_R1"] * (c[M + l] - c[BL + l])
+        yield s["TAG_R1"] * (c[M + 16 + l] - c[BL + l])
+        yield s["T0"] * (c[M + l] - pub[16 + l])
+        yield s["T1"] * (c[M + l] - pub[32 + l])
+        yield s["C0"] * (c[A_ + l] - pub[48 + l])
+        yield s["C1"] * (c[A_ + l] - pub[64 + l])
+        yield s["TAG_END"] * (n[M + l] - c[A_ + l])
+        yield s["CLIMB"] * ((1 - n[DIR]) * (n[M + l] - c[A_ + l]) + n[DIR] * (n[M + 16 + l] - c[A_ + l]))
+        yield s["TREE_END"] * (c[REAL] * (pub[l] - c[A_ + l]))
+    for l in range(4):
+        yield (s["TAP_R1"] + s["NOTE_R1"]) * (c[M + 16 + l] - c[V + l])
+        yield s["KEEP_IN"] * (n[V + l] - c[V + l])
+    for i in range(49, 64): yield s["NOTE_R1"] * c[i]
+    yield s["NOTE_R1"] * ((1 - c[REAL]) * (c[M + 16] + c[M + 17] + c[M + 18] + c[M + 19]))
+    yield s["KEEP_IN"] * (n[REAL] - c[REAL])
+
+def tap_table():
+    s = slot_table("K_TAP K_NOTE END0 END1 END2 END3 SIGN FIRST LAST".split())
+    for i in range(4):
+        s["K_TAP" if i < 2 else "K_NOTE"][32 * i + 2] = 1
+        s["SIGN"][32 * i + 1] = 1 if i < 2 else P - 1
+        s["END%d" % i][32 * i + 31] = 1
+    s["FIRST"][0] = s["LAST"][127] = 1
+    return s
+def tap_rules(c, n, s, pub):
+    A_, K, LO, HI = 256, 272, 312, 313
+    yield from compression(c, n, s, (), [("K_TAP", key("tap", 2)), ("K_NOTE", key("note"))], None)
+    for l in range(16):
+        for i in range(4): yield s["END%d" % i] * (c[A_ + l] - pub[16 * i + l])
+    for i in range(49, 64): yield s["R1"] * c[i]
+    for col, lo, hi in ((LO, 0, 25), (HI, 25, 49)):
+        v = E(0)
+        for i in range(lo, hi): v = v + (1 << (i - lo)) * c[i]
+        yield s["FIRST"] * c[col]
+        yield (1 - s["LAST"]) * (n[col] - c[col]) - s["SIGN"] * v
+    carry = c[K] + c[K + 1] - 2
+    yield s["LAST"] * (c[LO] + (pub[64] - pub[66]) - (1 << 25) * carry)
+    yield s["LAST"] * (c[HI] + (pub[65] - pub[67]) + carry)
+
+SPEND = Kind("pool-spend-half-v2", 11, 334, 26, 80, 36, 20, 3, 3, 174080, spend_table(), spend_rules)
+TAP = Kind("pool-tap-half-v2", 7, 314, 19, 84, 40, 12, 2, 2, 153600, tap_table(), tap_rules)
+
+def verify_half(half, v, raw):
+    h, two = bytes.fromhex, lambda k: [limbs(bytes.fromhex(x)) for x in v[k]]
+    t, c, cm = two("numbers"), two("taps"), two("commitments")
+    if half == "spend": return check(SPEND, limbs(h(v["root"])) + t[0] + t[1] + c[0] + c[1], raw)
+    a, b = int(v["value_in"]), int(v["value_out"])
+    if a >> 49 or b >> 49: raise Refuse("VALUE_RANGE")
+    check(TAP, c[0] + c[1] + cm[0] + cm[1] + [a % 2**25, a >> 25, b % 2**25, b >> 25] + limbs(h(v["context"])), raw)
+
+def halves(d):
+    idx = json.load(open(os.path.join(d, "vectors.json")))
+    for t, k in idx["keys"].items():
+        assert blake3(b"", derive_key_context=f"BHRAM2 bhram-testnet-4 private pool v2 {t}").digest().hex() == k
+    count = bad = 0
+    for v in idx["proofs"]:
+        raw = open(os.path.join(d, v["file"]), "rb").read()
+        cases = [(v["file"], raw, v["expect"])]
+        for c in idx["damage"][v["half"]]:
+            if c["file"] == v["file"]:
+                at = c["at"]
+                cases.append((f"{v['file']} byte {at}", raw[:at] + bytes([raw[at] ^ c["xor"]]) + raw[at + 1:], c["expect"]))
+        for name, b, expect in cases:
+            count += 1
+            try: got = verify_half(v["half"], v["statement"], b) or "ACCEPT"
+            except Refuse as e: got = str(e)
+            if got != expect:
+                bad += 1
+                print(f"DISAGREE {name}: vector says {expect}, specification gives {got}")
+    print(f"halves: {count} vectors, {bad} disagreements")
+    return bad
+
 
 def read(s):
     h = bytes.fromhex
@@ -584,7 +704,7 @@ def h_in_text(d, name):
     """The constant as printed in section 6, so that a change of the
     parameters cannot leave an old one in the document."""
     text = open(os.path.join(d, "..", "PRIVATE-SPEC.md")).read()
-    return "".join(re.search(name + r" \(\d+ bytes\)\n((?:\s+[0-9a-f]+\n)+)", text)[1].split())
+    return "".join(re.search(r"^ +" + name + r" \(\d+ bytes\)\n((?:\s+[0-9a-f]+\n)+)", text, re.M)[1].split())
 
 def main(d):
     idx = json.load(open(os.path.join(d, "vectors.json")))
@@ -607,11 +727,13 @@ def main(d):
             bad += 1
             print(f"DISAGREE {name}: vector says {expect}, specification gives {got}")
     print(f"{len(cases)} vectors, {bad} disagreements")
-    for n, b in (("STARK", SEED_STARK), ("PCS", SEED_PCS), ("FRI", SEED_FRI)):
+    for n, b in (
+            (half + n, f(k)) for half, k in (("", PAYMENT), ("SPEND ", SPEND), ("TAP ", TAP))
+            for n, f in (("STARK", seed_stark), ("PCS", seed_pcs), ("FRI", seed_fri))):
         print(n, len(b), b.hex())
         if h_in_text(d, n) != b.hex():
             bad += 1
             print(f"DISAGREE seed {n}: the text prints another constant")
-    return bad
+    return bad + halves(os.path.join(d, "halves"))
 
 if __name__ == "__main__": sys.exit(1 if main(sys.argv[1]) else 0)

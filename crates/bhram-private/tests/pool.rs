@@ -2,8 +2,7 @@
 #![cfg(not(debug_assertions))] // Real proofs: run with --release.
 use bhram_core::{
     Amount, Decode, Encode, GenesisHash, KeyPair, KeyRole, Lock, Mnemonic, ModuleProof, NoteId,
-    Payload, Tx,
-    TxIn, TxOut, Unlock,
+    Payload, Tx, TxIn, TxOut, Unlock,
 };
 use bhram_private::body::{self, Body, Compact};
 use bhram_private::sealed::{Scanner, Sealed};
@@ -79,7 +78,9 @@ fn story() -> &'static Story {
             let m = state::meta(&store).unwrap();
             assert_eq!(wa.root().1, m.frontier.root);
             assert!(wa.settle(&m) && wb.settle(&m));
-            assert!([&*wa, &*wb].iter().any(|w| w.ready().count() < w.notes().count()));
+            assert!([&*wa, &*wb]
+                .iter()
+                .any(|w| w.ready().count() < w.notes().count()));
             for w in [&*wa, &*wb] {
                 let ready: Vec<_> = w.ready().map(|n| n.nullifier).collect();
                 for n in w.notes().filter(|n| !ready.contains(&n.nullifier)) {
@@ -87,7 +88,14 @@ fn story() -> &'static Story {
                         .into_iter()
                         .find(|(k, _)| k.viewing_key().to_bytes() == w.viewing_key().to_bytes())
                         .unwrap();
-                    let early = w.transfer(&key, &terms(), &key.address(), amount(1), &[n.nullifier], &[9; 32]);
+                    let early = w.transfer(
+                        &key,
+                        &terms(),
+                        &key.address(),
+                        amount(1),
+                        &[n.nullifier],
+                        &[9; 32],
+                    );
                     assert_eq!(early.err(), Some(PoolError::NotYet));
                 }
             }
@@ -178,7 +186,14 @@ fn a_restored_wallet_waits_out_what_it_may_have_sent() {
     let day = bhram_core::params::MAX_TX_LIFE_MS;
     let pay = |w: &PoolWallet, chain_ms| {
         let t = Terms::at(CHAIN, amount(10_000), chain_ms);
-        w.transfer(&alice, &t, &alice.address(), amount(1), &pick(w, 10_001), &[9; 32])
+        w.transfer(
+            &alice,
+            &t,
+            &alice.address(),
+            amount(1),
+            &pick(w, 10_001),
+            &[9; 32],
+        )
     };
     let refused = Err(PoolError::Rule(
         "restored wallet: no new private payment until every payment sent before the restore has expired",
@@ -197,7 +212,10 @@ fn a_restored_wallet_waits_out_what_it_may_have_sent() {
     assert_eq!(pay(&w, day + 100).map(|_| ()), refused);
     // It waits a day and no longer, and then looks like any other.
     let tx = pay(&w, day + 101).unwrap();
-    assert_eq!(tx.valid_until_ms, Terms::at(CHAIN, amount(10_000), day + 101).valid_until_ms());
+    assert_eq!(
+        tx.valid_until_ms,
+        Terms::at(CHAIN, amount(10_000), day + 101).valid_until_ms()
+    );
     node(&mut s.end.clone(), &tx).unwrap();
 }
 
@@ -539,7 +557,9 @@ fn nothing_can_be_changed_in_transit() {
     refused("proof of another", before, &other, bad);
     let none = PoolError::Rule("a private payment carries its proof");
     // A pruned proof is refused by the chain's own check already.
-    let pruned = PoolError::Encoding(bhram_core::CoreError::Rule("a pruned proof cannot be checked"));
+    let pruned = PoolError::Encoding(bhram_core::CoreError::Rule(
+        "a pruned proof cannot be checked",
+    ));
     for (proof, why) in [(ModuleProof::None, none), (pay.proof.pruned(), pruned)] {
         let mut t = pay.clone();
         t.proof = proof;
@@ -547,9 +567,7 @@ fn nothing_can_be_changed_in_transit() {
     }
     // The chain lets other modules have longer proofs; the pool keeps to
     // its own limit.
-    const {
-        assert!(bhram_core::params::MAX_MODULE_PROOF_BYTES > bhram_private::proof::MAX_PROOF_BYTES)
-    };
+    const { assert!(bhram_core::params::MAX_MODULE_PROOF_BYTES > bhram_private::proof::MAX_PROOF_BYTES) };
     let mut long = pay.clone();
     long.proof = ModuleProof::Raw(vec![0; bhram_private::proof::MAX_PROOF_BYTES + 1]);
     refused("too long a proof", before, &long, bad);
@@ -729,7 +747,11 @@ fn addresses() {
         mixed[part.clone()].copy_from_slice(&other[part]);
         let mixed = PoolAddress::from_bytes(&mixed).unwrap();
         assert_ne!(mixed.check_number(), number);
-        let patched = mixed.to_string().replacen(&mixed.check_number().replace(' ', ""), &number.replace(' ', ""), 1);
+        let patched = mixed.to_string().replacen(
+            &mixed.check_number().replace(' ', ""),
+            &number.replace(' ', ""),
+            1,
+        );
         assert!(patched.parse::<PoolAddress>().is_err());
     }
     let mut wrong = text.clone().into_bytes();

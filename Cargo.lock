@@ -763,6 +763,7 @@ version = "0.2.0"
 dependencies = [
  "bhram-core",
  "bhram-ledger",
+ "bhram-slip",
  "bhram-verify2",
  "blake3",
  "chacha20poly1305 0.11.0",
@@ -885,6 +886,18 @@ dependencies = [
  "bhram-consensus",
  "bhram-core",
  "bhram-ledger",
+]
+
+[[package]]
+name = "bhram-slip"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-lang",
+ "bhram-vm",
+ "blake3",
+ "proptest",
+ "zeroize",
 ]
 
 [[package]]

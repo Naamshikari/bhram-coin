@@ -2,6 +2,8 @@
 //! inside it nobody but the two sides sees who paid whom or how much.
 //!
 //! * [`circuit`]: what is proven. [`proof`]: how.
+//! * [`halves`]: the proof for notes with one-time keys, in two halves.
+//! * [`onetime`], [`pay`]: wallet and ledger rule for those notes, switched off.
 //! * [`second`]: the second, independent verifier; every proof needs both.
 //! * [`state`]: what every node keeps, including the turnstile: the pool
 //!   can never pay out more than was paid in, even if a proof lied.
@@ -15,10 +17,13 @@
 pub mod body;
 pub mod circuit;
 pub mod error;
+pub mod halves;
 pub mod hash;
 pub mod keys;
 #[cfg(feature = "ledger")]
 pub mod module;
+pub mod onetime;
+pub mod pay;
 pub mod proof;
 pub mod sealed;
 pub mod second;
@@ -29,6 +34,6 @@ pub mod wallet;
 
 pub use body::{Body, Compact, FEE_STEPS, FORWARD, KINDS, SHIELD, TRANSFER, UNSHIELD};
 pub use error::PoolError;
-pub use second::{Dispute, DISPUTE};
 pub use keys::{PoolAddress, SpendingKey, ViewingKey};
+pub use second::{Dispute, DISPUTE};
 pub use wallet::{shield, PoolWallet, Terms, ToModule};
