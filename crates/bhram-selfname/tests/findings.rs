@@ -7,7 +7,7 @@ use bhram_selfname::circuit::Shape;
 use bhram_selfname::hash;
 use bhram_selfname::note::{challenge, Opening, Tap, PAIRS};
 use bhram_selfname::rules;
-use bhram_selfname::state::Event;
+use bhram_selfname::state;
 use bhram_selfname::wallet::*;
 use bhram_selfname::Error;
 use common::*;
@@ -88,7 +88,7 @@ fn s2_a_refund_is_worth_the_note_and_nothing_else() {
     assert_eq!(w.host.taken - before, u128::from(COIN));
     w.pass(31 * HOUR);
     assert_eq!(
-        w.host.refunds,
+        w.host.to_pool,
         vec![(note.refund_owner, COIN, note.refund_blinding())]
     );
     let mut fresh = w.rng.fresh();
@@ -96,10 +96,10 @@ fn s2_a_refund_is_worth_the_note_and_nothing_else() {
         let record = p.prepare(COIN, (rules::epoch_of(w.now), s), f).unwrap();
         let a = bhram_selfname::wallet::Arming {
             record,
-            bond_root: w.state.root(),
+            bond_root: w.root(),
             proof: bhram_selfname::proof::Proof(vec![]),
         };
-        w.state.arm(&mut w.host, &a, w.now)
+        w.arm_raw(&a)
     };
     let owner = fresh.refund_owner;
     slot(&mut w, &mut payer, fresh, 0).unwrap();
@@ -123,7 +123,7 @@ fn s3_forged_claims_do_not_dilute_the_victim() {
     );
     w.claim(who(1), &note.id(), &r1, &t1).unwrap();
     w.claim(who(2), &note.id(), &r2, &t2).unwrap();
-    let (_, bond, s) = w.state.flagged[0];
+    let (bond, s) = (w.cuts()[0].bond.0, w.cuts()[0].s.0);
     assert_eq!(s, thief.s);
     for i in 0..200u32 {
         let req = w.request(who(100 + (i % 100) as u8));
@@ -149,7 +149,7 @@ fn s3_forged_claims_do_not_dilute_the_victim() {
     assert_eq!(w.paid(who(1)), 100 * COIN);
     assert_eq!(w.paid(who(2)), 100 * COIN);
     assert!((100..200u8).all(|i| w.paid(who(i)) == 0));
-    assert!(w.state.bonds[&bond].flag.as_ref().unwrap().closed);
+    assert!(w.bond(&bond).flag.unwrap().closed);
 }
 
 /// S3: the thief himself can still make claims, with the tap key. The one
@@ -204,13 +204,13 @@ fn s5_roots_expire_by_time_and_unbonding_waits_for_them() {
         let n = w.arm(&mut t, COIN, 0);
         (t, n)
     };
-    let root = w.state.root();
+    let root = w.root();
     // Someone unbonds, someone is cut, while `honest` makes its proof.
     let left = hash::bond_id(&leaver.s);
-    let owner = w.state.bonds[&left].owner;
+    let owner = w.bond(&left).owner;
     w.host.signer = Some(owner);
     let t0 = w.now;
-    w.state.unbond(&mut w.host, &left, w.now).unwrap();
+    w.unbond(&left).unwrap();
     w.tick();
     for to in [1, 2] {
         let req = w.request(who(to));
@@ -224,7 +224,7 @@ fn s5_roots_expire_by_time_and_unbonding_waits_for_them() {
         Error::Flagged
     );
     w.tick();
-    assert_ne!(root, w.state.root());
+    assert_ne!(root, w.root());
     w.pass(rules::ROOT_LIFE_MS / 2);
     w.arm_under(&mut honest, COIN, 0, root).unwrap();
     // The leaver can still arm too, up to the last moment of that root,
@@ -245,13 +245,13 @@ fn s5_roots_expire_by_time_and_unbonding_waits_for_them() {
     // Last moment of the note's claim time: the bond is still here to cut.
     w.now = rules::deadline(&rules::Params::V1, t0 + rules::ROOT_LIFE_MS);
     w.host.signer = Some(owner);
-    assert!(w.state.withdraw(&mut w.host, &left, w.now).is_err());
+    assert!(w.withdraw(&left, w.now).is_err());
     for to in [3, 4] {
         let req = w.request(who(to));
         let tap = copy_of(&leaver).pay(&note.id(), &req).unwrap();
         w.claim(who(to), &note.id(), &req, &tap).unwrap();
     }
-    assert!(w.state.bonds[&left].flag.is_some());
+    assert!(w.bond(&left).flag.is_some());
 }
 
 /// S5: the money waits for the roots to expire and then for the last note
@@ -262,27 +262,16 @@ fn s5_a_leaving_bond_waits_for_roots_and_notes() {
     let mut w = World::new(14);
     let a = w.bonded();
     let id = hash::bond_id(&a.s);
-    let owner = w.state.bonds[&id].owner;
+    let owner = w.bond(&id).owner;
     w.host.signer = Some(owner);
     let t0 = w.now;
-    w.state.unbond(&mut w.host, &id, t0).unwrap();
+    w.unbond(&id).unwrap();
     // Not before the bond is out of the tree, however long that takes.
-    assert!(w.state.withdraw(&mut w.host, &id, u64::MAX).is_err());
+    assert!(w.withdraw(&id, u64::MAX).is_err());
     w.tick();
     let last = t0 + rules::ROOT_LIFE_MS + rules::drain_ms(&rules::Params::V1);
-    assert!(w.state.withdraw(&mut w.host, &id, last).is_err());
-    w.state.withdraw(&mut w.host, &id, last + 1).unwrap();
-}
-
-/// S6: only an owner with a hardware-bound device gets a bond.
-#[test]
-fn s6_no_bond_without_hardware() {
-    let mut w = World::new(7);
-    let owner = who(9);
-    w.host.signer = Some(owner);
-    w.host.no_hardware.insert(owner);
-    let r = w.state.deposit(&mut w.host, [1; 32], owner, w.now);
-    assert!(r.is_err());
+    assert!(w.withdraw(&id, last).is_err());
+    w.withdraw(&id, last + 1).unwrap();
 }
 
 /// S6: an older copy of the disk (snapshot, system restore, folder sync)
@@ -307,11 +296,7 @@ fn s6_a_rolled_back_disk_opens_nothing() {
     let c = w.arm(&mut payer, COIN, 0);
     let r3 = w.request(who(3));
     payer.pay(&c.id(), &r3).unwrap();
-    assert!(!w
-        .state
-        .events
-        .iter()
-        .any(|e| matches!(e, Event::Slashed { .. })));
+    assert!(w.cuts().is_empty());
 }
 
 /// S5: no flood of bonds pushes out the root somebody's proof is being
@@ -328,21 +313,19 @@ fn s5_a_flood_of_bonds_pushes_no_root_out() {
         for _ in 0..2 {
             let owner = OwnerCommit(w.rng.digest());
             let id = hash::bond_id(&w.rng.digest());
-            w.host.signer = Some(owner);
-            w.state
-                .deposit(&mut w.host, id, owner, start + i * 1000)
-                .unwrap();
+            w.now = start + i * 1000;
+            w.deposit(id, owner).unwrap();
         }
     }
-    let root = w.state.root();
+    let root = w.root();
     let first = start + rules::Params::V1.wallet_age_ms;
     let mut kept = 0;
     for i in 0..=HOUR_OF_BLOCKS {
         w.now = first + i * 1000;
-        let before = w.state.root();
-        w.state.tick(&mut w.host, w.now);
-        assert_ne!(before, w.state.root());
-        kept = kept.max(w.state.roots_kept() as u64);
+        let before = w.root();
+        w.state.tick(&mut w.host, w.now).unwrap();
+        assert_ne!(before, w.root());
+        kept = kept.max(state::roots_kept(&w.host).unwrap());
     }
     assert!(kept <= HOUR_OF_BLOCKS + 2, "{kept}");
     w.arm_under(&mut honest, COIN, 0, root).unwrap();
@@ -672,11 +655,7 @@ fn s7_a_cut_bond_gives_its_place_back() {
     let mut w = World::small(18, 1);
     let (thief, _other) = (w.bonded(), w.bonded());
     let owner = who(3);
-    w.host.signer = Some(owner);
-    assert!(
-        w.state.deposit(&mut w.host, [3; 32], owner, w.now).is_err(),
-        "full"
-    );
+    assert!(w.deposit([3; 32], owner).is_err(), "full");
     let mut t = thief;
     let note = w.arm(&mut t, COIN, 0);
     for to in [1, 2] {
@@ -686,13 +665,9 @@ fn s7_a_cut_bond_gives_its_place_back() {
     }
     w.tick();
     let new = w.bonded();
-    assert!(w.state.place(&hash::bond_id(&new.s)).is_some());
+    assert!(w.place(&hash::bond_id(&new.s)).is_some());
     // The secret of the cut one is public; its id never works again.
-    w.host.signer = Some(owner);
-    assert!(w
-        .state
-        .deposit(&mut w.host, hash::bond_id(&t.s), owner, w.now)
-        .is_err());
+    assert!(w.deposit(hash::bond_id(&t.s), owner).is_err());
 }
 
 /// S3, what is left and must be said: the signature stops outsiders, not
@@ -707,10 +682,7 @@ fn s3_what_a_gang_still_wins() {
         w.now = w.now.next_multiple_of(rules::EPOCH_MS);
         let thief = w.wallet();
         let owner = OwnerCommit(w.rng.digest());
-        w.host.signer = Some(owner);
-        w.state
-            .deposit(&mut w.host, hash::bond_id(&thief.s), owner, w.now)
-            .unwrap();
+        w.deposit(hash::bond_id(&thief.s), owner).unwrap();
         w.now += 7 * 24 * HOUR + rules::EPOCH_MS - 1000;
         w.tick();
         let mut thief = thief;
@@ -766,13 +738,13 @@ fn s7_bounded_work_and_reused_places() {
         let owner = who(i);
         w.host.signer = Some(owner);
         let id = hash::bond_id(&w.rng.digest());
-        w.state.deposit(&mut w.host, id, owner, w.now).unwrap();
+        w.deposit(id, owner).unwrap();
         ids.push((id, owner));
     }
     w.now += 7 * 24 * HOUR;
     let placed = |w: &World| {
         ids.iter()
-            .filter(|(i, _)| w.state.place(i).is_some())
+            .filter(|(i, _)| w.place(i).is_some())
             .count()
     };
     for blocks in 1..=2 {
@@ -781,12 +753,12 @@ fn s7_bounded_work_and_reused_places() {
         assert_eq!(placed(&w), (rules::MAX_STEPS as usize * blocks).min(100));
     }
     let (gone, owner) = ids[7];
-    let place = w.state.place(&gone).unwrap().0;
+    let place = w.place(&gone).unwrap();
     w.host.signer = Some(owner);
-    w.state.unbond(&mut w.host, &gone, w.now).unwrap();
+    w.unbond(&gone).unwrap();
     w.tick();
     let new = w.bonded();
-    assert_eq!(w.state.place(&hash::bond_id(&new.s)).unwrap().0, place);
+    assert_eq!(w.place(&hash::bond_id(&new.s)).unwrap(), place);
 }
 
 /// Found while fixing S5: a bond taken out and put back under the same id
@@ -797,16 +769,16 @@ fn a_returning_bond_waits_seven_days_again() {
     let owner = who(1);
     let id = hash::bond_id(&[7; 32]);
     w.host.signer = Some(owner);
-    w.state.deposit(&mut w.host, id, owner, w.now).unwrap();
+    w.deposit(id, owner).unwrap();
     let first = w.now;
-    w.state.unbond(&mut w.host, &id, w.now).unwrap();
+    w.unbond(&id).unwrap();
     w.pass(40 * HOUR);
-    w.state.withdraw(&mut w.host, &id, w.now).unwrap();
-    w.state.deposit(&mut w.host, id, owner, w.now).unwrap();
+    w.withdraw(&id, w.now).unwrap();
+    w.deposit(id, owner).unwrap();
     w.pass(first + 7 * 24 * HOUR + HOUR - w.now);
-    assert!(w.state.place(&id).is_none());
+    assert!(w.place(&id).is_none());
     w.pass(40 * HOUR);
-    assert!(w.state.place(&id).is_some());
+    assert!(w.place(&id).is_some());
 }
 
 /// Sizes that travel at the tap.
@@ -836,10 +808,10 @@ fn a_root_survives_a_removal_in_its_own_block() {
     let mut w = World::new(12);
     let mut a = w.bonded();
     let b = w.bonded();
-    let root = w.state.root();
+    let root = w.root();
     let gone = hash::bond_id(&b.s);
-    w.host.signer = Some(w.state.bonds[&gone].owner);
-    w.state.unbond(&mut w.host, &gone, w.now).unwrap();
+    w.host.signer = Some(w.bond(&gone).owner);
+    w.unbond(&gone).unwrap();
     w.tick();
     w.arm_under(&mut a, COIN, 0, root).unwrap();
 }
@@ -870,4 +842,90 @@ fn s8_no_second_request_with_the_same_challenge() {
     let seconds = rules::deadline(&rules::Params::V1, 0) / 1000;
     let tries = 100u128 * 10_000_000_000 * u128::from(seconds);
     assert!(tries * 1000 < 1 << PAIRS, "chance over 1 in 1000");
+}
+
+/// A wallet without other money pays the claim's fee out of the note. A
+/// thief who does that a thousand times over cannot eat what is kept for
+/// the shop that proved him.
+#[test]
+fn fees_out_of_claims_never_reach_the_first_victim() {
+    let mut w = World::new(20);
+    let mut thief = w.bonded();
+    let note = w.arm(&mut thief, 100 * COIN, 0);
+    let pay = |w: &mut World, to: u8, fee: u64| {
+        let req = w.request(who(to));
+        let tap = copy_of(&thief).pay(&note.id(), &req).unwrap();
+        w.claim_with_fee(who(to), &note.id(), &req, &tap, fee)
+    };
+    let most = rules::MAX_CLAIM_FEE;
+    assert!(pay(&mut w, 1, most + 1).is_err());
+    pay(&mut w, 1, most).unwrap();
+    pay(&mut w, 2, 1000).unwrap();
+    for _ in 2..rules::MAX_CLAIMS {
+        pay(&mut w, 66, most).unwrap();
+    }
+    assert!(pay(&mut w, 66, most).is_err(), "one note takes only so many");
+    w.pass(60 * HOUR);
+    assert_eq!(w.paid(who(1)), 100 * COIN - most);
+    assert_eq!(w.paid(who(2)), 100 * COIN - 1000);
+    // Every record of the note is gone again, a few in each step.
+    let note = note.id();
+    assert!(state::note(&w.host, &note).unwrap().is_none());
+    let left = w.host.records.len();
+    w.pass(rules::EPOCH_MS);
+    assert!(w.host.records.len() <= left);
+    // Tree, bond, cut, counters: nothing that grows with the claims.
+    assert!(left < 60, "{left} records left");
+}
+
+/// Under the emergency lock a bond goes home without its owner's
+/// signature, but not while a note under it could still be claimed, and
+/// not if it was cut.
+#[test]
+fn a_bond_leaves_under_the_lock_without_a_signature() {
+    let mut w = World::new(21);
+    let mut a = w.bonded();
+    let id = hash::bond_id(&a.s);
+    let owner = w.bond(&id).owner;
+    w.arm(&mut a, COIN, 0);
+    let mut thief = w.bonded();
+    let note = w.arm(&mut thief, COIN, 0);
+    for to in [1, 2] {
+        let req = w.request(who(to));
+        let tap = copy_of(&thief).pay(&note.id(), &req).unwrap();
+        w.claim(who(to), &note.id(), &req, &tap).unwrap();
+    }
+    w.host.signer = None;
+    assert!(w.withdraw(&id, u64::MAX).is_err(), "no lock, no signature");
+    let lock = w.now;
+    w.host.locked_since = Some(lock);
+    let last = lock + rules::drain_ms(&rules::Params::V1);
+    w.pass(last - lock);
+    assert!(w.withdraw(&id, last).is_err());
+    let root = w.root();
+    let got = w.withdraw(&id, last + 1).unwrap();
+    assert_eq!(got, (owner, rules::bond_amount(&rules::Params::V1)));
+    assert_ne!(w.root(), root);
+    assert!(w.withdraw(&id, last + 2).is_err(), "once");
+    assert!(w.withdraw(&hash::bond_id(&thief.s), u64::MAX).is_err());
+    w.tick();
+}
+
+/// The bond id is any 32 bytes its maker likes. It must not be able to
+/// look like a record that holds money (compare bhram-offline).
+#[test]
+fn no_id_looks_like_money() {
+    let mut w = World::new(22);
+    for first in 0..8u8 {
+        let mut id = [first; 32];
+        id[1] = 0;
+        w.deposit(id, who(first)).unwrap();
+        w.audit();
+    }
+    w.pass(8 * 24 * HOUR);
+    assert!((1..8u8).all(|n| {
+        let mut id = [n; 32];
+        id[1] = 0;
+        w.place(&id).is_some()
+    }));
 }

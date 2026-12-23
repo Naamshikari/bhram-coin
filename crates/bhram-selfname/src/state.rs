@@ -66,7 +66,7 @@ pub struct Rules<P: ProofCheck> {
 }
 
 /// Minutes without work looked through in one block.
-const MAX_EMPTY_MINUTES: u32 = 4_096;
+const MAX_EMPTY_MINUTES: u32 = 16_384;
 /// Mark of a slot tag that a cut bond would have; nobody used it.
 const BANNED: Digest = [1; 32];
 const TAKEN: Digest = [0; 32];

@@ -1,14 +1,14 @@
 #![allow(dead_code)]
 use bhram_core::keys::{KeyPair, KeyRole};
-use bhram_core::OwnerCommit;
+use bhram_core::{Hash32, OwnerCommit};
 use bhram_selfname::circuit::Statement;
 use bhram_selfname::error::Result;
 use bhram_selfname::hash::Digest;
 use bhram_selfname::note::{NoteRecord, PAIRS};
 use bhram_selfname::proof::Proof;
 use bhram_selfname::rules;
-use bhram_selfname::state::State;
-use bhram_selfname::state::{Funding, Host, ProofCheck};
+use bhram_selfname::records::{bond_key, decode, held, Bond, Cut, Records, RecordsMut};
+use bhram_selfname::state::{self, Host, ProofCheck, Rules};
 use bhram_selfname::wallet::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -71,42 +71,59 @@ pub fn who(n: u8) -> OwnerCommit {
 
 #[derive(Default)]
 pub struct TestHost {
-    pub genesis: [u8; 32],
+    pub records: BTreeMap<Hash32, Vec<u8>>,
     /// Who signed the transaction being applied.
     pub signer: Option<OwnerCommit>,
-    pub no_hardware: BTreeSet<OwnerCommit>,
+    pub locked_since: Option<u64>,
     pub taken: u128,
-    pub paid: BTreeMap<OwnerCommit, u128>,
+    /// Bonds that went back to their owners, and fees taken from claims.
+    pub returned: u128,
     /// What the pool was told to pay in: owner, value, blinding.
-    pub refunds: Vec<(Digest, u64, [u8; 24])>,
+    pub to_pool: Vec<(Digest, u64, [u8; 24])>,
     pub burned: u128,
     pub insurance: u64,
 }
+impl Records for TestHost {
+    fn get(&self, key: &Hash32) -> Option<Vec<u8>> {
+        self.records.get(key).cloned()
+    }
+    fn next(&self, key: &Hash32) -> Option<(Hash32, Vec<u8>)> {
+        let (k, v) = self.records.range(*key..).next()?;
+        Some((*k, v.clone()))
+    }
+}
+impl RecordsMut for TestHost {
+    fn put(&mut self, key: Hash32, value: Vec<u8>) -> Result<()> {
+        assert!(value.len() <= bhram_ledger::module::MAX_VALUE_BYTES);
+        self.records.insert(key, value);
+        Ok(())
+    }
+    fn delete(&mut self, key: &Hash32) {
+        self.records.remove(key);
+    }
+}
 impl Host for TestHost {
     fn genesis(&self) -> [u8; 32] {
-        self.genesis
+        [0; 32]
     }
     fn signed_by(&self, who: &OwnerCommit) -> bool {
         self.signer == Some(*who)
     }
-    fn hardware_bound(&self, owner: &OwnerCommit) -> bool {
-        !self.no_hardware.contains(owner)
+    fn locked_since(&self) -> Option<u64> {
+        self.locked_since
     }
-    fn take(&mut self, _: Funding, amount: u64) -> Result<()> {
-        self.taken += u128::from(amount);
+    fn to_pool(&mut self, owner: &Digest, amount: u64, blinding: &[u8; 24]) -> Result<()> {
+        assert!(amount > 0);
+        self.to_pool.push((*owner, amount, *blinding));
         Ok(())
     }
-    fn pay(&mut self, to: &OwnerCommit, amount: u64) {
-        *self.paid.entry(*to).or_default() += u128::from(amount);
-    }
-    fn refund_to_pool(&mut self, owner: &Digest, amount: u64, blinding: &[u8; 24]) {
-        self.refunds.push((*owner, amount, *blinding));
-    }
-    fn burn(&mut self, amount: u64) {
+    fn burn(&mut self, amount: u64) -> Result<()> {
         self.burned += u128::from(amount);
+        Ok(())
     }
-    fn to_insurance(&mut self, amount: u64) {
+    fn to_insurance(&mut self, amount: u64) -> Result<()> {
         self.insurance += amount;
+        Ok(())
     }
     fn insurance(&self) -> u64 {
         self.insurance
@@ -114,10 +131,13 @@ impl Host for TestHost {
 }
 impl TestHost {
     pub fn out(&self) -> u128 {
-        self.paid.values().sum::<u128>()
-            + self.refunds.iter().map(|r| u128::from(r.1)).sum::<u128>()
+        self.returned
+            + self.to_pool.iter().map(|r| u128::from(r.1)).sum::<u128>()
             + self.burned
             + u128::from(self.insurance)
+    }
+    pub fn held(&self) -> u128 {
+        held(self.records.values().map(Vec::as_slice)).unwrap()
     }
 }
 
@@ -182,7 +202,7 @@ pub const COIN: u64 = bhram_core::params::MICRO_PER_BHRAM;
 pub struct World {
     pub rng: Rng,
     pub host: TestHost,
-    pub state: State<NoProofs>,
+    pub state: Rules<NoProofs>,
     pub now: u64,
     /// Give every note a key pair of its own, as wallets do.
     pub new_keys: bool,
@@ -190,18 +210,20 @@ pub struct World {
 pub type Wallet = Payer<MemStore, Chip>;
 impl World {
     pub fn new(seed: u64) -> Self {
-        Self {
+        let mut w = Self {
             rng: Rng(seed),
             host: TestHost::default(),
-            state: State::new(rules::Params::V1, NoProofs),
+            state: Rules::new(rules::Params::V1, NoProofs),
             now: 1_000 * HOUR,
             new_keys: false,
-        }
+        };
+        w.tick();
+        w
     }
     /// The same with a bond tree of `2^depth` places.
     pub fn small(seed: u64, depth: usize) -> Self {
         let mut w = Self::new(seed);
-        w.state = State::with_depth(rules::Params::V1, NoProofs, depth);
+        w.state = Rules::with_depth(rules::Params::V1, NoProofs, depth);
         w
     }
     pub fn wallet(&mut self) -> Wallet {
@@ -215,17 +237,45 @@ impl World {
     pub fn bonded(&mut self) -> Wallet {
         let w = self.wallet();
         let owner = OwnerCommit(self.rng.digest());
-        self.host.signer = Some(owner);
-        self.state
-            .deposit(
-                &mut self.host,
-                bhram_selfname::hash::bond_id(&w.s),
-                owner,
-                self.now,
-            )
+        self.deposit(bhram_selfname::hash::bond_id(&w.s), owner)
             .unwrap();
         self.pass(7 * 24 * HOUR);
         w
+    }
+    /// `owner` puts up a bond.
+    pub fn deposit(&mut self, id: Digest, owner: OwnerCommit) -> Result<()> {
+        self.host.signer = Some(owner);
+        self.state.deposit(&mut self.host, id, owner, self.now)?;
+        self.host.taken += u128::from(rules::bond_amount(&self.state.params));
+        Ok(())
+    }
+    /// Whoever signed last asks for it back.
+    pub fn unbond(&mut self, id: &Digest) -> Result<()> {
+        self.state.unbond(&mut self.host, id, self.now)
+    }
+    pub fn withdraw(&mut self, id: &Digest, now: u64) -> Result<(OwnerCommit, u64)> {
+        let out = self.state.withdraw(&mut self.host, id, now)?;
+        self.host.returned += u128::from(out.1);
+        self.audit();
+        Ok(out)
+    }
+    pub fn root(&self) -> Digest {
+        self.state.root(&self.host).unwrap()
+    }
+    pub fn place(&self, id: &Digest) -> Option<u64> {
+        self.state.place(&self.host, id).unwrap().map(|p| p.0)
+    }
+    pub fn bond(&self, id: &Digest) -> Bond {
+        decode(&self.host.records[&bond_key(id)]).unwrap()
+    }
+    pub fn cuts(&self) -> Vec<Cut> {
+        state::cuts_from(&self.host, 0, usize::MAX).unwrap()
+    }
+    /// Money comes from the pool with an arming.
+    pub fn arm_raw(&mut self, a: &Arming) -> Result<Digest> {
+        let id = self.state.arm(&mut self.host, a, self.now)?;
+        self.host.taken += u128::from(a.record.value);
+        Ok(id)
     }
     /// Time passes, a block a minute at most.
     pub fn pass(&mut self, ms: u64) {
@@ -236,12 +286,11 @@ impl World {
         }
     }
     pub fn tick(&mut self) {
-        self.state.tick(&mut self.host, self.now);
+        self.state.tick(&mut self.host, self.now).unwrap();
         self.audit();
     }
     pub fn audit(&self) {
-        assert_eq!(self.state.balance, self.state.held());
-        assert_eq!(self.host.taken, self.host.out() + self.state.held());
+        assert_eq!(self.host.taken, self.host.out() + self.host.held());
     }
     pub fn try_arm<G: Lock<MemStore>>(
         &mut self,
@@ -249,7 +298,7 @@ impl World {
         value: u64,
         slot: u32,
     ) -> Result<NoteRecord> {
-        let root = self.state.root();
+        let root = self.root();
         self.arm_under(w, value, slot, root)
     }
     pub fn arm_under<G: Lock<MemStore>>(
@@ -270,7 +319,7 @@ impl World {
             bond_root,
             proof: Proof(Vec::new()),
         };
-        self.state.arm(&mut self.host, &arming, self.now)?;
+        self.arm_raw(&arming)?;
         Ok(record)
     }
     pub fn arm<G: Lock<MemStore>>(
@@ -295,13 +344,31 @@ impl World {
         req: &bhram_selfname::note::Request,
         tap: &bhram_selfname::note::Tap,
     ) -> Result<()> {
+        self.claim_with_fee(signer, id, req, tap, 0)
+    }
+    /// Paid to the pool address that belongs to `signer`.
+    pub fn claim_with_fee(
+        &mut self,
+        signer: OwnerCommit,
+        id: &Digest,
+        req: &bhram_selfname::note::Request,
+        tap: &bhram_selfname::note::Tap,
+        fee: u64,
+    ) -> Result<()> {
         self.host.signer = Some(signer);
-        let r = self.state.claim(&mut self.host, id, req, tap, self.now);
+        let h = &mut self.host;
+        let r = self
+            .state
+            .claim(h, id, req, tap, &signer.0, fee, self.now);
+        if r.is_ok() {
+            self.host.returned += u128::from(fee);
+        }
         self.audit();
         r
     }
     pub fn paid(&self, who: OwnerCommit) -> u64 {
-        self.host.paid.get(&who).copied().unwrap_or(0) as u64
+        let all = self.host.to_pool.iter();
+        all.filter(|p| p.0 == who.0).map(|p| p.1).sum()
     }
 }
 

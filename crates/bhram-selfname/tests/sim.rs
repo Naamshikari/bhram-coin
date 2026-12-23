@@ -9,7 +9,6 @@ use bhram_core::OwnerCommit;
 use bhram_selfname::hash::Digest;
 use bhram_selfname::note::{NoteRecord, Request, Tap};
 use bhram_selfname::rules::{self, Params};
-use bhram_selfname::state::Event;
 use bhram_selfname::wallet::*;
 use bhram_selfname::{Error, Result};
 use common::*;
@@ -175,10 +174,10 @@ fn run(taps: u64, seed: u64) -> (Count, World) {
         };
         let arming = Arming {
             record: record.clone(),
-            bond_root: w.state.root(),
+            bond_root: w.root(),
             proof: bhram_selfname::proof::Proof(vec![]),
         };
-        if w.state.arm(&mut w.host, &arming, w.now).is_err() {
+        if w.arm_raw(&arming).is_err() {
             dev.vault.0.remove(&record.id());
             c.two_device_slot_clash += 1;
             continue;
@@ -296,24 +295,13 @@ fn tap(
 }
 
 fn report(c: &Count, w: &World, secs: f64) {
-    let slashed = w
-        .state
-        .events
-        .iter()
-        .filter(|e| matches!(e, Event::Slashed { .. }))
-        .count();
-    let refunded = w
-        .state
-        .events
-        .iter()
-        .filter(|e| matches!(e, Event::Refunded { .. }))
-        .count();
+    let slashed = w.cuts().len();
+    // Everything the pool was paid is a claim or a refund.
+    let refunded = w.host.to_pool.len() - c.paid as usize;
     println!("{c:?}\nhonest bonds cut: {slashed}; refunded notes: {refunded}; {secs:.0} s");
     assert_eq!(slashed, 0, "an honest payer was named");
-    assert!(w.state.flagged.is_empty());
-    assert!(w.state.bonds.values().all(|b| b.flag.is_none()));
     // Every note was paid to its payee or refunded, nothing else.
-    assert_eq!(c.paid as usize + refunded, c.taps as usize);
+    assert_eq!(w.host.to_pool.len(), c.taps as usize);
 }
 
 #[test]
@@ -345,5 +333,5 @@ fn without_the_guard_a_rollback_names_an_honest_owner() {
     let r2 = w.request(who(2));
     let t2 = a.pay(&note.id(), &r2).unwrap();
     w.claim(who(2), &note.id(), &r2, &t2).unwrap();
-    assert!(matches!(w.state.events.last(), Some(Event::Slashed { .. })));
+    assert_eq!(w.cuts().len(), 1);
 }

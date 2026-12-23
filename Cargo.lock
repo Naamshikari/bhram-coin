@@ -759,7 +759,9 @@ name = "bhram-selfname"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+ "bhram-ledger",
  "bhram-offline",
+ "bhram-private",
  "blake3",
  "p3-air",
  "p3-baby-bear",

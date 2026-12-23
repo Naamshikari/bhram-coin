@@ -4,7 +4,8 @@ use bhram_core::{Block, Decode, Encode, Hash32, OwnerCommit, Payload};
 use bhram_offline::module::{self as offline, Call};
 use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
-use bhram_private::state::{meta_key, Meta};
+use bhram_private::state::{meta_key, public_deposits, Meta};
+use bhram_selfname::SelfName;
 use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
 use bhram_ledger::{Genesis, Ledger, Module, ModuleId, ModuleVersion};
@@ -14,7 +15,11 @@ use std::sync::Arc;
 /// genesis lists them, and a node whose list differs from its genesis
 /// refuses to start.
 pub fn all() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(PrivatePool), Arc::new(Offline::default())]
+    vec![
+        Arc::new(PrivatePool),
+        Arc::new(Offline::default()),
+        Arc::new(SelfName::default()),
+    ]
 }
 /// The list a new genesis carries.
 pub fn versions() -> Vec<ModuleVersion> {
@@ -51,6 +56,24 @@ pub fn index(
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, StoreError> {
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut feed = Feed::open(store)?;
+    // What other modules paid into the pool: no transaction shows it, and
+    // each has its number among all payments.
+    let deposits = match after.module_store(ModuleId::PrivatePool) {
+        Some(pool) => public_deposits(pool)
+            .map_err(|_| StoreError::Corrupt("the pool's public deposits".into()))?,
+        None => Vec::new(),
+    };
+    let mut deposits = deposits.into_iter().peekable();
+    let mut catch_up = |feed: &mut Feed, out: &mut Vec<(Vec<u8>, Vec<u8>)>| {
+        while let Some((_, paid)) = deposits.next_if(|(n, _)| *n == feed.count.saturating_add(1)) {
+            out.push(feed.next(&FeedEntry {
+                height: block.header.height,
+                time_ms: block.header.time_ms,
+                tx: [0; 32],
+                raw: paid.to_bytes(),
+            }));
+        }
+    };
     for tx in &block.txs {
         let Payload::Module { kind, body } = &tx.payload else {
             continue;
@@ -58,6 +81,7 @@ pub fn index(
         if bhram_private::KINDS.contains(kind) {
             // It is final, so it parses.
             if let Ok((body, _)) = bhram_private::body::parse(tx) {
+                catch_up(&mut feed, &mut out);
                 let e = FeedEntry {
                     height: block.header.height,
                     time_ms: block.header.time_ms,
@@ -73,6 +97,7 @@ pub fn index(
             }
         }
     }
+    catch_up(&mut feed, &mut out);
     if feed.grew {
         let counted = record_of(after, ModuleId::PrivatePool, &meta_key())
             .and_then(|b| Meta::from_bytes(&b).ok())
@@ -169,6 +194,7 @@ pub const FEED_PREFIX: &[u8] = b"private/feed/";
 pub struct FeedEntry {
     pub height: u64,
     pub time_ms: u64,
+    /// Zero if another part of the ledger paid into the pool by itself.
     pub tx: [u8; 32],
     /// The payment without its proof.
     pub raw: Vec<u8>,

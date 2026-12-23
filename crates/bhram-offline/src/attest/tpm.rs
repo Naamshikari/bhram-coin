@@ -298,7 +298,7 @@ pub fn said_by<'a>(ak: &Cert, attest: &'a [u8], signature: &[u8]) -> Result<Atte
             use rsa::pkcs8::DecodePublicKey;
             let sig = r.sized()?;
             r.end()?;
-            let k = rsa::RsaPublicKey::from_public_key_der(&ak.spki()?).map_err(|_| wrong())?;
+            let k = rsa::PublicKey::from_public_key_der(&ak.spki()?).map_err(|_| wrong())?;
             let s = rsa::pkcs1v15::Signature::try_from(sig).map_err(|_| wrong())?;
             rsa::pkcs1v15::VerifyingKey::<Sha256>::new(k)
                 .verify_prehash(&digest, &s)

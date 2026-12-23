@@ -278,7 +278,8 @@ api! {
     pub struct PrivatePayment {
         pub height: u64,
         pub time_ms: u64,
-        /// The transaction it came in.
+        /// The transaction it came in; all zeros if the ledger itself paid
+        /// into the pool, as at the end of an offline note.
         pub tx: String,
         /// The payment without its proof, canonical bytes as hex.
         pub raw: String,
