@@ -16,7 +16,7 @@ use bhram_offline::ledger::{Certificate, KnownValidators};
 use bhram_offline::Params;
 use bhram_private::body::{self, Forward, MIN_FORWARD_FEE_MICRO, MIN_POOL_FEE_MICRO};
 use bhram_private::module::PrivatePool;
-use bhram_private::state::{meta, public_deposits};
+use bhram_private::state::{meta, public_deposit};
 use bhram_private::{shield, PoolWallet, SpendingKey, Terms, FORWARD};
 use bhram_selfname::hardware::{Evidence, Locks, Subject};
 use bhram_selfname::module::{Call, SelfName};
@@ -87,7 +87,7 @@ impl Person {
     fn new(n: u8, account: u32) -> Self {
         let words = Mnemonic::from_entropy(&[n; 32]).unwrap();
         let key = SpendingKey::from_mnemonic(&words, "", account);
-        let pool = PoolWallet::new(key.viewing_key().clone());
+        let pool = PoolWallet::for_new_keys(key.viewing_key().clone());
         Self { key, pool }
     }
     fn balance(&self) -> u64 {
@@ -118,19 +118,30 @@ impl World {
     /// serves it.
     fn block(&mut self, gap_ms: u64, txs: &[Tx]) {
         self.c.block(gap_ms, txs);
-        let pool = self.c.ledger.module_store(ModuleId::PrivatePool).unwrap();
-        for (_, paid) in public_deposits(pool).unwrap() {
-            self.people
-                .iter_mut()
-                .for_each(|p| p.pool.apply_compact(&paid));
+        self.follow(txs);
+        if !txs.is_empty() {
+            // A minute later what came into the pool can be spent.
+            self.c.block(60_000, &[]);
+            self.follow(&[]);
         }
+    }
+    fn follow(&mut self, txs: &[Tx]) {
+        let pool = self.c.ledger.module_store(ModuleId::PrivatePool).unwrap();
+        let people = &mut self.people;
+        let deposits = |people: &mut Vec<Person>| {
+            while let Some(paid) = public_deposit(pool, people[0].pool.payments()) {
+                people.iter_mut().for_each(|p| p.pool.apply_compact(&paid));
+            }
+        };
         for tx in txs {
             if let Ok((b, _)) = body::parse(tx) {
-                self.people.iter_mut().for_each(|p| p.pool.apply(&b));
+                deposits(people);
+                people.iter_mut().for_each(|p| p.pool.apply(&b));
             }
         }
+        deposits(people);
         let now = meta(pool).unwrap();
-        assert!(self.people.iter().all(|p| p.pool.agrees(&now)));
+        assert!(people.iter_mut().all(|p| p.pool.settle(&now)));
     }
     fn pass(&mut self, hours: u64) {
         for _ in 0..hours {
@@ -147,11 +158,7 @@ impl World {
         self.c.ledger.module(m).unwrap().0
     }
     fn terms(&self, fee: u64) -> Terms {
-        Terms {
-            network: self.c.net(),
-            fee: amt(fee),
-            valid_until: 0,
-        }
+        Terms::at(self.c.net(), amt(fee), self.now())
     }
     /// A signed call; money from and to ordinary notes of `by`.
     fn call(&self, by: &KeyPair, call: &Call, put: u64, take: u64) -> Tx {
@@ -461,7 +468,7 @@ fn a_copy_names_its_maker_a_refund_returns_and_a_lock_frees_bonds() {
     w.people.push(Person::new(1, 1));
     w.people[3].pool = {
         // It follows the pool from its beginning, as any wallet.
-        let mut p = PoolWallet::new(w.people[3].key.viewing_key().clone());
+        let mut p = PoolWallet::for_new_keys(w.people[3].key.viewing_key().clone());
         for (b, _) in &w.c.blocks {
             for tx in &b.txs {
                 if let Ok((body, _)) = body::parse(tx) {

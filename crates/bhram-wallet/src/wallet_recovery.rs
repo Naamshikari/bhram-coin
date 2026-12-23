@@ -65,7 +65,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
     pub async fn prepare_recovery(&mut self, lost: Secret) -> Result<Preview> {
         let no = |w: &str| Err(WalletError::NotAllowed(w.into()));
         let now = self.clock.now_ms();
-        let base = self.current_height().await?;
+        let (base, base_ms) = self.newest().await?;
         let me = self.info()?.address;
         let from = self.protocol.address(&lost)?;
         if from == me { return no("these are the words of this very wallet; make a new wallet and recover into it"); }
@@ -92,7 +92,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let preview = Preview { draft: hex::encode(random::<16>()?), amount: 0, fee, total: 0, receives: 0, change,
             notes_used: 1, call: None, same_as_pending, action: action.clone() };
         self.keep_draft(&preview.draft, Draft { action, order: None, private: false, notes: vec![note], extra: None, claims: vec![],
-            change, fee, income: 0, turn: 0, leads: None, lost: Some(lost), base, at: now, deposit: 0 });
+            change, fee, income: 0, turn: 0, leads: None, lost: Some(lost), base, base_ms, at: now, deposit: 0 });
         Ok(preview)
     }
 

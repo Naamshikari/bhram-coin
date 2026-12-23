@@ -372,7 +372,8 @@ fn vaults_with_stolen_and_lost_keys_on_a_real_network() {
         assert_eq!((seen["call"].as_str(), seen["values"][0]["value"].as_str(), seen["complete"].as_bool(), &seen["refused_now"]),
             (Some("agree"), Some(format!("@{to}").as_str()), Some(false), &Value::Null), "{seen}");
         assert_ne!(two.raw(PORT, &["joint", "send", &t]).0, Some(0), "one signature is missing");
-        let full = text(&two.run(&["joint", "sign", &t]));
+        assert_ne!(two.raw(PORT, &["joint", "sign", &t]).0, Some(0), "nobody saw it");
+        let full = text(&two.run(&["joint", "sign", &t, "--yes"]));
         let id = text(&two.run(&["joint", "send", &full])["id"]);
         let end = Instant::now() + Duration::from_secs(120);
         for p in [one, two] {

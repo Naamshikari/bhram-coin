@@ -307,6 +307,7 @@ fn the_emergency_lock_does_not_give_a_paid_note_back() {
     };
     go(&mut c, at);
     assert!(c.ledger.locked());
+    let tx = call(&c, &payer, &claim, 0, &[]);
     assert!(c.why(&tx).to_string().contains("only backup keys"));
     let bare = |c: &Chain, x: &Call| {
         let (kind, body) = (x.kind(), x.body());

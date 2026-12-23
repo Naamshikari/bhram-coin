@@ -683,9 +683,9 @@ impl Seat {
         let a = k.answer(&Real, lock, roster, spend, now_ms, &mut Later { log: &mut self.log, count: &mut self.count }).map_err(isl)?;
         Ok(match a { Answer::Vote(v) => Message::Vote(v), Answer::Conflict(s) => Message::Conflict(s) })
     }
-    pub fn approve(&self, roster: &Roster, seat: u8, key: &OwnerCommit, owner: &OwnerCommit) -> Result<String> {
+    pub fn approve(&self, roster: &Roster, seat: u8, key: &OwnerCommit, owner: &OwnerCommit, until_ms: u64) -> Result<String> {
         let k = self.keeper.as_ref().ok_or_else(|| no("this device has no seat yet"))?;
-        k.approve(roster, seat, key, owner).map(|a| put(&a)).map_err(isl)
+        k.approve(roster, seat, key, owner, until_ms).map(|a| put(&a)).map_err(isl)
     }
     pub fn view(&self, office: Option<Office>) -> KeeperView {
         KeeperView { key: text(&self.commit()), island: self.head.seat.map(|s| s.0), seat: self.head.seat.map(|s| s.1),

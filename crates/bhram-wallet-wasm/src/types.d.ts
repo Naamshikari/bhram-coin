@@ -92,7 +92,7 @@ export interface AssetBalance { asset: Id; symbol: string; decimals: number; iss
 export type State = "pending" | "final" | "refused";
 export interface Payment {
   id: Id; draft: string; action: Action; inputs: Id[]; input_total: Micro; change: Micro; fee: Micro; raw: string;
-  created_ms: number; private: boolean; base_height: number; valid_until: number; state: State;
+  created_ms: number; private: boolean; base_height: number; valid_until_ms: number; state: State;
   height?: number; time_ms?: number; by?: Id; sends: number; last_send_ms: number; node_said?: string;
   /** Another wallet signs it too. waits: not yet, so nothing was sent; hand over `joint_text`. */
   joint?: { payer: string; until_ms: number; waits: boolean };
@@ -105,7 +105,7 @@ export type LockView =
   | { template: "multi_key"; needed: number; members: string[] }
   | { template: "allowance"; from: string; to: string; limit: Micro; period_ms: number; revocable: boolean; expires_at_ms: number | null; payees: string[]; available_now: Micro; next_period_ms: number };
 export interface LockedNote { id: Id; value: Micro; mine: boolean; proven: boolean; lock: LockView }
-export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; signed_by: string[]; complete: boolean }
+export interface SharedView { to: string; receives: Micro; fee: Micro; note: Id; needed: number; /** No block later than this may contain it. */ until_ms: number; signed_by: string[]; complete: boolean }
 /** Worked out from the transaction, the proven code and the proven contract, never from the sender's word. */
 export interface JointView {
   id: Id; /** null: it starts a contract. */ contract: Id | null; package: Id; name: string; call: string; values: Named[];

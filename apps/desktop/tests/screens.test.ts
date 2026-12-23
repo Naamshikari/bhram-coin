@@ -247,6 +247,16 @@ test("on an island nothing is paid without a look at the amount, and strange kee
   await p.getByText("One person can hold all seven seats").waitFor();
 }));
 
+test("both sides can compare the check number of a private address", () => open("wallet=open&pays=1&all=1", async (p) => {
+  await go(p, "Shielded");
+  await p.getByText("Check number: 5c1e 0d7a b93f 4286 8e14 70cb fd26 a953").waitFor();
+  await press(p, "Send privately");
+  const to = p.getByLabel("To");
+  await to.fill("bhrp2" + "00112233445566778899aabbccddeeff".repeat(3));
+  await p.getByText("Check number: 0011 2233 4455 6677 8899 aabb ccdd eeff").waitFor();
+  await to.fill("bhr1");
+  assert.equal(await p.getByText("Check number: 0011").count(), 0);
+}));
 test("a stopped private pool says so and offers no private payment", () => open("wallet=open&pays=1&all=1&stopped=1", async (p) => {
   await go(p, "Shielded");
   await p.getByText("The private pool is stopped.").waitFor();

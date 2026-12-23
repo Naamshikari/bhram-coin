@@ -20,6 +20,10 @@ pub const MAX_STEPS_PER_BLOCK: usize = 64;
 /// A longer gap between blocks is a halt of the chain and does not count
 /// towards any deadline.
 pub const HALT_MS: u64 = 10 * MINUTE;
+/// Longest a keeper's yes to a newcomer may last. Without an end five of
+/// them could be collected and used years later, when nobody means them
+/// any more.
+pub const APPROVAL_MS: u64 = 7 * DAY;
 /// Most a payee without other money may pay as fee out of the note.
 pub const MAX_FEE_FROM_NOTE: u64 = MICRO_PER_BHRAM / 10;
 

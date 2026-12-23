@@ -14,7 +14,7 @@
 //! A module transaction may come without any signature, paid from the
 //! bucket. Nothing then ties its contents to its author except the
 //! module's own proof, so that proof must cover the outputs, the fee,
-//! `valid_until` and the genesis hash, and `apply` must record something
+//! `valid_until_ms` and the genesis hash, and `apply` must record something
 //! that makes a second copy fail (a nullifier, a claim number). The
 //! ledger cannot check this for a module. Notes spent as inputs are the
 //! exception: they need their owners' signatures here as everywhere.
