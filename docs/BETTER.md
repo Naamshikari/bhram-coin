@@ -60,7 +60,7 @@ And a private payment gets as fast as a public one: about 0.66 s instead of 0.92
 | 40% | 60% | 10 |
 
 **Walls.** At one third or less the crooks alone could sign, so nothing online works; there the offline and island notes serve. While no record can be made the pocket is not refilled. And the cover must have been locked before the trouble.
-**Known relatives:** Bazzi and Tucci-Piergiovanni's fractional spending [S] uses small shares to let payments run in parallel, but needs fewer than 1/8 crooked. The aim here is different: silent members, up to one third crooked.
+**Known relatives:** Bazzi and Tucci-Piergiovanni's fractional payments [S] uses small shares to let payments run in parallel, but needs fewer than 1/8 crooked. The aim here is different: silent members, up to one third crooked.
 **It fits the owner's rule for the village:** show more money than you spend. One pocket can serve online, half online and offline.
 
 ## D. Lighter signatures

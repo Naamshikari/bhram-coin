@@ -332,6 +332,7 @@ fn case(kind: Kind, e: usize, lists: &[&[u8]], bad: &[u8]) -> Case {
     let label = format!("{} | weights {} | crooked {}", match kind { Kind::Fork => "one note signed twice, freed after the week", Kind::Multi => "one owner, two notes, three payments", Kind::Child => "payment on a payment, first one signed twice",
         Kind::Honest => "honest owner", Kind::Chain => "honest owner, payment on a payment", Kind::Joint => "two owners in one payment" },
         (0..e).map(|k| w[k][..h].iter().map(|x| x.to_string()).collect::<String>()).collect::<Vec<_>>().join(","), b[..e].iter().map(|x| x.to_string()).collect::<String>());
+    let week = week && e >= 4; // a note can be free again in record 2 at the earliest, so shorter runs need no week
     Case { label, e, h, w, bad: b, notes, pays, swap, week, live, total: std::array::from_fn(|k| w[k].iter().map(|&x| x as u32).sum::<u32>() + b[k] as u32) }
 }
 fn tell(what: &str, c: &Case, s: &Seen, want: bool) -> bool {
@@ -386,13 +387,14 @@ fn main() {
             'all: for x in &rows { for y in &rows { for z in &rows {
                 let col = |i: usize| (x[i], y[i], z[i]); if !(col(0) >= col(1) && col(1) >= col(2)) { continue; } // order of names does not matter
                 let b = |r: &[u8; 3]| { let h: u8 = r.iter().sum(); (h - 1) / 2 }; // 3b < h + b
-                for k in kinds { let c = case(k, 3, &[x, y, z], &[b(x), b(y), b(z)]); let s = deep(&c, &ALL, 50_000_000); n += 1; states += s.states as u64; most = most.max(s.states);
+                for k in kinds { let c = case(k, 3, &[x, y, z], &[b(x), b(y), b(z)]); let s = deep(&c, &ALL, 50_000_000); n += 1; if n % 20 == 0 { eprintln!("  {n} cases, {states} states"); } states += s.states as u64; most = most.max(s.states);
                     if s.story.is_some() || !s.whole { good = false; tell("", &c, &broad(&c, &ALL, 5_000_000), false); break 'all; } } } } }
             println!("{} {n} cases, {states} states in all, largest {most}, all orders", if good { "ok " } else { "FAULT" });
         }
         "seven" => { let cap = num(2, 58_000_000);
+            if a.get(3).is_none() { println!("(3 epochs with one member replaced is large: add the word all)"); }
             const S7: &[&[u8]] = &[&[1, 1, 1, 1, 1]]; const T7: &[&[u8]] = &[&[1, 1, 1, 1, 1, 0], &[0, 1, 1, 1, 1, 1]];
-            for (k, e, l) in [(Kind::Honest, 4, S7), (Kind::Honest, 4, T7), (Kind::Fork, 2, S7), (Kind::Fork, 2, T7), (Kind::Fork, 3, S7), (Kind::Fork, 3, T7)] { let c = case(k, e, l, &[2]); good &= tell("", &c, &deep(&c, &ALL, cap), false); } }
+            for (k, e, l) in [(Kind::Honest, 4, S7), (Kind::Honest, 4, T7), (Kind::Fork, 2, S7), (Kind::Fork, 2, T7), (Kind::Fork, 3, S7), (Kind::Fork, 3, T7)] { if l == T7 && e == 3 && a.get(3).is_none() { continue; } let c = case(k, e, l, &[2]); good &= tell("", &c, &deep(&c, &ALL, cap), false); } }
         "zones" => good = zones(),
         other => panic!("unknown: {}", other),
     }
