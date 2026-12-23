@@ -14,8 +14,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub const T0: u64 = 1_800_000_000_000;
-/// Last block of what joiners send, soon after the start.
-const UNTIL: u64 = 1_400;
+/// The end of everything sent here; no run lasts as long.
+const UNTIL: u64 = T0 + bhram_core::params::MAX_TX_LIFE_MS;
 
 /// What a run may do to its nodes. `n` founding validators of equal
 /// weight, `followers` nodes without a vote.
@@ -968,7 +968,6 @@ impl<'a> World<'a> {
         let k = self.next_tx % claims.len();
         let nonce = (self.next_tx / claims.len()) as u64;
         self.next_tx += 1;
-        let until = self.heights().into_iter().max().unwrap_or(0) + 200;
         let mut tx = Tx::new(
             self.genesis.hash(),
             Payload::Faucet {
@@ -979,7 +978,7 @@ impl<'a> World<'a> {
             vec![],
             vec![],
             Amount::ZERO,
-            until,
+            UNTIL,
         );
         tx.sign(&claims[k]).expect("sign");
         for i in 0..self.nodes.len() {

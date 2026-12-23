@@ -148,7 +148,7 @@ fn terms(c: &Client) -> Res<Terms> {
         network: GenesisHash::from_str(&s.genesis).map_err(text)?,
         fee: amount(FEE.max(MIN_FEE_MICRO))?,
         // Making the proof takes seconds, on a slow computer a minute.
-        valid_until: s.height.saturating_add(2_000),
+        valid_until: s.block_time_ms.saturating_add(60 * 60 * 1_000),
     })
 }
 fn send(c: &Client, tx: &Tx) -> Res {

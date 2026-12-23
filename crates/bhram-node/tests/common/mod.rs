@@ -215,8 +215,13 @@ pub fn until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// No test network gets this high; valid from its first block on.
-const UNTIL: u64 = 1_400;
+/// An hour from now. In steps of an hour, so that the same payment made
+/// again is the same transaction.
+fn end() -> u64 {
+    const HOUR: u64 = 3_600_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    (now / HOUR + 2) * HOUR
+}
 /// A person with a key, drawing test coins and paying.
 pub struct Person(pub KeyPair);
 impl Person {
@@ -229,7 +234,7 @@ impl Person {
     pub fn faucet(&self, net: &GenesisHash, nonce: u64) -> Tx {
         let amount = Amount::from_micro(100_000_000).unwrap();
         let p = Payload::Faucet { to: self.0.commit(), amount, nonce };
-        let mut tx = Tx::new(*net, p, vec![], vec![], Amount::ZERO, UNTIL);
+        let mut tx = Tx::new(*net, p, vec![], vec![], Amount::ZERO, end());
         tx.sign(&self.0).unwrap();
         tx
     }
@@ -239,7 +244,7 @@ impl Person {
         let out = |value, owner: &Person| TxOut { value: a(value), owner: owner.0.commit(), lock: None };
         let input = TxIn { note: NoteId::from_str(&from.id).unwrap(), unlock: Unlock::Key };
         let mut tx = Tx::new(*net, Payload::Transfer, vec![input],
-            vec![out(micro, to), out(from.value.0 - micro - fee, self)], a(fee), UNTIL);
+            vec![out(micro, to), out(from.value.0 - micro - fee, self)], a(fee), end());
         tx.sign(&self.0).unwrap();
         tx
     }

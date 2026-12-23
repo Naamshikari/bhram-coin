@@ -151,7 +151,7 @@ fn scenario(c: &mut Check, root: &Path) -> Res {
         amount: Amount::from_micro(100 * COIN).map_err(text)?,
         nonce: 0,
     };
-    let mut tx = Tx::new(genesis, gift, vec![], vec![], Amount::ZERO, status.height.saturating_add(200));
+    let mut tx = Tx::new(genesis, gift, vec![], vec![], Amount::ZERO, status.block_time_ms.saturating_add(60 * 60 * 1_000));
     tx.sign(&ann).map_err(text)?;
     let s = submit_and_wait(&c.api(0)?, &tx.to_bytes(), Duration::from_secs(120))?;
     if s.state != TxState::Final {

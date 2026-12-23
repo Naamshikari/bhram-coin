@@ -409,7 +409,7 @@ mod tests {
                     let mut tx = match l.notes_of(&p.commit()).first() {
                         None => {
                             let gift = Payload::Faucet { to: p.commit(), amount: amt(50_000_000), nonce: 0 };
-                            Tx::new(id, gift, vec![], vec![], Amount::ZERO, h)
+                            Tx::new(id, gift, vec![], vec![], Amount::ZERO, l.time_ms() + 600_000)
                         }
                         // To a stranger, with change: the usual shape.
                         Some(n) => {
@@ -418,7 +418,7 @@ mod tests {
                             let change = n.value.micro() - 1_000 - fee;
                             let outs = vec![out(1_000, OwnerCommit([h as u8; 32])), out(change, p.commit())];
                             let input = TxIn { note: n.id, unlock: Unlock::Key };
-                            Tx::new(id, Payload::Transfer, vec![input], outs, amt(fee), h)
+                            Tx::new(id, Payload::Transfer, vec![input], outs, amt(fee), l.time_ms() + 600_000)
                         }
                     };
                     tx.sign(p).unwrap();

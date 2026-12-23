@@ -118,7 +118,7 @@ fn a_recovery_checks_and_round_trips() {
     let edits: Vec<fn(&mut Tx)> = vec![
         |t| t.outputs[0].value = amt(51),
         |t| t.fee = amt(MIN_FEE_MICRO + 1),
-        |t| t.valid_until = 5,
+        |t| t.valid_until_ms = 5,
         |t| t.inputs[0].note = NoteId([2; 32]),
         |t| t.network = GenesisHash([8; 32]),
         |t| {

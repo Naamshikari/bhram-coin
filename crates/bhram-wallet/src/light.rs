@@ -127,6 +127,11 @@ impl Light {
         Ok((b, c))
     }
 
+    /// What the node says about a block's time. Proven by nobody.
+    pub async fn time_of(&self, src: &impl Blocks, height: u64) -> Result<u64> {
+        Ok(self.fetch(src, height).await?.0.header.time_ms)
+    }
+
     /// The block at `height`, proven final.
     pub async fn block(&mut self, src: &impl Blocks, height: u64) -> Result<Block> {
         let (b, c) = self.fetch(src, height).await?;

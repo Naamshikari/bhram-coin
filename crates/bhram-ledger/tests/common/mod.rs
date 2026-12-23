@@ -5,8 +5,8 @@ use bhram_ledger::params::*;
 use bhram_ledger::*;
 use std::sync::Arc;
 
-/// Blocks a test's transaction stays valid.
-pub const LIFE: u64 = 1_000;
+/// How long a test's transaction stays valid.
+pub const LIFE: u64 = bhram_core::params::MAX_TX_LIFE_MS;
 pub const T0: u64 = 1_800_000_000_000;
 
 pub struct Rng(pub u64);
@@ -262,7 +262,7 @@ impl Chain {
                 })
                 .collect(),
             amt(fee),
-            self.ledger.height() + LIFE,
+            self.ledger.time_ms() + LIFE,
         );
         for k in by {
             tx.sign(k).unwrap();
