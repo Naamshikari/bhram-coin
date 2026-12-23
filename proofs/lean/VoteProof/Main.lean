@@ -60,13 +60,13 @@ and none of its notes is ever freed; what the payee does after that, and what al
 theorem week_is_safe (a : A1 N) (r : Reach s) (hl : 2 ≤ N.lag) {H : Nat} (hw : N.S + H + N.D + 4 * N.c < N.W)
     {x : N.Pay} {e b e' b' : Nat} (hx : s.accepted x e b) (hk : s.kept x e' b') (hb : b' ≤ b + H) {j : Nat} (hj : j ≤ s.closed) :
     (∀ n, N.uses x n → (s.rcd j).ver n ≤ N.ver x n) ∧
-    ((∃ n, N.uses x n) → e ≤ j → (s.rcd j).spent x ∨ (s.rcd j).held x) := by
+    (e ≤ j → (s.rcd j).spent x ∨ ∀ n, N.uses x n → (s.rcd j).held x n) := by
   have g := accepted_not_freed a r (long_week a (inv r) hl (d := N.S + H + N.D + 2 * N.c) (by omega)) (Nat.le_refl _) hx hk hb j hj
-  refine ⟨g, fun ⟨n, u⟩ he => ?_⟩
-  rcases named (inv r).chain (few_guilty a r) j hj x e he ((inv r).acc x e b hx).1 with z | z | z
+  refine ⟨g, fun he => ?_⟩
+  rcases named (inv r).chain (few_guilty a r) j hj x e he ((inv r).acc x e b hx).1 with z | z
   · exact Or.inl z
-  · exact Or.inr z
-  · have := z n u; have := g n u; omega
+  · refine Or.inr fun n u => (z n u).resolve_right fun w => ?_
+    have := g n u; omega
 
 /-- **The older rule** (the week counted from record `h + 1`) is safe IF records really take more than
 `S + D + 2c` of true time from record `h + 1` to the freeing. This is an extra assumption, for example on the pace of records. -/

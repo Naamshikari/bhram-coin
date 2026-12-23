@@ -80,14 +80,10 @@ theorem FinalIn.ext {s t : State N} (h : Ext s t) {e p} (f : FinalIn s e p) : Fi
 theorem Final.ext {s t : State N} (h : Ext s t) {p} (f : Final s p) : Final t p := by
   obtain ⟨e, f⟩ := f; exact ⟨e, f.ext h⟩
 
-theorem FreeOK.ext {s t : State N} (h : Ext s t) {i k T Q held'} (hk : k ≤ s.closed)
-    (f : FreeOK s i k T Q held') : FreeOK t i k T Q held' := by
-  obtain ⟨a, b, c, d, e, g, w, z⟩ := f
-  refine ⟨a, b, ?_, ?_, ?_, ?_, ?_, z⟩
-  · rw [h.rcd i (by omega)]; exact c
-  · rw [h.rcd i (by omega)]; exact d
-  · intro j h1 h2; rw [h.rcd i (by omega), h.rcd j (by omega)]; exact e j h1 h2
-  · rw [h.rcd k hk]; exact g
+theorem FreeOK.ext {s t : State N} (h : Ext s t) {i k T n} (hk : k ≤ s.closed) (f : FreeOK s i k T n) : FreeOK t i k T n := by
+  obtain ⟨a, b, c, w⟩ := f
+  refine ⟨a, b, fun j h1 h2 => ?_, ?_⟩
+  · rw [h.rcd j (by omega)]; exact c j h1 h2
   · rw [h.clock _ (by omega)]; exact w
 
 theorem Chance.ext {s t : State N} (h : Ext s t) {k p} (hk : k ≤ s.closed) : Chance t k p ↔ Chance s k p := by
@@ -117,11 +113,9 @@ theorem Made.ext {s t : State N} (h : Ext s t) {k r T F} (hk : k ≤ s.closed) (
     · exact m6 p e a x y z
     · omega
   · rw [h.rcd k hk]; exact m7
-  · intro p; rw [h.rcd k hk, Chance.ext h hk]; exact m8 p
+  · intro p n; rw [h.rcd k hk, Chance.ext h hk]; exact m8 p n
   · rw [h.rcd k hk]; exact m10
-  · rcases m12 with a | ⟨i, a⟩
-    · exact Or.inl a
-    · exact Or.inr ⟨i, a.ext h hk⟩
+  · intro n q; obtain ⟨i, a⟩ := m12 n q; exact ⟨i, a.ext h hk⟩
 
 /-- The input of a payment is real: made by a block, or by a final payment whose own inputs are real. -/
 inductive Real (s : State N) : N.Note → Prop
@@ -138,7 +132,7 @@ structure Inv (s : State N) : Prop where
   chain : Chain s
   clock0 : s.clock 0 = 0
   curTop : ∀ m, ¬ N.bad m → s.cur m ≤ s.closed + 2
-  heldSound : ∀ j p, j ≤ s.closed → (s.rcd j).held p → N.sound p
+  heldSound : ∀ j p n, j ≤ s.closed → (s.rcd j).held p n → N.sound p
   madeNow : ∀ j, j ≤ s.closed → s.made j ≤ s.now
   madeGrows : ∀ j, j < s.closed → s.made j ≤ s.made (j + 1)
   repNow : ∀ e m c a r, s.report e m c a r → r ≤ s.now
@@ -161,7 +155,7 @@ theorem inv_start : Inv (start N) where
   chain := ⟨rfl, fun k h => absurd h (Nat.not_lt_zero _)⟩
   clock0 := rfl
   curTop := fun _ _ => by simp [start]
-  heldSound := fun _ _ _ h => h.elim
+  heldSound := fun _ _ _ _ h => h.elim
   madeNow := fun _ _ => Nat.le_refl _
   madeGrows := fun _ h => absurd h (Nat.not_lt_zero _)
   repNow := fun _ _ _ _ _ h => h.elim
@@ -367,16 +361,16 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
     exact {
       clock0 := (x.clock 0 (Nat.zero_le _)).trans i.clock0
       curTop := fun m hb => Nat.le_succ_of_le (i.curTop m hb)
-      heldSound := fun j p hj h => by
+      heldSound := fun j p n hj h => by
         by_cases e : j = s.closed + 1
         · subst e
-          have h : r.held p := by simpa using h
+          have h : r.held p n := by simpa using h
           obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, hh', hh, _⟩ := hm
-          rcases ((hh' p).1 ((hh p).1 h).1).1 with z | ⟨z, _⟩
-          · exact i.heldSound _ p (Nat.le_refl _) z
+          rcases ((hh' p n).1 ((hh p n).1 h).1).1 with z | ⟨_, z, _⟩
+          · exact i.heldSound _ p n (Nat.le_refl _) z
           · exact z.1
         · have hj : j ≤ s.closed := by have : j ≤ s.closed + 1 := hj; omega
-          rw [x.rcd j hj] at h; exact i.heldSound j p hj h
+          rw [x.rcd j hj] at h; exact i.heldSound j p n hj h
       chain := by
         refine ⟨by rw [x.rcd 0 (Nat.zero_le _)]; exact i.chain.1, fun k hk => ?_⟩
         rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ hk) with h | h

@@ -1,6 +1,6 @@
 # The voting rules, the pocket, zones and the money laws, proved in Lean 4
 
-The rules of `docs/CHRONOFOLD-VOTE.md` (root-cause 96ba24f; eras, keepers and bits: branch vote, c79cb68) as a step-by-step machine, and what follows from them: for any number of
+The rules of `docs/CHRONOFOLD-VOTE.md` (root-cause 96ba24f; eras, keepers and bits: branch vote, c79cb68; the week of each note, Q1 to Q3 of `docs/VOTE-ENGINE.md`: c4cb107) as a step-by-step machine, and what follows from them: for any number of
 members, bonds, epochs, notes and payments, and every order of events. Then the pocket (`docs/BETTER.md`, C), zones (rules Z1 to Z4) and the
 money laws of `crates/bhram-law` (branch lawkernel, 1ffde87 and the look-up of new keys after it). Only Lean 4.20.0, no Mathlib, no `sorry`, no axiom of our own.
 Check it: `./check.sh`, or on Windows `powershell -ExecutionPolicy Bypass -File check.ps1`.
@@ -27,6 +27,10 @@ A1: crooked bonds below a third in every member list.
 | `Eras.same_answer`, `nothing_old_comes_back`, `hold_sees_right`, `hold_asks_no_more` | a record with two trees (E1 to E4) permits exactly what one with all marks permits, if the claims reach far enough; else it says no. Nothing old comes back. Holding with three trees sees the true mark and drops nothing that can be final | claims are true (paths in closed trees); eras of two records or more |
 | `Bits.packets_enough`, `one_packet_per_vote` | an honest packer needs one packet a vote and one more for every 256 payments | he packs once per vote |
 | `never_frozen` | a note signed once stays payable by that payment until it runs out | the owner signed no rival |
+| `honest_not_stuck` | none of an honest owner's notes is stuck before his payment runs out, whoever else is in a quarrel (Q1) | the owner signed no rival; his payment is allowed and not barred |
+| `held_ends` | NO payment, honest or not, holds a note longer than its last epoch and one week (Q3). New payments, other quarrels and bars change nothing | records do free what is due (`FreesWhenDue`) |
+| `week_not_moved` | the row of records in which a note is stuck breaks only if the note is freed, a newly shown final payment strikes the holder or the one who blocks him, or a bar is lifted; never by a new payment (Q2) | nothing about bonds |
+| `no_second_row` | a payment that is free to go again after a quarrel is not blocked a second time before it runs out | the rules and bars leave it alone |
 | `Pocket.pocket_bound` | all small payments together are at most `c (W-b)/(w-b)` | each honest member keeps his own sum at `c` |
 | `Pocket.cover_is_enough`, `..._third` | the cover is never overdrawn; the members need not know how many are crooked | the same, `w` above the crooked weight (a third) |
 | `Zone.reserve_covers_all` | the reserve covers every balance and every exit not paid yet, though the witnesses are ALL crooked | crooked at most a third in the main list |
@@ -53,14 +57,17 @@ so an honest member could be caught by G2 (vector `record-e-not-the-newest`).
 **In `bhram-vote` b38467a, repaired in c79cb68:** late starters stopped the network for ever (`late_starters_stop_everything`); bits filled a message
 (`Bits.three_packers_fill_a_vote`); a trap at the turn of an era (`Eras.next_record_may_refuse`), avoided.
 
-**Open in c79cb68.** Found by reading it beside the proofs; not run as tests.
-1. *Records can be stopped again* (S7.5; `counter.rs` add, `streams.rs` learn; what follows is `stuck_for_ever`). A member takes up to 4,096 ids without a slip from a packer, every other node only 256 when a voter brings the stream.
-   One crooked packer sends each member a different stream of 257 junk ids. All name it in their reports; nobody can take the others' reports in. No quorum of readable reports, no record.
-   *Repair:* the same room for a voter's stream; better, do not count ids whose bit is 1 in his vote.
-2. *The room can be passed by* (`member.rs` slip). One note signed 100,000 times gives valid slips that all count as delivered, are never echoed and cost no fee. *Repair:* only what is echoed or waits counts as delivered.
-3. *Backup key* (`records.rs` quarrels). A held payment signed with the backup key counts as a quarrel while its owner is being recovered, but it is not barred, so it can still get a new count in the last days of its week.
-   The model asks that what makes a quarrel is really barred (`barsFit`); the code does not keep that. *Repair:* leave payments by the backup key out of `over`.
-4. *Small.* `Keeper::keep` answers "here already" before the entry is on the disk. `Member::pack` loses ids when its stream is full. A spent parent is forgotten after 2,016 records, a payment that ran out can be freed up to about 2,018 records after it.
+**In c79cb68, repaired in c4cb107** (all six read again in the code beside the proofs; not run as tests here): junk streams made honest reports unreadable and so stopped the records
+(ids whose bit is 1 no longer count, and an honest vote never leaves out more than the limit, so the limit cannot shut an honest report out); slips never echoed counted as delivered;
+the backup key made a quarrel without a bar; `Keeper::keep` answered before the disk; `Member::pack` lost ids; a parent was forgotten while something was held.
+
+**Open in c4cb107.** *Payments, not records, can be stopped by the limit of 4,096.* An owner signs 4,097 notes, each twice or more, one version for each honest member. Then every honest packer's
+stream holds more than 4,096 real payments that others may not echo, nobody can name it, and payments stand still for that epoch. It locks 4,097 notes of his each time.
+*Repair:* a member puts what he echoed and cannot cover into his OWN stream.
+
+**A packer's second stream** (planned: it counts only with the packer's own signed vote). By argument, not in the model: safe, and it stops nobody, if the voter keeps that signature before he names the stream and hands it over,
+a vote is refused as a whole until it is there, and what was named before a packer was caught stays readable. A packer who signs none has no stream; one who stops after signing harms nobody.
+A count that is handed over must be readable whichever stream its reader saw first, else it is not shown in time and its note is freed.
 
 **Where code and proof differ without harm:** the code does not ask for the rules and the longest life when it judges a count, but records and honest members do (a count needs an honest vote as long as crooks have at most two thirds);
 the week needs 900 records; M7; a count by reports only with C1. The model lets a record refuse less and free later, so the safety theorems cover all of these.
@@ -89,10 +96,10 @@ The other way round, 1ffde87 refused an honest block (`caught_in_the_same_block`
 
 ## Not in it
 Sampled counting, how packets travel, the private proof, the recovery key and the emergency lock, the agreement on blocks, waiting times of bonds.
-That an exit can always be *asked for* is not in `check_block`, so no theorem says it. In the model a record writes a payment at all its notes or at none (S2 and S3 say the same). The extra refusals
+That an exit can always be *asked for* is not in `check_block`, so no theorem says it. A record takes a payment in at all its notes or at none; only a freeing takes single notes away from it (Q3). That records do free what is due is an assumption of `held_ends`; the vectors do it. The extra refusals
 of the rules (a report with two rivals, 900 records, M7) only take runs away, so the safety theorems hold with them too.
 
 ## Test vectors
-`lake env lean --run Vectors.lean 300 > ../../crates/bhram-vote/vectors/lean.txt`: 8 written and 300 random runs. `Exec.lean` is the machine as a program, with the proof that each
-of its steps is a step of the model. The crate replays them. They cover the echo rule, counts by C1 and C3, records, and the week; not parents, changing lists, eras or signatures (the crate's own random test over eras compares with an archive of all trees).
+`lake env lean --run Vectors.lean 300 > ../../crates/bhram-vote/vectors/lean.txt`: 9 written and 300 random runs. `Exec.lean` is the machine as a program, with the proof that each
+of its steps is a step of the model. The crate replays them. They cover the echo rule, counts by C1 and C3, records, and the week of each note (`new-payment-moves-no-week` tells Q2 from the older rule, all other runs come out the same under both); not parents, changing lists, eras or signatures (the crate's own random test over eras compares with an archive of all trees).
 That ties program and proof together on these runs; it does not prove the program.

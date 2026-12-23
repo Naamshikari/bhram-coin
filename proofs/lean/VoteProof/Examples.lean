@@ -31,15 +31,15 @@ abbrev four (bad : Fin 4 → Prop) (ver : Bool → Nat) (last : Bool → Nat) (c
 variable {N : Net}
 
 /-- What stands as held before a freeing (S2, S3), for chosen reports `inc`, `cont` and no counts shown. -/
-def heldNext (s : State N) (inc : N.Member → Prop) (cont : N.Member → N.Pay → Prop) (p : N.Pay) : Prop :=
-  ((s.rcd s.closed).held p ∨ (Chance s s.closed p ∧ ∃ m, inc m ∧ cont m p)) ∧
-    Matches (s.rcd s.closed) p ∧ ¬ (s.rcd s.closed).spent p ∧ ∀ q, (s.rcd s.closed).spent q → ¬ Rival q p
+def heldNext (s : State N) (inc : N.Member → Prop) (cont : N.Member → N.Pay → Prop) (p : N.Pay) (n : N.Note) : Prop :=
+  ((s.rcd s.closed).held p n ∨ (N.uses p n ∧ Chance s s.closed p ∧ Matches (s.rcd s.closed) p ∧ ∃ m, inc m ∧ cont m p)) ∧
+    ¬ (s.rcd s.closed).spent p ∧ ∀ q, (s.rcd s.closed).spent q → ¬ Rival q p
 
 /-- The record that the rules give for these reports when the notes `Q` are freed. -/
 def next (s : State N) (inc : N.Member → Prop) (cont : N.Member → N.Pay → Prop) (Q : N.Note → Prop) : Rec N where
   ver := fun n => (s.rcd s.closed).ver n + if Q n then 1 else 0
   spent := (s.rcd s.closed).spent
-  held := fun p => heldNext s inc cont p ∧ ¬ Touches Q p
+  held := fun p n => heldNext s inc cont p n ∧ ¬ Q n
 
 theorem next_made {s : State N} {inc : N.Member → Prop} {cont : N.Member → N.Pay → Prop} {tm rl : N.Member → Nat} {T : Nat} {Q : N.Note → Prop}
     (h1 : ∀ m, inc m → s.report (s.closed + 1) m (cont m) (tm m) (rl m) ∧ rl m ≤ s.now)
@@ -48,10 +48,10 @@ theorem next_made {s : State N} {inc : N.Member → Prop} {cont : N.Member → N
     (h4 : wt (N.L (s.closed + 1)) inc ≤ 2 * wt (N.L (s.closed + 1)) (fun m => inc m ∧ T ≤ tm m))
     (h5 : ∀ p e a, s.kept p e a → s.now ≤ a + N.S)
     (h6 : ∀ p, ¬ (s.rcd s.closed).spent p)
-    (h7 : (∀ n, ¬ Q n) ∨ ∃ h, FreeOK s h s.closed T Q (heldNext s inc cont)) :
+    (h7 : ∀ n, Q n → ∃ h, FreeOK s h s.closed T n) :
     Made s s.closed (next s inc cont Q) T s.now := by
-  refine ⟨inc, cont, tm, rl, fun _ => False, Q, _, h1, h2, h3, Or.inl h4, fun _ h => h.elim, ?_, ?_, fun _ => Iff.rfl,
-    fun _ => Iff.rfl, ?_, fun p _ => h6 p, h7⟩
+  refine ⟨inc, cont, tm, rl, fun _ => False, Q, _, h1, h2, h3, Or.inl h4, fun _ h => h.elim, ?_, ?_, fun _ _ => Iff.rfl,
+    fun _ _ => Iff.rfl, ?_, fun p _ => h6 p, h7⟩
   · intro p e a h h' _; have := h5 p e a h; omega
   · intro p; simp [next]
   · intro n; constructor <;> intro h <;> simp [next, h]
@@ -89,19 +89,19 @@ theorem noCont (m : Fin 4) (p : Bool) : ¬ cont m p := by
   · simp [Voted, a3, a2, a1, start, bump]
   · exact id
 
-theorem r1_empty : (∀ n, r1.ver n = 0) ∧ (∀ p, ¬ r1.held p) ∧ ∀ p, ¬ r1.spent p := by
-  refine ⟨fun n => ?_, fun p => ?_, fun p => ?_⟩
+theorem r1_empty : (∀ n, r1.ver n = 0) ∧ (∀ p n, ¬ r1.held p n) ∧ ∀ p, ¬ r1.spent p := by
+  refine ⟨fun n => ?_, fun p n => ?_, fun p => ?_⟩
   · simp [r1, next, a6, a5, a4, a3, a2, a1, start, bump, Rec.empty]
-  · rintro ⟨⟨h | ⟨_, m, _, h⟩, _⟩, _⟩
+  · rintro ⟨⟨h | ⟨_, _, _, m, _, h⟩, _⟩, _⟩
     · simp [a6, a5, a4, a3, a2, a1, start, bump, Rec.empty] at h
     · exact noCont m p h
   · simp [r1, next, a6, a5, a4, a3, a2, a1, start, bump, Rec.empty]
 
 theorem r1_permits (p : Bool) : Permits r1 p :=
-  ⟨fun n _ => (r1_empty.1 n).symm, fun q _ _ _ => ⟨fun h => absurd h (r1_empty.2.1 q), r1_empty.2.2 q⟩⟩
+  ⟨fun n _ => (r1_empty.1 n).symm, fun q n _ h => absurd h (r1_empty.2.1 q n), fun q _ _ _ => r1_empty.2.2 q⟩
 
 theorem made : Made a6 a6.closed r1 0 a6.now := by
-  refine next_made (tm := fun _ => 0) (rl := fun _ => 0) ?_ ?_ ?_ ?_ ?_ ?_ (Or.inl fun _ h => h)
+  refine next_made (tm := fun _ => 0) (rl := fun _ => 0) ?_ ?_ ?_ ?_ ?_ ?_ (fun _ h => h.elim)
   · intro m h
     have h : m = 1 ∨ m = 2 ∨ m = 3 := by revert m; decide
     rcases h with rfl | rfl | rfl <;> simp [a6, a5, a4, a3, a2, a1, start, cont]
@@ -196,19 +196,19 @@ def cR1 (m : Fin 4) : Bool → Prop := if m = 0 then (fun p => Voted b1 (b1.cur 
 def R1 : Rec N2 := next b5 (fun m : Fin 4 => m ≠ 2) cR1 (fun _ => False)
 theorem R1_spent (p : Bool) : ¬ R1.spent p := by simp [R1, next, b5, b4, b3, b2, b1, start, bump, Rec.empty]
 theorem R1_ver (n : Unit) : R1.ver n = 0 := by simp [R1, next, b5, b4, b3, b2, b1, start, bump, Rec.empty]
-theorem R1_held (p : Bool) : R1.held p := by
-  refine ⟨⟨Or.inr ⟨⟨trivial, by simp [b5, b4, b3, b2, b1, start, bump], Or.inl ⟨⟨?_, ?_⟩, trivial⟩⟩, ?_⟩, ?_, ?_, ?_⟩, ?_⟩
-  · intro n _; simp [b5, b4, b3, b2, b1, start, bump, Rec.empty]
-  · intro q n _ _; simp [b5, b4, b3, b2, b1, start, bump, Rec.empty]
+theorem R1_held (p : Bool) (n : Unit) : R1.held p n := by
+  have em : b5.rcd b5.closed = Rec.empty N2 := by simp [b5, b4, b3, b2, b1, start]
+  have mt : Matches (b5.rcd b5.closed) p := by rw [em]; intro n _; rfl
+  refine ⟨⟨Or.inr ⟨trivial, ⟨trivial, by simp [b5, b4, b3, b2, b1, start, bump], Or.inl ⟨⟨mt, ?_, ?_⟩, trivial⟩⟩, mt, ?_⟩, ?_, ?_⟩, id⟩
+  · rw [em]; intro q n _ h; exact h.elim
+  · rw [em]; intro q n _ _ h; exact h
   · cases p
     · exact ⟨(0 : Fin 4), by decide, by simp [cR1, Voted, b1, start]⟩
     · exact ⟨(3 : Fin 4), by decide, by simp [cR1]⟩
-  · intro n _; simp [b5, b4, b3, b2, b1, start, bump, Rec.empty]
-  · simp [b5, b4, b3, b2, b1, start, bump, Rec.empty]
-  · intro q h; simp [b5, b4, b3, b2, b1, start, bump, Rec.empty] at h
-  · rintro ⟨_, h, _⟩; exact h
+  · rw [em]; exact id
+  · rw [em]; intro q h; exact h.elim
 theorem mR1 : Made b5 b5.closed R1 0 b5.now := by
-  refine next_made (tm := fun _ => 0) (rl := fun _ => 0) ?_ ?_ ?_ ?_ ?_ ?_ (Or.inl fun _ h => h)
+  refine next_made (tm := fun _ => 0) (rl := fun _ => 0) ?_ ?_ ?_ ?_ ?_ ?_ (fun _ h => h.elim)
   · intro m h
     have h : m = 0 ∨ m = 1 ∨ m = 3 := by revert m; decide
     rcases h with rfl | rfl | rfl <;> simp [b5, b4, b3, b2, b1, start, bump, cR1]
@@ -262,7 +262,7 @@ theorem r12 : Steps (start N2) b12 := .step r11 (
     (by intro q e he h; revert he h; cases q <;> simp [Voted, Rival, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump] <;> omega) (fun _ _ => Or.inl trivial))
 theorem cnt : Count b12 (fun m => ∃ a, b12.vote 2 m true a ∧ Near a 120 N2.D) 2 true :=
   ⟨trivial, by decide, by simp [Quorum, total, wt, Near, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump],
-    Or.inr ⟨0, rfl, Nat.zero_le _, ⟨by intro n _; simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Rec.empty], by intro q n _ _; simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Rec.empty]⟩, trivial, by simp [Quorum, total, wt, Near, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump]⟩⟩
+    Or.inr ⟨0, rfl, Nat.zero_le _, ⟨by intro n _; simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Rec.empty], by intro q n _; simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Rec.empty], by intro q n _ _; simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Rec.empty]⟩, trivial, by simp [Quorum, total, wt, Near, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump]⟩⟩
 theorem ra : Steps (start N2) ba := .step r12 (
   .accept b12 true 2 120 (by simp [b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, Near]) cnt)
 theorem r13 : Steps (start N2) b13 := .step ra (.keep ba true 2
@@ -275,12 +275,12 @@ def cR2 (m : Fin 4) : Bool → Prop := if m = 0 then (fun p => Voted b6 (b6.cur 
 def R2 : Rec N2 := next b14 (fun m : Fin 4 => m ≠ 1) cR2 (fun _ => False)
 theorem R2_spent (p : Bool) : ¬ R2.spent p := by show ¬ (b14.rcd b14.closed).spent p; rw [b14_closed, b14_rcd]; exact R1_spent p
 theorem R2_ver (n : Unit) : R2.ver n = 0 := by simp only [R2, next, b14_closed, b14_rcd, R1_ver, if_false]
-theorem keep2 (p : Bool) : heldNext b14 (fun m : Fin 4 => m ≠ 1) cR2 p := by
+theorem keep2 (p : Bool) (n : Unit) : heldNext b14 (fun m : Fin 4 => m ≠ 1) cR2 p n := by
   unfold heldNext; rw [b14_closed, b14_rcd]
-  exact ⟨Or.inl (R1_held p), fun n _ => (R1_ver n).symm, R1_spent p, fun q h => absurd h (R1_spent q)⟩
-theorem R2_held (p : Bool) : R2.held p := ⟨keep2 p, by rintro ⟨_, h, _⟩; exact h⟩
+  exact ⟨Or.inl (R1_held p n), R1_spent p, fun q h => absurd h (R1_spent q)⟩
+theorem R2_held (p : Bool) (n : Unit) : R2.held p n := ⟨keep2 p n, id⟩
 theorem mR2 : Made b14 b14.closed R2 0 b14.now := by
-  refine next_made (tm := fun m : Fin 4 => if m = 2 then 120 else 0) (rl := fun m : Fin 4 => if m = 2 then 120 else 0) ?_ ?_ ?_ ?_ ?_ ?_ (Or.inl fun _ h => h)
+  refine next_made (tm := fun m : Fin 4 => if m = 2 then 120 else 0) (rl := fun m : Fin 4 => if m = 2 then 120 else 0) ?_ ?_ ?_ ?_ ?_ ?_ (fun _ h => h.elim)
   · intro m h
     have h : m = 0 ∨ m = 2 ∨ m = 3 := by revert m; decide
     rcases h with rfl | rfl | rfl <;> simp [b14, b13, ba, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, cR2]
@@ -320,25 +320,20 @@ theorem b19_rcd1 : b19.rcd 1 = R1 := by simp [b19, b18, b17, b16, b15, b14, b13,
 theorem b19_clock : b19.clock 2 = 0 := by simp [b19, b18, b17, b16, b15, b14, b13, ba, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump]
 def cR3 (m : Fin 4) : Bool → Prop := if m = 0 then (fun p => Voted b16 (b16.cur (0 : Fin 4)) (0 : Fin 4) p) else if m = 2 then (fun p => Voted b17 (b17.cur (2 : Fin 4)) (2 : Fin 4) p) else fun _ => False
 def R3 : Rec N2 := next b19 (fun m : Fin 4 => m ≠ 1) cR3 (fun _ => True)
-theorem keep3 (p : Bool) : heldNext b19 (fun m : Fin 4 => m ≠ 1) cR3 p := by
-  unfold heldNext; rw [b19_closed, b19_rcd]
-  exact ⟨Or.inl (R2_held p), fun n _ => (R2_ver n).symm, R2_spent p, fun q h => absurd h (R2_spent q)⟩
-theorem free3 : FreeOK b19 1 b19.closed 168 (fun _ => True) (heldNext b19 (fun m : Fin 4 => m ≠ 1) cR3) := by
+theorem two_held {r : Rec N2} {j : Nat} (n : Unit) (h : ∀ p, r.held p n) : Stuck r j n :=
+  ⟨true, h true, Or.inr (Or.inr fun g => absurd (g.2.1 false n trivial (h false)) (by decide))⟩
+theorem free3 (n : Unit) : FreeOK b19 1 b19.closed 168 n := by
   rw [b19_closed]
-  refine ⟨by decide, by decide, ?_, fun _ _ _ _ _ _ _ => trivial, ?_, ?_, ?_⟩
-  · intro n _; rw [b19_rcd1]
-    exact .two (p := true) (q := false) (R1_held true) (R1_held false) (by decide) trivial trivial
+  refine ⟨by decide, by decide, ?_, ?_⟩
   · intro j h1 h2
     have : j = 1 ∨ j = 2 := by omega
     rcases this with rfl | rfl
-    · exact ⟨fun _ _ => rfl, fun _ _ => Iff.rfl⟩
-    · rw [b19_rcd1, b19_rcd]
-      exact ⟨fun n _ => (R2_ver n).trans (R1_ver n).symm, fun p _ => ⟨fun _ => R1_held p, fun _ => R2_held p⟩⟩
-  · intro p _; rw [b19_rcd]; exact ⟨fun _ => R2_held p, fun _ => keep3 p⟩
-  · refine ⟨?_, fun _ _ _ _ _ h => h.elim⟩; show b19.clock 2 + 168 ≤ 168; rw [b19_clock]; decide
+    · rw [b19_rcd1]; exact two_held n fun p => R1_held p n
+    · rw [b19_rcd]; exact two_held n fun p => R2_held p n
+  · show b19.clock 2 + 168 ≤ 168; rw [b19_clock]; decide
 theorem R3_ver (n : Unit) : R3.ver n = 1 := by simp only [R3, next, b19_closed, b19_rcd, R2_ver, if_true]
 theorem mR3 : Made b19 b19.closed R3 168 b19.now := by
-  refine next_made (tm := fun _ => 168) (rl := fun _ => 168) ?_ ?_ ?_ ?_ ?_ ?_ (Or.inr ⟨1, free3⟩)
+  refine next_made (tm := fun _ => 168) (rl := fun _ => 168) ?_ ?_ ?_ ?_ ?_ ?_ (fun n _ => ⟨1, free3 n⟩)
   · intro m h
     have h : m = 0 ∨ m = 2 ∨ m = 3 := by revert m; decide
     rcases h with rfl | rfl | rfl <;> simp [b19, b18, b17, b16, b15, b14, b13, ba, b12, b11, b10, b9, b8, b7, b6, b5, b4, b3, b2, b1, start, bump, cR3]

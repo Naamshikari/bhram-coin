@@ -41,7 +41,7 @@ abbrev net (C : Cfg) : Net where
 
 structure XRec where
   vers : List Nat
-  held : List Nat
+  held : List (Nat × Nat)                               -- payment, note
   spent : List Nat
 
 structure XS where
@@ -58,7 +58,7 @@ def begin_ : XS := ⟨0, [], [], fun _ => 1, 0, fun _ => ⟨[], [], []⟩, fun _
 
 variable {C : Cfg}
 
-def absR (C : Cfg) (r : XRec) : Rec (net C) := ⟨fun n => r.vers.getD n 0, fun p => p ∈ r.held, fun p => p ∈ r.spent⟩
+def absR (C : Cfg) (r : XRec) : Rec (net C) := ⟨fun n => r.vers.getD n 0, fun p n => (p, n) ∈ r.held, fun p => p ∈ r.spent⟩
 
 /-- The state of the proved model that a state of the program stands for. -/
 def abs (C : Cfg) (x : XS) : State (net C) where
@@ -144,25 +144,26 @@ theorem matchesB_iff {r : XRec} {p : Nat} : matchesB C r p = true ↔ Matches (a
   · intro h s a; exact h s.1 (uses_iff.2 ⟨s, a, rfl⟩)
 
 def permitsB (C : Cfg) (r : XRec) (p : Nat) : Bool :=
-  matchesB C r p && r.held.all (fun q => q == p || !shares C p q) && r.spent.all (fun q => !shares C p q)
+  matchesB C r p && r.held.all (fun q => q.1 == p || !C.usesB p q.2) && r.spent.all (fun q => !shares C p q)
 
 theorem permitsB_iff {r : XRec} {p : Nat} : permitsB C r p = true ↔ Permits (absR C r) p := by
   simp only [permitsB, Bool.and_eq_true, matchesB_iff, List.all_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true', Permits]
   constructor
   · rintro ⟨⟨a, b⟩, c⟩
-    refine ⟨a, fun q n u v => ⟨fun h => ?_, fun h => ?_⟩⟩
-    · rcases b q h with h | h
+    refine ⟨a, fun q n u h => ?_, fun q n u v h => ?_⟩
+    · rcases b (q, n) h with h | h
       · exact h
-      · rw [shares_iff.2 ⟨n, u, v⟩] at h; cases h
+      · have u : C.usesB p n = true := u
+        rw [u] at h; cases h
     · have := c q h; rw [shares_iff.2 ⟨n, u, v⟩] at this; cases this
-  · rintro ⟨a, b⟩
+  · rintro ⟨a, b, c⟩
     refine ⟨⟨a, fun q h => ?_⟩, fun q h => ?_⟩
-    · cases e : shares C p q with
+    · cases e : C.usesB p q.2 with
       | false => exact Or.inr rfl
-      | true => obtain ⟨n, u, v⟩ := shares_iff.1 e; exact Or.inl ((b q n u v).1 h)
+      | true => exact Or.inl (b q.1 q.2 e h)
     · cases e : shares C p q with
       | false => rfl
-      | true => obtain ⟨n, u, v⟩ := shares_iff.1 e; exact absurd h (b q n u v).2
+      | true => obtain ⟨n, u, v⟩ := shares_iff.1 e; exact absurd h (c q n u v)
 
 /-- Which rule makes the votes of epoch `e` a valid count: 1, 3, or 0 for none. -/
 def judge (C : Cfg) (x : XS) (e p : Nat) : Nat :=
@@ -192,69 +193,29 @@ def touchesB (C : Cfg) (Q : List Nat) (p : Nat) : Bool := Q.any (C.usesB p)
 theorem touchesB_iff {Q : List Nat} {p : Nat} : touchesB C Q p = true ↔ Touches (N := net C) (fun n => n ∈ Q) p := by
   simp [touchesB, List.any_eq_true, Touches]
 
-/-- Notes tied by a quarrel; `fuel` rounds of following the payments. -/
-def tiedB (C : Cfg) (r : XRec) (h : Nat) : Nat → Nat → Bool
-  | 0, n => r.held.any fun p => C.usesB p n && (decide (C.lastOf p ≤ h) || r.held.any fun q => p != q && C.usesB q n)
-  | f + 1, n => tiedB C r h f n || r.held.any fun p => C.usesB p n && (C.spends p).any fun s => tiedB C r h f s.1
+/-- Q1. -/
+def stuckB (C : Cfg) (r : XRec) (h n : Nat) : Bool := r.held.any fun q => q.2 == n && (decide (C.lastOf q.1 ≤ h) || !permitsB C r q.1)
 
-theorem tiedB_sound {r : XRec} {h : Nat} : ∀ {f n}, tiedB C r h f n = true → Tied (absR C r) h n := by
-  intro f
-  induction f with
-  | zero =>
-    intro n t
-    simp only [tiedB, List.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, bne_iff_ne] at t
-    obtain ⟨p, a, b, c | ⟨q, d, e, g⟩⟩ := t
-    · exact .over a b c
-    · exact .two a d e b g
-  | succ f ih =>
-    intro n t
-    simp only [tiedB, List.any_eq_true, Bool.and_eq_true, Bool.or_eq_true] at t
-    rcases t with t | ⟨p, a, b, s, c, d⟩
-    · exact ih t
-    · exact .hangs (ih d) a (uses_iff.2 ⟨s, c, rfl⟩) b
-
-def sameHeld (C : Cfg) (Q a b : List Nat) : Bool :=
-  a.all (fun p => !touchesB C Q p || b.contains p) && b.all (fun p => !touchesB C Q p || a.contains p)
-
-theorem sameHeld_iff {Q a b : List Nat} (h : sameHeld C Q a b = true) (p : Nat) (t : Touches (N := net C) (fun n => n ∈ Q) p) : p ∈ a ↔ p ∈ b := by
-  have t := touchesB_iff.2 t
-  simp only [sameHeld, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true', List.contains_iff_mem] at h
-  constructor
-  · intro g; rcases h.1 p g with e | e
-    · rw [t] at e; cases e
-    · exact e
-  · intro g; rcases h.2 p g with e | e
-    · rw [t] at e; cases e
-    · exact e
+theorem stuckB_sound {r : XRec} {h n : Nat} (t : stuckB C r h n = true) : Stuck (absR C r) h n := by
+  simp only [stuckB, List.any_eq_true, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq, Bool.not_eq_true', ← Bool.not_eq_true, permitsB_iff] at t
+  obtain ⟨⟨p, m⟩, a, rfl, b | b⟩ := t
+  · exact ⟨p, a, Or.inl b⟩
+  · exact ⟨p, a, Or.inr (Or.inr b)⟩
 
 /-- `FreeOK` as a question. -/
-def freeB (C : Cfg) (x : XS) (h T : Nat) (Q held' : List Nat) : Bool :=
-  let k := x.closed
-  let r := x.recs h
-  decide (h + 1 ≤ k) && decide (h + 2 ≤ k) && Q.all (tiedB C r h C.notes) &&
-  r.held.all (fun p => !touchesB C Q p || (C.spends p).all fun s => Q.contains s.1) &&
-  (List.range (k + 1)).all (fun j => decide (j < h) ||
-    (Q.all (fun n => (x.recs j).vers.getD n 0 == r.vers.getD n 0) && sameHeld C Q (x.recs j).held r.held)) &&
-  sameHeld C Q held' (x.recs k).held && decide (x.clock (h + 2) + C.week ≤ T)
+def freeB (C : Cfg) (x : XS) (h T n : Nat) : Bool :=
+  decide (h + 1 ≤ x.closed) && decide (h + 2 ≤ x.closed) && (List.range (x.closed + 1)).all (fun j => decide (j < h) || stuckB C (x.recs j) j n) &&
+  decide (x.clock (h + 2) + C.week ≤ T)
 
-theorem freeB_sound {x : XS} {h T : Nat} {Q held' : List Nat} (g : freeB C x h T Q held' = true) :
-    FreeOK (abs C x) h x.closed T (fun n => n ∈ Q) (fun p => p ∈ held') := by
+theorem freeB_sound {x : XS} {h T n : Nat} (g : freeB C x h T n = true) : FreeOK (abs C x) h x.closed T n := by
   simp only [freeB, Bool.and_eq_true, decide_eq_true_eq] at g
-  obtain ⟨⟨⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e⟩, f⟩, w⟩ := g
-  refine ⟨a, b, fun n hn => tiedB_sound (List.all_eq_true.1 c n hn), ?_, ?_, sameHeld_iff f, w, fun _ _ _ _ _ h => h.elim⟩
-  · intro p n n' hp u q u'
-    have := List.all_eq_true.1 d p hp
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at this
-    rcases this with t | t
-    · rw [touchesB_iff.2 ⟨n, q, u⟩] at t; cases t
-    · obtain ⟨s, hs, rfl⟩ := uses_iff.1 u'
-      exact List.contains_iff_mem.1 (List.all_eq_true.1 t s hs)
-  · intro j h1 h2
-    have := List.all_eq_true.1 e j (List.mem_range.2 (Nat.lt_succ_of_le h2))
-    simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at this
-    rcases this with t | ⟨t, t'⟩
-    · omega
-    · exact ⟨t, sameHeld_iff t'⟩
+  obtain ⟨⟨⟨a, b⟩, c⟩, w⟩ := g
+  refine ⟨a, b, fun j h1 h2 => ?_, w⟩
+  have := List.all_eq_true.1 c j (List.mem_range.2 (Nat.lt_succ_of_le h2))
+  simp only [Bool.or_eq_true, decide_eq_true_eq] at this
+  rcases this with t | t
+  · omega
+  · exact stuckB_sound t
 
 /-! ### Steps -/
 
@@ -291,9 +252,8 @@ structure Draft where
   T : Nat
   shown : List (Nat × Nat)
   spent : List Nat
-  held : List Nat                      -- before a freeing
-  h : Nat
-  Q : List Nat
+  held : List (Nat × Nat)              -- before a freeing
+  Q : List (Nat × Nat)                 -- notes to free, each with the first record in which it was stuck
 
 def contOf (x : XS) (m : Nat) : List Nat := ((reportOf x (x.closed + 1) m).map (·.1)).getD []
 def timeOf (x : XS) (m : Nat) : Nat := ((reportOf x (x.closed + 1) m).map (·.2.1)).getD 0
@@ -332,9 +292,11 @@ theorem chanceB_iff {x : XS} {p : Nat} : chanceB C x p = true ↔ Chance (abs C 
 
 def spentOf (C : Cfg) (x : XS) (shown : List (Nat × Nat)) : List Nat :=
   uniq ((x.recs x.closed).spent ++ (shown.map (·.1)).filter (matchesB C (x.recs x.closed)))
-def heldOf (C : Cfg) (x : XS) (inc spent : List Nat) : List Nat :=
-  uniq (((x.recs x.closed).held ++ (inc.flatMap (contOf x)).filter (chanceB C x)).filter fun p =>
-    matchesB C (x.recs x.closed) p && !spent.contains p && spent.all fun q => !rivalB C q p)
+def newOf (C : Cfg) (x : XS) (inc : List Nat) : List (Nat × Nat) :=
+  ((uniq (inc.flatMap (contOf x))).filter fun p => chanceB C x p && matchesB C (x.recs x.closed) p).flatMap
+    fun p => (C.spends p).map fun s => (p, s.1)
+def heldOf (C : Cfg) (x : XS) (inc spent : List Nat) : List (Nat × Nat) :=
+  ((x.recs x.closed).held ++ newOf C x inc).filter fun q => !spent.contains q.1 && spent.all fun z => !rivalB C z q.1
 
 /-- The weighted middle of the report times, not before the time of the record before. -/
 def middle (C : Cfg) (x : XS) (inc : List Nat) : Nat :=
@@ -342,17 +304,9 @@ def middle (C : Cfg) (x : XS) (inc : List Nat) : Nat :=
   let ts := (inc.map (timeOf x)).filter ok
   max (ts.foldl min (ts.headD 0)) (x.clock x.closed)
 
-/-- The quarrel around note `n` in the record to come: all notes that hang together with it. -/
-def component (C : Cfg) (held : List Nat) (n : Nat) : List Nat :=
-  (List.range C.notes).foldl (fun Q _ => (List.range C.notes).filter fun a => Q.contains a ||
-    held.any fun p => C.usesB p a && touchesB C Q p) [n]
-
-/-- First record that shows this quarrel as it now stands. -/
-def since (C : Cfg) (x : XS) (Q held : List Nat) : Option Nat :=
-  let now := x.recs x.closed
-  let same := fun j => Q.all (fun n => (x.recs j).vers.getD n 0 == now.vers.getD n 0) && sameHeld C Q (x.recs j).held held
-  let run := ((List.range (x.closed + 1)).reverse.takeWhile same).reverse
-  run.find? fun h => Q.all (tiedB C (x.recs h) h C.notes)
+/-- Q2: first record of the unbroken row in which the note is stuck, up to the newest. -/
+def since (C : Cfg) (x : XS) (n : Nat) : Option Nat :=
+  ((List.range (x.closed + 1)).reverse.takeWhile fun j => stuckB C (x.recs j) j n).getLast?
 
 def draft (C : Cfg) (x : XS) (inc : List Nat) (shown : List (Nat × Nat)) : Draft :=
   let k := x.closed
@@ -364,12 +318,12 @@ def draft (C : Cfg) (x : XS) (inc : List Nat) (shown : List (Nat × Nat)) : Draf
   let held := heldOf C x inc spent
   let r : XRec := ⟨(x.recs k).vers, held, spent⟩
   let due := (List.range C.notes).filterMap fun n =>
-    if tiedB C r (k + 1) C.notes n then
-      match since C x (component C held n) held with
+    if stuckB C r (k + 1) n then
+      match since C x n with
       | some h => if h + 2 + C.weekRecords ≤ k + 1 && x.clock (h + 2) + C.week ≤ T then some (n, h) else none
       | none => none
     else none
-  ⟨T, shown, spent, held, (due.map (·.2)).foldl max 0, due.map (·.1)⟩
+  ⟨T, shown, spent, held, due⟩
 
 /-- Everything `Made` asks for, checked on the finished draft. -/
 def goodDraft (C : Cfg) (x : XS) (inc : List Nat) (d : Draft) : Bool :=
@@ -379,13 +333,28 @@ def goodDraft (C : Cfg) (x : XS) (inc : List Nat) (d : Draft) : Bool :=
   decide (all ≤ 2 * weigh C.mem fun m => inc.contains m && decide (timeOf x m ≤ d.T)) &&
   (decide (all ≤ 2 * weigh C.mem fun m => inc.contains m && decide (d.T ≤ timeOf x m)) || d.T == x.clock x.closed) &&
   d.shown.all (fun s => decide (s.2 ≤ x.closed + 1) && judge C x s.2 s.1 != 0) &&
-  d.Q.all (fun n => decide (n < C.notes)) &&
-  d.spent.all (fun p => !touchesB C d.Q p) &&
-  (d.Q.isEmpty || freeB C x d.h d.T d.Q d.held)
+  d.Q.all (fun n => decide (n.1 < C.notes)) &&
+  d.spent.all (fun p => !touchesB C (d.Q.map (·.1)) p) &&
+  d.Q.all (fun n => freeB C x n.2 d.T n.1)
+
+/-- Each entry once. -/
+def uniq2 (l : List (Nat × Nat)) : List (Nat × Nat) := l.foldr (fun a r => if r.contains a then r else a :: r) []
+
+theorem mem_uniq2 {l : List (Nat × Nat)} {a : Nat × Nat} : a ∈ uniq2 l ↔ a ∈ l := by
+  induction l with
+  | nil => simp [uniq2]
+  | cons b l ih =>
+    show a ∈ (if (uniq2 l).contains b then uniq2 l else b :: uniq2 l) ↔ _
+    split
+    · rename_i h
+      have h := List.contains_iff_mem.1 h
+      rw [ih, List.mem_cons]
+      exact ⟨Or.inr, fun g => g.elim (fun e => e ▸ ih.1 (e ▸ h)) id⟩
+    · simp [ih]
 
 def finish (C : Cfg) (x : XS) (d : Draft) : XRec :=
-  ⟨(List.range C.notes).map fun n => (x.recs x.closed).vers.getD n 0 + if d.Q.contains n then 1 else 0,
-   d.held.filter fun p => !touchesB C d.Q p, d.spent⟩
+  ⟨(List.range C.notes).map fun n => (x.recs x.closed).vers.getD n 0 + if (d.Q.map (·.1)).contains n then 1 else 0,
+   uniq2 (d.held.filter fun q => !(d.Q.map (·.1)).contains q.2), d.spent⟩
 
 def do_ (C : Cfg) (x : XS) : Ev → Option XS
   | .tick t => if x.now ≤ t then some { x with now := t } else none
@@ -422,8 +391,8 @@ theorem finish_made {x : XS} {inc : List Nat} {d : Draft} (hs : d.spent = spentO
   simp only [goodDraft, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.or_eq_true, beq_iff_eq, bne_iff_ne] at g
   obtain ⟨⟨⟨⟨⟨⟨⟨g1, g2⟩, g3⟩, g4⟩, g5⟩, g6⟩, g7⟩, g8⟩ := g
   have ci : ∀ m, inc.contains m = true ↔ m ∈ inc := fun m => List.contains_iff_mem
-  refine ⟨fun m => m ∈ inc, fun m p => p ∈ contOf x m, timeOf x, trueOf x, fun p => p ∈ d.shown.map (·.1), fun n => n ∈ d.Q,
-    fun p => p ∈ d.held, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨fun m => m ∈ inc, fun m p => p ∈ contOf x m, timeOf x, trueOf x, fun p => p ∈ d.shown.map (·.1), fun n => n ∈ d.Q.map (·.1),
+    fun p n => (p, n) ∈ d.held, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro m h
     obtain ⟨a, b⟩ := g1 m h
     obtain ⟨⟨ps, t, r⟩, e⟩ := Option.isSome_iff_exists.1 a
@@ -441,26 +410,26 @@ theorem finish_made {x : XS} {inc : List Nat} {d : Draft} (hs : d.spent = spentO
   · intro p
     show p ∈ d.spent ↔ p ∈ (x.recs x.closed).spent ∨ _
     rw [hs, spentOf, mem_uniq, List.mem_append, List.mem_filter, matchesB_iff]; rfl
-  · intro p
-    show p ∈ d.held ↔ _
-    rw [hh, heldOf, mem_uniq, List.mem_filter, List.mem_append, List.mem_filter, List.mem_flatMap, chanceB_iff]
-    simp only [Bool.and_eq_true, matchesB_iff, List.all_eq_true, Bool.not_eq_true', ← Bool.not_eq_true, List.contains_iff_mem, rivalB_iff]
-    constructor
-    · rintro ⟨a | ⟨⟨m, a, b⟩, c⟩, ⟨e, f⟩, h⟩
-      · exact ⟨Or.inl a, e, f, h⟩
-      · exact ⟨Or.inr ⟨c, m, a, b⟩, e, f, h⟩
-    · rintro ⟨a | ⟨c, m, a, b⟩, e, f, h⟩
-      · exact ⟨Or.inl a, ⟨e, f⟩, h⟩
-      · exact ⟨Or.inr ⟨⟨m, a, b⟩, c⟩, ⟨e, f⟩, h⟩
-  · intro p
-    show p ∈ d.held.filter _ ↔ _
-    rw [List.mem_filter, Bool.not_eq_true', ← Bool.not_eq_true, touchesB_iff]
+  · intro p n
+    show (p, n) ∈ d.held ↔ _
+    rw [hh, heldOf, List.mem_filter, List.mem_append]
+    have nw : (p, n) ∈ newOf C x inc ↔ C.usesB p n = true ∧ Chance (abs C x) x.closed p ∧ Matches (absR C (x.recs x.closed)) p ∧ ∃ m, m ∈ inc ∧ p ∈ contOf x m := by
+      simp only [newOf, List.mem_flatMap, List.mem_filter, mem_uniq, Bool.and_eq_true, chanceB_iff, matchesB_iff, List.mem_map, Prod.mk.injEq]
+      constructor
+      · rintro ⟨q, ⟨a, b, c⟩, s, hs, rfl, rfl⟩; exact ⟨uses_iff.2 ⟨s, hs, rfl⟩, b, c, a⟩
+      · rintro ⟨u, b, c, a⟩; obtain ⟨s, hs, e⟩ := uses_iff.1 u; exact ⟨p, ⟨a, b, c⟩, s, hs, rfl, e⟩
+    rw [nw]
+    simp only [Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true', ← Bool.not_eq_true, List.contains_iff_mem, rivalB_iff]
+    exact Iff.rfl
+  · intro p n
+    show (p, n) ∈ uniq2 (d.held.filter _) ↔ _
+    rw [mem_uniq2, List.mem_filter, Bool.not_eq_true', ← Bool.not_eq_true, List.contains_iff_mem]
   · intro n
-    show (n ∈ d.Q → ((List.range C.notes).map _).getD n 0 = (x.recs x.closed).vers.getD n 0 + 1) ∧
-      (¬ n ∈ d.Q → ((List.range C.notes).map _).getD n 0 = (x.recs x.closed).vers.getD n 0)
+    show (n ∈ d.Q.map (·.1) → ((List.range C.notes).map _).getD n 0 = (x.recs x.closed).vers.getD n 0 + 1) ∧
+      (¬ n ∈ d.Q.map (·.1) → ((List.range C.notes).map _).getD n 0 = (x.recs x.closed).vers.getD n 0)
     rw [getD_map_range]
     constructor
-    · intro h; rw [if_pos (g6 n h), if_pos (List.contains_iff_mem.2 h)]
+    · intro h; obtain ⟨z, hz, rfl⟩ := List.mem_map.1 h; rw [if_pos (g6 z hz), if_pos (List.contains_iff_mem.2 h)]
     · intro h
       by_cases l : n < C.notes
       · rw [if_pos l, if_neg (fun e => h (List.contains_iff_mem.1 e)), Nat.add_zero]
@@ -469,9 +438,9 @@ theorem finish_made {x : XS} {inc : List Nat} {d : Draft} (hs : d.spent = spentO
     have := g7 p h
     rw [Bool.not_eq_true', ← Bool.not_eq_true, touchesB_iff] at this
     exact this t
-  · rcases g8 with h | h
-    · left; intro n hn; rw [List.isEmpty_iff.1 h] at hn; simp at hn
-    · exact Or.inr ⟨d.h, freeB_sound h⟩
+  · intro n hn
+    obtain ⟨z, hz, rfl⟩ := List.mem_map.1 hn
+    exact ⟨z.2, freeB_sound (g8 z hz)⟩
 
 theorem cons_eq {α : Type} {l : List α} {a b : α} : (b ∈ a :: l) = (b ∈ l ∨ b = a) := by
   apply propext; rw [List.mem_cons]; exact or_comm

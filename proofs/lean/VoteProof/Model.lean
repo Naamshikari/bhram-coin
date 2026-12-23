@@ -26,14 +26,14 @@ structure Net where
   W : Nat                            -- the week (section 6)
   lag : Nat                          -- the week is counted from the time written in record `h + lag`, where `h` is the first record that shows the quarrel
 
-/-- A record (rule S2). `held p` stands for "p is written as held at every note of p", `spent p` likewise.
-S2 and S3 always write a payment at all its notes or at none, so one mark per payment is the same thing. -/
+/-- A record (rule S2). `held p n`: p is written as held at note n (always at all its notes at once; a freeing takes it from single notes, Q3).
+`spent p`: p is written as spent at all its notes. -/
 structure Rec (N : Net) where
   ver : N.Note → Nat
-  held : N.Pay → Prop
+  held : N.Pay → N.Note → Prop
   spent : N.Pay → Prop
 
-def Rec.empty (N : Net) : Rec N := ⟨fun _ => 0, fun _ => False, fun _ => False⟩
+def Rec.empty (N : Net) : Rec N := ⟨fun _ => 0, fun _ _ => False, fun _ => False⟩
 
 variable {N : Net}
 
@@ -46,18 +46,14 @@ def Matches (r : Rec N) (p : N.Pay) : Prop := ∀ n, N.uses p n → N.ver p n = 
 /-- The record permits the payment: every note says "nothing" or "held for p alone", in p's version.
 (The last epoch is asked for separately.) -/
 def Permits (r : Rec N) (p : N.Pay) : Prop :=
-  Matches r p ∧ ∀ q n, N.uses p n → N.uses q n → (r.held q → q = p) ∧ ¬ r.spent q
+  Matches r p ∧ (∀ q n, N.uses p n → r.held q n → q = p) ∧ ∀ q n, N.uses p n → N.uses q n → ¬ r.spent q
 
 /-- The payment spends a note of the set `Q`. -/
 def Touches (Q : N.Note → Prop) (p : N.Pay) : Prop := ∃ n, Q n ∧ N.uses p n
 
-/-- Notes of a quarrel in record `h` (section 6): a note held for two payments, or for one that ran out or is barred,
-and every note that hangs on a payment of such a note. -/
-inductive Tied (r : Rec N) (h : Nat) : N.Note → Prop
-  | two {n p q} : r.held p → r.held q → p ≠ q → N.uses p n → N.uses q n → Tied r h n
-  | over {n p} : r.held p → N.uses p n → N.last p ≤ h → Tied r h n
-  | barred {n p} : r.held p → N.uses p n → N.bars h p → Tied r h n
-  | hangs {n n' p} : Tied r h n → r.held p → N.uses p n → N.uses p n' → Tied r h n'
+/-- Q1: note `n` is stuck in record `h`: somebody is held there who cannot be echoed on the word of this record, because he ran out, is barred, or is
+not permitted (another is held for the same note, or one of his other notes is held for another, spent or free again). -/
+def Stuck (r : Rec N) (h : Nat) (n : N.Note) : Prop := ∃ p, r.held p n ∧ (N.last p ≤ h ∨ N.bars h p ∨ ¬ Permits r p)
 
 structure State (N : Net) where
   now : Nat                                               -- true time; nobody reads it
@@ -89,30 +85,23 @@ def Final (s : State N) (p : N.Pay) : Prop := ∃ e, FinalIn s e p
 /-- `a` and `b` are at most `d` apart. -/
 def Near (a b d : Nat) : Prop := a ≤ b + d ∧ b ≤ a + d
 
-/-- When may the notes `Q` be freed by the record after record `k`, whose time is `T`? (section 6)
-`h` is a record that shows the quarrel. `held'` is what would be held without the freeing. -/
-def FreeOK (s : State N) (h k T : Nat) (Q : N.Note → Prop) (held' : N.Pay → Prop) : Prop :=
-  h + 1 ≤ k ∧ h + N.lag ≤ k ∧
-  (∀ n, Q n → Tied (s.rcd h) h n) ∧
-  (∀ p n n', (s.rcd h).held p → N.uses p n → Q n → N.uses p n' → Q n') ∧      -- all notes of the quarrel together
-  (∀ j, h ≤ j → j ≤ k → (∀ n, Q n → (s.rcd j).ver n = (s.rcd h).ver n) ∧
-      ∀ p, Touches Q p → ((s.rcd j).held p ↔ (s.rcd h).held p)) ∧             -- unchanged since h
-  (∀ p, Touches Q p → (held' p ↔ (s.rcd k).held p)) ∧                         -- and nothing new now
-  s.clock (h + N.lag) + N.W ≤ T ∧                                             -- a week by the times in the records
-  ∀ j, h ≤ j → j ≤ k → ∀ p, Touches Q p → N.bars h p → N.bars j p              -- and who was barred is so still
+/-- Q2, Q3: when may note `n` be freed by the record after record `k`, whose time is `T`? It was stuck in every record from `h` to `k`, and a week went by
+from the time in record `h + lag`. Nothing is asked about other notes, nor who holds it. -/
+def FreeOK (s : State N) (h k T : Nat) (n : N.Note) : Prop :=
+  h + 1 ≤ k ∧ h + N.lag ≤ k ∧ (∀ j, h ≤ j → j ≤ k → Stuck (s.rcd j) j n) ∧ s.clock (h + N.lag) + N.W ≤ T
 
 /-- S2: may a payment that stands in a report of epoch `k + 1` be held? `fit` is asked of the record that gives the chance, never again of a later one. Only if its slip is good and it could have a count from that epoch. -/
 def Chance (s : State N) (k : Nat) (p : N.Pay) : Prop :=
   N.sound p ∧ k + 1 ≤ N.last p ∧ ((Permits (s.rcd k) p ∧ N.fit k p) ∨ ∃ i, k = i + 1 ∧ Permits (s.rcd i) p ∧ N.fit i p)
 
-/-- Record `j` shows a quarrel with a note of `p`. -/
-def Quarrelled (s : State N) (j : Nat) (p : N.Pay) : Prop := ∃ n, N.uses p n ∧ Tied (s.rcd j) j n
+/-- In record `j` a note of `p` is stuck. -/
+def Quarrelled (s : State N) (j : Nat) (p : N.Pay) : Prop := ∃ n, N.uses p n ∧ Stuck (s.rcd j) j n
 
 /-- S2, S3, S4: `r` with time `T`, made at true time `F`, is a correct record after record `k`.
-Which reports go in, which counts are shown and which quarrels are freed is chosen freely (by a crook, if he makes the block). -/
+Which reports go in, which counts are shown and which notes are freed is chosen freely (by a crook, if he makes the block). -/
 def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
   ∃ (inc : N.Member → Prop) (cont : N.Member → N.Pay → Prop) (tm rl : N.Member → Nat)
-    (shown : N.Pay → Prop) (Q : N.Note → Prop) (held' : N.Pay → Prop),
+    (shown : N.Pay → Prop) (Q : N.Note → Prop) (held' : N.Pay → N.Note → Prop),
     (∀ m, inc m → s.report (k + 1) m (cont m) (tm m) (rl m) ∧ rl m ≤ F) ∧      -- the reports counted; a report is signed before it is counted
     Quorum (N.L (k + 1)) inc ∧
     wt (N.L (k + 1)) inc ≤ 2 * wt (N.L (k + 1)) (fun m => inc m ∧ tm m ≤ T) ∧  -- T is the weighted middle of the report times
@@ -122,12 +111,12 @@ def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
     -- it is in every record made more than S after that and after he got it
     (∀ p e a, s.kept p e a → a + N.S < F → (∃ j, e ≤ j ∧ j ≤ k ∧ Quarrelled s j p ∧ s.made j + N.S < F) → shown p) ∧
     (∀ p, r.spent p ↔ (s.rcd k).spent p ∨ (shown p ∧ Matches (s.rcd k) p)) ∧
-    (∀ p, held' p ↔ ((s.rcd k).held p ∨ (Chance s k p ∧ ∃ m, inc m ∧ cont m p)) ∧ Matches (s.rcd k) p ∧ ¬ r.spent p ∧
+    (∀ p n, held' p n ↔ ((s.rcd k).held p n ∨ (N.uses p n ∧ Chance s k p ∧ Matches (s.rcd k) p ∧ ∃ m, inc m ∧ cont m p)) ∧ ¬ r.spent p ∧
         ∀ q, r.spent q → ¬ Rival q p) ∧                                        -- S3: beaten payments are struck
-    (∀ p, r.held p ↔ held' p ∧ ¬ Touches Q p) ∧
+    (∀ p n, r.held p n ↔ held' p n ∧ ¬ Q n) ∧
     (∀ n, (Q n → r.ver n = (s.rcd k).ver n + 1) ∧ (¬ Q n → r.ver n = (s.rcd k).ver n)) ∧
     (∀ p, Touches Q p → ¬ r.spent p) ∧
-    ((∀ n, ¬ Q n) ∨ ∃ h, FreeOK s h k T Q held')
+    ∀ n, Q n → ∃ h, FreeOK s h k T n
 
 open Classical
 

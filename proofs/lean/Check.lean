@@ -14,6 +14,10 @@ A hidden gap would show as `sorryAx`. -/
 #print axioms Vote.no_payment_from_nothing
 #print axioms Vote.never_frozen
 #print axioms Vote.honest_payment_gets_final
+#print axioms Vote.honest_not_stuck
+#print axioms Vote.held_ends
+#print axioms Vote.week_not_moved
+#print axioms Vote.no_second_row
 #print axioms Vote.s6_alone_is_not_enough
 #print axioms Vote.paper_week_can_rob
 #print axioms Vote.Pocket.pocket_bound

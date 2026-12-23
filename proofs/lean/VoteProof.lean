@@ -6,6 +6,7 @@ import VoteProof.Week
 import VoteProof.Main
 import VoteProof.Examples
 import VoteProof.Progress
+import VoteProof.Hold
 import VoteProof.Pocket
 import VoteProof.Zone
 import VoteProof.LawHonest

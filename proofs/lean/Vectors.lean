@@ -39,7 +39,7 @@ def act (ev : Ev) : G Bool := do
   | none, .echo m p => say s!"echo {m} {p} no"; return false
   | none, .close inc shown =>
     let d := draft g.C g.x inc shown
-    say s!"# NOT MADE {inc} {shown} T {d.T} spent {d.spent} held {d.held} h {d.h} Q {d.Q}"; return false
+    say s!"# NOT MADE {inc} {shown} T {d.T} spent {d.spent} held {d.held} Q {d.Q}"; return false
   | none, _ => return false
   | some y, ev =>
     modify fun g => { g with x := y }
@@ -58,7 +58,7 @@ def act (ev : Ev) : G Bool := do
         let v := r.vers.getD n 0
         if v > (g.x.recs g.x.closed).vers.getD n 0 then modify fun g => { g with freed := g.freed + 1 }
         let by_ := r.spent.filter fun p => g.C.usesB p n && g.C.verOf p n == v
-        let on := sorted (r.held.filter fun p => g.C.usesB p n)
+        let on := sorted ((r.held.filter fun q => q.2 == n).map (·.1))
         say s!"mark {n} {v} {if by_.isEmpty then (if on.isEmpty then "none" else "held:" ++ commas on) else "spent:" ++ commas by_}"
       askAll
     return true
@@ -146,6 +146,9 @@ def fixed : List (String × Cfg × G Unit) := [
     round [0, 1, 2] [] 100; all_ [.echo 0 2]; round [0, 1, 2] [] 68; all_ [.echo 0 2, .echo 1 2, .echo 2 2, .echo 0 0]; round [0, 1, 2] []),
   ("shown-within-the-week", cfg four [3] [(9, [(0, 0)]), (9, [(0, 0)])] 1 1, do
     all_ [.echo 0 0, .echo 1 1, .echo 2 0, .forge 3 1 0]; round [0, 1, 2] []; round [0, 1, 2] [] 40; round [0, 1, 2] [(0, 1)] 40),
+  -- a third payment joins the quarrel one record later: the week of the others does not begin again (Q2)
+  ("new-payment-moves-no-week", cfg four [3] [(20, [(0, 0), (1, 0)]), (20, [(0, 0)]), (20, [(1, 0)])] 2 1, do
+    all_ [.echo 0 0, .echo 1 1]; round [0, 1, 2] []; all_ [.lie 3 2 15 [2]]; round [0, 1, 2, 3] []; round [0, 1, 2] []; round [0, 1, 2] [] 100; round [0, 1, 2] [] 70; round [0, 1, 2] [] 10),
   ("ran-out-freed", cfg four [3] [(2, [(0, 0), (1, 0)]), (20, [(1, 1)])] 2 2, do
     all_ [.echo 0 0]; for _ in List.range 5 do round [0, 1, 2] [] 60
     all_ [.echo 0 1]; round [0, 1, 2] [] 60; all_ [.echo 0 1, .echo 1 1, .echo 2 1]; round [0, 1, 2] []),

@@ -32,10 +32,11 @@ def Alone (x : N.Pay) : Prop := N.sound x ∧ ∀ y, Rival y x → ¬ N.sound y
 theorem alone_permitted (i : Inv s) {x : N.Pay} (ha : Alone x) (hf : ¬ Final s x) {j : Nat} (hj : j ≤ s.closed)
     (hm : Matches (s.rcd j) x) : Permits (s.rcd j) x := by
   have g := good i.chain j hj
-  refine ⟨hm, fun q n ux uq => ⟨fun h => ?_, fun h => ?_⟩⟩
+  refine ⟨hm, fun q n ux h => ?_, fun q n ux uq h => ?_⟩
   · apply Classical.byContradiction
     intro ne
-    exact ha.2 q ⟨ne, n, uq, ux, (g.held q h n uq).trans (hm n ux).symm⟩ (i.heldSound j q hj h)
+    obtain ⟨uq, v⟩ := g.held q n h
+    exact ha.2 q ⟨ne, n, uq, ux, v.trans (hm n ux).symm⟩ (i.heldSound j q n hj h)
   · obtain ⟨e, _, f⟩ := g.real q h
     by_cases e' : q = x
     · subst e'; exact hf ⟨e, f⟩
