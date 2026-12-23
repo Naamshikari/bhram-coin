@@ -59,8 +59,8 @@ struct Only {
     /// Listen for other nodes here; may be given several times.
     #[arg(long, env = "BHRAM_LISTEN", value_delimiter = ',', value_name = "ADDRESS:PORT")]
     listen: Vec<SocketAddr>,
-    /// A peer to start from; may be given several times. In the
-    /// environment they are separated by commas.
+    /// A peer to start from; may be given several times, or separated by
+    /// commas. More places of one peer follow it, as a node shows itself.
     #[arg(long, env = "BHRAM_SEEDS", value_delimiter = ',', value_name = "KEY@HOST:PORT")]
     seed: Vec<String>,
     /// A web site that may use this node, like https://wallet.example;
@@ -81,7 +81,7 @@ impl Only {
             c.network.listen = self.listen.clone();
         }
         if !self.seed.is_empty() {
-            c.network.seeds = self.seed.clone();
+            c.network.seeds = config::whole(&self.seed);
         }
         if !self.origin.is_empty() {
             c.api.origins = self.origin.clone();

@@ -218,6 +218,22 @@ impl Config {
     }
 }
 
+/// Peers from a list cut at its commas: a piece that is only a place
+/// belongs to the peer before it.
+pub fn whole(pieces: &[String]) -> Vec<String> {
+    let mut peers: Vec<String> = vec![];
+    for p in pieces {
+        match peers.last_mut() {
+            Some(last) if last.contains('@') && p.parse::<Seed>().is_err() => {
+                last.push(',');
+                last.push_str(p);
+            }
+            _ => peers.push(p.clone()),
+        }
+    }
+    peers
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +251,17 @@ mod tests {
         assert_eq!(Config::load(Path::new("/nonexistent")).unwrap(), c);
         let site = "[api]\norigins = [\"https://wallet.example\", \"http://a:8\"]";
         assert_eq!(load(site).unwrap().api.origins.len(), 2);
+    }
+    /// What a node says of itself can be given to another as it is.
+    #[test]
+    fn a_peer_with_several_places_stays_one() {
+        let (a, b) = ("0a".repeat(32), "0b".repeat(32));
+        let peers = [format!("{a}@10.1.0.93:17881,172.17.0.1:17881"), b, format!("{a}@[::1]:1")];
+        let pieces: Vec<String> = peers.join(",").split(',').map(String::from).collect();
+        assert_eq!(pieces.len(), 4);
+        assert_eq!(whole(&pieces), peers);
+        // A mistake stays for the check to name.
+        assert_eq!(whole(&["here".into()]), ["here"]);
     }
     #[test]
     fn mistakes_are_named() {

@@ -56,7 +56,7 @@ fn fund(d: &mut Desk<Toy2>, t: &Toy2, micro: u64) {
     let h = t.0.height.get() + 1;
     t.0.height.set(h);
     let note = NoteFact { id: Id([h as u8; 32]), value: micro, height: h, lock: None, owner: None, proven: true };
-    t.0.history.borrow_mut().push(TxFact { id: Id([h as u8 + 100; 32]), height: h, time_ms: h, kind: "transfer".into(),
+    t.0.history.borrow_mut().push(TxFact { id: Id([h as u8 + 100; 32]), height: h, time_ms: h, refused: false, inside: 0, kind: "transfer".into(),
         spent: vec![], contracts: vec![], created: vec![note.clone()], received: 0, sent: 0, private_received: 0, private_sent: 0, fee: 1000, with: vec!["bhr1sender".into()] });
     t.0.notes.borrow_mut().push(note);
     d.sync().unwrap();
