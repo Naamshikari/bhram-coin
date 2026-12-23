@@ -620,6 +620,7 @@ name = "bhram-core"
 version = "0.2.0"
 dependencies = [
  "bech32",
+ "bhram-hostile",
  "bip39",
  "ed25519-dalek",
  "fips205",
@@ -644,6 +645,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
 ]
+
+[[package]]
+name = "bhram-hostile"
+version = "0.2.0"
 
 [[package]]
 name = "bhram-island"
