@@ -176,7 +176,7 @@ contract Swap {
 
   action leave_early()
     needs signed(steady)
-    needs phase == Phase.Open and now() + NOTICE < end
+    needs phase == Phase.Open and end > now() + NOTICE
     ensures end < old(end)
   {
     end = now() + NOTICE;
