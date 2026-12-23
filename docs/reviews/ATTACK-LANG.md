@@ -15,7 +15,7 @@ The Rust tests at the end ran on the owner's PC (release, 22 Dec 20:39, job 060a
 
 ## Where each finding stands (branch `langfix`, 23 Dec 2026)
 
-@@RUN@@
+"Repaired" means written; the run that proves it (job 240-langfix) had not come back when this was written. An earlier run (job 105) passed the tests of L1 to L7 and L11.
 
 | # | State | What was done |
 |---|---|---|
