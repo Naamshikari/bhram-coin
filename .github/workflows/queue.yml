@@ -1,0 +1,47 @@
+# Runs test jobs side by side on GitHub's Linux machines: push ci/jobs/*.txt to gh-queue.
+name: Queue
+on:
+  push:
+    branches: [gh-queue]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    outputs:
+      m: ${{ steps.p.outputs.m }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: python3 ci/jobs.py >> "$GITHUB_OUTPUT"
+  job:
+    needs: plan
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.m) }}
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      LINES: ${{ matrix.lines }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit }}
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          rustup toolchain install 1.97.0 --profile minimal -c clippy
+          case "$LINES" in *src-tauri*) sudo apt-get update -q; sudo apt-get install -qy libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev;; esac
+      - run: |
+          red=0
+          while IFS= read -r l; do
+            echo "=== $l"; s=$SECONDS
+            $l < /dev/null; c=$?
+            echo "=== exit $c, $(( (SECONDS - s) / 60 )) min: $l"
+            [ $c = 0 ] || red=1
+          done <<< "$LINES"
+          exit $red
+        shell: bash {0}

@@ -1,0 +1,7 @@
+d7c708fa91b4c6bf64d87ad784f28ffd0b4be9c6
+cargo test --release -p bhram-ledger -p bhram-consensus -p bhram-net -p bhram-rpc --no-fail-fast
+cargo test --release -p bhram-wallet --no-fail-fast
+cargo test --release -p bhram-node --no-fail-fast -- --test-threads 1
+cargo test --release -p bhram-sim --no-fail-fast
+cargo check --workspace --tests --keep-going
+cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --tests

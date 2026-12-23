@@ -1,0 +1,4 @@
+9204b7b074f350b1fcd00fbffa7add8b4dfbfb47
+cargo test --release -p bhram-ledger -p bhram-random -p bhram-core -p bhram-island -p bhram-consensus -p bhram-programs -p bhram-private --no-fail-fast
+cargo test --release -p bhram-wallet --test devnet --no-fail-fast
+cargo test --release -p bhram-node --test network five_of_seven

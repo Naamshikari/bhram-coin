@@ -1,0 +1,3 @@
+c4cb1073433e78da7e80a09d79557ea6acaa5a00
+cargo test --release -p bhram-vote --no-fail-fast
+cargo test --release -p bhram-vote --lib -- --ignored --nocapture million

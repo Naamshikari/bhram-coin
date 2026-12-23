@@ -1,0 +1,6 @@
+34d439a734cef9a7b8b11ba14e49cf80e4034060
+cargo test --locked --manifest-path apps/phone/core/Cargo.toml --lib --no-fail-fast
+cargo check --locked --manifest-path apps/phone/core/Cargo.toml --features bindgen,tor
+cargo check --locked --manifest-path apps/web/devnet/Cargo.toml
+cargo test --locked -p bhram-wallet --lib
+cargo test --locked -p bhram-offline --no-fail-fast

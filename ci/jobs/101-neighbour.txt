@@ -1,0 +1,4 @@
+c398ff3ea27982bcdb4f100ff3b652c5f570e955
+cargo test -p bhram-neighbour --no-fail-fast
+cargo test -p bhram-vote --no-fail-fast
+cargo clippy -p bhram-neighbour --all-targets

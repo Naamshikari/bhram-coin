@@ -1,0 +1,8 @@
+b9b2e4fb11963570681e116554a9f2e2b4483113
+cargo check --workspace --tests --keep-going
+cargo test --release -p bhram-core --no-fail-fast
+cargo test --release -p bhram-ledger --no-fail-fast
+cargo test --release -p bhram-keeper --no-fail-fast
+cargo test --release -p bhram-wallet --no-fail-fast
+cargo test --release -p bhram-programs -p bhram-offline -p bhram-zones -p bhram-island --no-fail-fast
+cargo test --release -p bhram-rpc -p bhram-node --no-fail-fast
