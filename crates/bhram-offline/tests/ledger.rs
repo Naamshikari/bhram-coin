@@ -10,7 +10,7 @@ use bhram_offline::ledger::{Certificate, Handover, KnownValidators};
 use bhram_offline::module::{self, Call, Offline};
 use bhram_offline::testbed::{claim_sign, ladder_of, steal_sign};
 use bhram_offline::*;
-use common::{amt, bhram, key, Chain, T0};
+use common::{amt, bhram, key, Chain, LIFE, T0};
 use std::sync::Arc;
 
 const HOUR: u64 = 3_600_000;
@@ -127,11 +127,14 @@ fn sum_of(c: &Chain, who: &OwnerCommit) -> u64 {
     notes.iter().map(|n| n.value.micro()).sum()
 }
 
-/// Under the emergency lock no hop can be settled, because anybody might
-/// have forged it. When the note's time is over, value and bond go back to
-/// the offline account of the wallet that made it, and stay there.
+/// Under the emergency lock a payee needs no signature and no fee: he shows
+/// where the note went, and the rung in the hop stands for it. He is paid.
+/// The bond goes back to the offline account of the wallet that made the
+/// note. From there anybody can send it home, and nowhere else; at home the
+/// backup key spends it. Before 22 Dec 2026 the value went home too, and the
+/// payee had nothing.
 #[test]
-fn the_emergency_lock_stops_claims_and_the_value_stays() {
+fn the_emergency_lock_pays_who_was_paid_and_the_bond_goes_home() {
     let at_ms = T0 + 170 * HOUR;
     let Issued {
         mut c,
@@ -166,25 +169,133 @@ fn the_emergency_lock_stops_claims_and_the_value_stays() {
     };
     let claim = call(&c, &helper, &redeem, 0, 0, &[]);
     c.ledger.check_tx(&claim).unwrap();
+    let bare = |c: &Chain, x: &Call| {
+        let (kind, body) = (x.kind(), x.body());
+        c.signed(Payload::Module { kind, body }, vec![], vec![], 0, &[])
+    };
+    let show = bare(&c, &redeem);
+    assert!(
+        c.ledger.check_tx(&show).is_err(),
+        "free only under the lock"
+    );
     while c.ledger.time_ms() < at_ms {
         c.block(HOUR / 2, &[]);
     }
     assert!(c.ledger.locked());
     assert!(c.why(&claim).to_string().contains("only backup keys"));
+    // With a rung he was not given nobody can make a hop, whatever he
+    // signs with.
+    let mut guess = redeem.clone();
+    if let Call::Redeem { hops, .. } = &mut guess {
+        let mut hop = hops[0].hop.clone();
+        if let Target::Pay { receiver, rung, .. } = &mut hop.to {
+            *receiver = key(6, 3).commit();
+            rung[0] ^= 1;
+        }
+        hops[0] = SignedHop::sign_unchecked(&net, hop, &phone, None).unwrap();
+    }
+    assert!(c
+        .why(&bare(&c, &guess))
+        .to_string()
+        .contains("moving number"));
+    c.block(2_000, std::slice::from_ref(&show));
+    assert!(c.why(&show).to_string().contains("nothing new"));
     for _ in 0..48 {
         c.block(HOUR, &[]);
     }
-    assert_eq!(sum_of(&c, &shop.commit()), 0);
+    let paid = bhram(25).micro();
+    assert_eq!(sum_of(&c, &shop.commit()), paid);
     let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
     let account = module::account_from(store.get(&module::account_key(&me)).unwrap()).unwrap();
-    assert_eq!(account.free, bhram(125 + 25));
+    assert_eq!(account.free, bhram(125));
+    let all = account.free.micro();
+    // Signed with keys that may be forged: refused.
     let out = Call::Withdraw {
         owner: me,
         amount: account.free,
     };
-    let out = call(&c, &wallet, &out, 0, account.free.micro(), &[]);
+    let out = call(&c, &wallet, &out, 0, all, &[]);
     assert!(c.why(&out).to_string().contains("only backup keys"));
+    let home = |amount: u64, to: OwnerCommit, fee: u64| {
+        let out = Call::Withdraw {
+            owner: me,
+            amount: amt(amount),
+        };
+        let payload = Payload::Module {
+            kind: out.kind(),
+            body: out.body(),
+        };
+        c.signed(payload, vec![], vec![(to, amount - fee)], fee, &[])
+    };
+    // To a thief, in part, or with the money burned as a fee.
+    let least = MIN_FEE_MICRO;
+    assert!(c.ledger.check_tx(&home(all, shop.commit(), least)).is_err());
+    assert!(c.ledger.check_tx(&home(all - 1, me, least)).is_err());
+    assert!(c.ledger.check_tx(&home(all, me, all / 2)).is_err());
+    let before = sum_of(&c, &me);
+    let out = home(all, me, least);
+    c.block(2_000, std::slice::from_ref(&out));
+    assert!(c.ledger.check_tx(&out).is_err(), "once");
+    assert_eq!(sum_of(&c, &me), before + all - least);
     c.ledger.audit().unwrap();
+
+    // The backup key moves it on.
+    let words = BackupKeyPair::from_seed(&seed(3, 1), KeyRole::Wallet).unwrap();
+    let notes = c.ledger.notes_of(&me);
+    let inputs = notes
+        .iter()
+        .map(|n| TxIn {
+            note: n.id,
+            unlock: Unlock::Key,
+        })
+        .collect();
+    let to = TxOut {
+        value: amt(sum_of(&c, &me) - least),
+        owner: shop.commit(),
+        lock: None,
+    };
+    let normal = wallet.public().normal_hash();
+    let tx = Tx::backup_transfer(net, normal, &words, inputs, vec![to], amt(least), 0).unwrap();
+    c.block(2_000, &[tx]);
+    assert_eq!(sum_of(&c, &me), 0);
+}
+
+/// Whoever pays a note names any 32 bytes as its receiver, and any 32 bytes
+/// as the note of a proven copy. If they look like the start of a record
+/// that holds money, the recount at the next epoch would fail, and with it
+/// every block from then on.
+#[test]
+fn a_receiver_named_like_a_record_does_not_stop_the_chain() {
+    let Issued {
+        mut c,
+        wallet,
+        phone,
+        helper,
+        lot,
+    } = issued(None);
+    let net = c.net();
+    let start = verify_chain(&Params::V1, &net, &lot, &[], |_| None).unwrap();
+    let payer = testbed::Phone {
+        owner: wallet.commit(),
+        key: KeyPair::from_seed(&seed(6, 1), keys::KeyRole::Wallet).unwrap(),
+        chip: None,
+    };
+    let mut name = [7; 32];
+    name[..8].copy_from_slice(b"OFLSTAT1");
+    let to = OwnerCommit(name);
+    let hop = steal_sign(&payer, &start, &lot, &lot, 1, to, 1, c.ledger.time_ms()).hop;
+    let hop = SignedHop::sign_unchecked(&net, hop, &phone, None).unwrap();
+    let redeem = Call::Redeem {
+        note: lot.id,
+        hops: vec![hop],
+        claim: None,
+    };
+    c.block(2_000, &[call(&c, &helper, &redeem, 0, 0, &[])]);
+    c.ledger.audit().unwrap();
+    let epoch = c.ledger.epoch();
+    while c.ledger.epoch() < epoch + 2 {
+        c.block(HOUR, &[]);
+    }
 }
 
 #[test]
@@ -333,7 +444,7 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     let after = c.ledger.supply();
     assert_eq!(
         after.insurance - before.insurance,
-        bhram(100).micro(),
+        bhram(25).micro(),
         "the penalty"
     );
     let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
@@ -345,7 +456,8 @@ fn a_note_and_a_copy_on_the_real_ledger() {
     };
     c.block(2_000, &[call(&c, &helper, &show, 0, 0, &[])]);
     // `push` audits the whole supply after every block.
-    for _ in 0..8 {
+    // Both are paid when nobody can claim the note any more.
+    for _ in 0..26 {
         c.block(HOUR, &[]);
     }
     assert_eq!(sum_of(&c, &payout), bhram(25).micro());

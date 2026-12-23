@@ -17,7 +17,9 @@ use bhram_island::keeper::{Answer, Keeper};
 use bhram_island::ledger::LockProof;
 use bhram_island::payee::{Status as Till_, Till};
 use bhram_island::payer::Purse;
-use bhram_island::{Lock, Message, Params, Real, Request, Roster, ShortSpend, Spend};
+use bhram_island::{
+    seal_of, Lock, Message, Params, Real, Request, Roster, ShortSpend, Spend,
+};
 use bhram_ledger::ValidatorSet;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -243,6 +245,8 @@ struct Data {
     seed: String,
     purse: String,
     marks: u64,
+    /// Seals given out so far; see [`Desk::seal`].
+    #[serde(default)] seals: u64,
     #[serde(default)] approved: Vec<Id>,
     #[serde(default)] notes: Vec<Mine>,
     /// Locks of this wallet looked at so far.
@@ -272,7 +276,7 @@ impl Desk {
         let purse = Purse::create(genesis, &mut Later { log: &mut log, count: &mut marks }).map_err(isl)?;
         let seed = hex::encode(*seed);
         Ok(Self { genesis, key: key(&seed, KeyRole::Wallet)?, purse, tills: BTreeMap::new(), disk: None,
-            data: Data { version: VERSION, seed, purse: hex::encode(log), marks, approved: vec![], notes: vec![], looked: 0,
+            data: Data { version: VERSION, seed, purse: hex::encode(log), marks, seals: 0, approved: vec![], notes: vec![], looked: 0,
                 sales: vec![], sets: vec![], synced_ms: 0, known: vec![], rosters: vec![] } })
     }
     pub fn load(genesis: GenesisHash, plain: &[u8], disk: [u8; 32]) -> Result<Self> {
@@ -288,6 +292,16 @@ impl Desk {
         serde_json::to_vec(&self.data).map(Zeroizing::new).map_err(|_| WalletError::Internal("island data"))
     }
     pub fn spend_key(&self) -> OwnerCommit { self.key.commit() }
+    /// The seal of a new note. Its secret comes from this device's random
+    /// number and a counter, and leaves the device only when the note is
+    /// paid. Save before using the answer.
+    pub fn seal(&mut self) -> Hash32 {
+        self.data.seals = self.data.seals.saturating_add(1);
+        seal_of(&self.opening(self.data.seals))
+    }
+    fn opening(&self, n: u64) -> Hash32 {
+        Hash32(bhram_core::hash::tagged_hash("bhram-wallet/island-opening", &[self.data.seed.as_bytes(), &n.to_le_bytes()]))
+    }
 
     pub fn approved(&self) -> &[Id] { &self.data.approved }
     pub fn approve(&mut self, island: Id, yes: bool) {
@@ -467,7 +481,9 @@ impl Desk {
         fits.sort_by_key(|(l, _)| (self.purse.paid(&l.id).is_none(), l.spend_until_ms, l.id));
         let (lock, proof) = fits.into_iter().next().ok_or_else(|| no("no island note of exactly this amount is ready on this device"))?;
         let mut log = hex::decode(&self.data.purse).map_err(|_| broken())?;
-        let spend = self.purse.pay(&self.key, &lock, challenge, &mut Later { log: &mut log, count: &mut self.data.marks }).map_err(isl)?;
+        let opening = (1..=self.data.seals).rev().map(|n| self.opening(n)).find(|o| seal_of(o) == lock.seal)
+            .ok_or_else(|| no("this device does not have the secret of this note"))?;
+        let spend = self.purse.pay(&self.key, &lock, challenge, opening, &mut Later { log: &mut log, count: &mut self.data.marks }).map_err(isl)?;
         self.data.purse = hex::encode(log);
         let proof = hex::decode(proof).map_err(|_| broken())?;
         Ok((PayView { note: Id(lock.id.0), amount }, Message::Ask { spend: Box::new(spend), proof }.to_bytes()))

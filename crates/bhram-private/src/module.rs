@@ -3,11 +3,11 @@
 //! the same balance from its own records, and the two are compared at
 //! every epoch. Either count alone stops an overdraft.
 
-use crate::body::{SHIELD, TRANSFER, UNSHIELD};
+use crate::body::{self, Forward, FORWARD, SHIELD, TRANSFER, UNSHIELD};
 use crate::error::{PoolError, DISAGREEMENT};
 use crate::second::{Dispute, DISPUTE};
 use crate::state;
-use bhram_core::{Amount, CoreError, Hash32, Tx};
+use bhram_core::{Amount, CoreError, Decode, Hash32, Tx};
 use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View, MAX_VERIFY_UNITS};
 use bhram_ledger::{Error, Result};
 
@@ -19,6 +19,9 @@ compile_error!("a node with the private pool must be built with panic = \"unwind
 /// What one proof costs against the block's budget: milliseconds on one
 /// core of an ordinary computer, measured and rounded up.
 pub const VERIFY_UNITS: u32 = 20;
+/// The same for the proof a [`FORWARD`] carries for the module it pays. A
+/// module that takes money from the pool may not need more.
+pub const FORWARD_UNITS: u32 = 20;
 const _: () = assert!(MAX_VERIFY_UNITS as u64 / VERIFY_UNITS as u64 == state::PAYMENTS_PER_BLOCK);
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -60,11 +63,18 @@ impl Module for PrivatePool {
     fn version(&self) -> u16 {
         state::VERSION
     }
+    /// Without [`crate::pay::PAY`] until its second verifier exists.
     fn kinds(&self) -> &[u8] {
-        &[SHIELD, TRANSFER, UNSHIELD, DISPUTE]
+        &[SHIELD, TRANSFER, UNSHIELD, DISPUTE, FORWARD]
     }
     fn takes_proof(&self, kind: u8) -> bool {
         self.kinds().contains(&kind)
+    }
+    /// Payments inside the pool and out of it rest on the proof alone, and
+    /// that on hashes. [`FORWARD`] stops: what it pays for may rest on
+    /// signatures.
+    fn survives_lock(&self, kind: u8) -> bool {
+        matches!(kind, TRANSFER | UNSHIELD | DISPUTE)
     }
     fn quote(&self, view: &View<'_>, tx: &Tx, kind: u8, _body: &[u8]) -> Result<Quote> {
         if kind == DISPUTE {
@@ -77,14 +87,19 @@ impl Module for PrivatePool {
             });
         }
         let moves = state::check(view.store(), tx)?.moves();
+        let (more, release) = match kind {
+            // The amount leaves by `send_to`.
+            FORWARD => (FORWARD_UNITS, tx.total_out()?),
+            _ => (0, moves.out_of_pool),
+        };
         Ok(Quote {
-            verify_units: VERIFY_UNITS,
+            verify_units: VERIFY_UNITS + more,
             deposit: moves.into_pool,
-            release: moves.out_of_pool,
+            release,
             ..Quote::default()
         })
     }
-    fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, _body: &[u8]) -> Result<()> {
+    fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
         if kind == DISPUTE {
             state::running(cx.store())?;
             let accepted = Dispute::parse(tx)?.settle(tx)?;
@@ -94,10 +109,16 @@ impl Module for PrivatePool {
         }
         let proven = state::check(cx.store(), tx)?.verify()?;
         state::apply(cx.store_mut(), &proven)?;
+        if kind == FORWARD {
+            let f = Forward::from_bytes(body)?;
+            let to = ModuleId::from_u8(f.to).ok_or(CoreError::Invalid("module"))?;
+            let (_, theirs) = body::proofs(tx)?;
+            cx.send_to(to, f.amount, &[&f.data, theirs].concat())?;
+        }
         Ok(())
     }
-    /// A public payment from another module into a private note. `data`: the
-    /// owner part of a private address, then 24 bytes of blinding.
+    /// Another module pays into the pool: `data` is the owner part of an
+    /// address and the blinding, see [`state::deposit_public`].
     fn receive(&self, cx: &mut Cx<'_>, _: ModuleId, amount: Amount, data: &[u8]) -> Result<()> {
         let bad = || CoreError::Invalid("payment into the pool");
         let (owner, blinding) = data.split_first_chunk::<32>().ok_or_else(bad)?;

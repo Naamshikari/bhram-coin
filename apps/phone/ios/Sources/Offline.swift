@@ -17,6 +17,8 @@ private func name(_ n: OfflineItem) -> String {
     return n.state == .draft ? r : "\(r), \(word(n.state).lowercased())"
 }
 
+private func chipKey(_ challenge: Data) throws -> (SecurityChip, Data) { let (key, word) = try ChipKey.make(challenge: challenge); return (key, word) }
+
 struct OfflineTab: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     private enum Form { case accept, make, deposit, out }
@@ -63,7 +65,7 @@ struct OfflineTab: View {
             } else if !a.deviceRegistered {
                 Soft("Your deposit is in place. Allow this phone to make notes from it. If its security chip can prove itself, larger notes and a longer life are possible."); Problem(problem)
                 Press(busy ? "One moment" : "Allow this phone") { busy = true; problem = nil
-                    model.registerPhone(Vault.phoneIsLocked ? { try ChipKey.make(challenge: $0) } : nil) { r in busy = false; if case .failure(let e) = r { problem = words(e) } } }.disabled(busy)
+                    model.registerPhone(Vault.phoneIsLocked ? chipKey : nil) { r in busy = false; if case .failure(let e) = r { problem = words(e) } } }.disabled(busy)
             } else {
                 let early = a.canMakeFromMs > nowMs()
                 Fact("Deposit not in use", money(a.free)); Fact("Largest note", money(a.noteLimit)); Fact("A note lives for", span(a.noteLifeMs)); Fact("Security chip", a.chip ? "proven to the network" : "not used")
@@ -133,7 +135,7 @@ private struct HandStages: View {
                 if let m = s.meeting {
                     Small((asks ? "From " : "To the phone ") + short(m.with)); Sum(micro: m.amount)
                     Soft("Both screens must show the same number:")
-                    Text(m.number.prefix(3) + " " + m.number.suffix(3)).font(mona(44, 800, 125, .largeTitle)).foregroundStyle(C.bone).accessibilityLabel(m.number.map(String.init).joined(separator: " "))
+                    Text(verbatim: "\(m.number.prefix(3)) \(m.number.suffix(3))").font(mona(44, 800, 125, .largeTitle)).foregroundStyle(C.bone).accessibilityLabel(m.number.map(String.init).joined(separator: " "))
                     Fact("Distance", s.distance == .near ? "near" : s.distance == .far ? "far away" : s.distance == nil ? "measuring" : "not checked")
                     if s.distance == .far { Problem("The phone at the other end is not next to you. Do not go on unless you know why.") }
                     if asks { Fact("Security chip", m.chip ? "proven" : "none"); if let c = m.claimBeforeMs { Fact("Be online before", date(c)) } }

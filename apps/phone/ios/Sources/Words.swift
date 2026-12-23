@@ -10,7 +10,7 @@ func grouped(_ t: String) -> String {
     guard let whole = n.first else { return t }
     var out = ""
     for (i, c) in whole.reversed().enumerated() { if i > 0, i % 3 == 0 { out.append(",") }; out.append(c) }
-    return sign + String(out.reversed()) + (n.count > 1 ? "." + n[1] : "")
+    return "\(sign)\(String(out.reversed()))" + (n.count > 1 ? ".\(n[1])" : "")
 }
 func date(_ ms: UInt64) -> String { Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened) }
 func nowMs() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }

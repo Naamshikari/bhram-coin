@@ -88,11 +88,11 @@ private fun word(s: RadioState) = when (s) { RadioState.Missing -> "not on this 
         var gone = false; app.model.quiet = true
         activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val want = listOfNotNull(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE,
-            if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION, UwbRanger.permission, Manifest.permission.CAMERA)
+            if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION, rangingPermission, Manifest.permission.CAMERA)
         // Whatever is refused is one way fewer; the rest still works.
         activity.need(want) { _ ->
             if (gone) return@need
-            val ranger = UwbRanger.orNull(activity); val token = try { ranger?.token() } catch (_: Exception) { null } ?: ByteArray(0)
+            val ranger = uwbRanger(activity); val token = try { ranger?.token() } catch (_: Exception) { null } ?: ByteArray(0)
             app.model.run({ w -> if (amount != null) Talk.ask(w, amount, token) else Talk.pay(w, token) }, app.onMain { r -> r.fold({ t ->
                 if (gone) t.stop() else x = Exchange(t, listOf(NfcRadio(activity), BleRadio(activity), WifiRadio(activity), screen), ranger) { n -> activity.runOnUiThread { s = n } }.also(Exchange::start)
             }, { problem = words(it) }) })

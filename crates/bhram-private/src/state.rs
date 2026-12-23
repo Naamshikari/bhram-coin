@@ -42,7 +42,7 @@ pub const PAYMENTS_PER_BLOCK: u64 = 15;
 /// The pool's rules, both verifiers included. Raise it with every change
 /// of behaviour. A stop holds for the version that caused it and all before:
 /// the corrected one runs again once the network's rules name it.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 pub trait Store {
     fn get(&self, key: &Hash32) -> Option<&[u8]>;
@@ -239,6 +239,9 @@ pub fn meta(store: &impl Store) -> Result<Meta, PoolError> {
 pub fn is_spent(store: &impl Store, nullifier: &Digest) -> bool {
     store.get(&nullifier_key(nullifier)).is_some()
 }
+pub(crate) fn mark_spent(store: &mut impl Store, number: &Digest) -> Result<(), PoolError> {
+    store.put(nullifier_key(number), Vec::new())
+}
 pub fn knows_root(store: &impl Store, tree: u32, root: &Digest) -> bool {
     // The empty tree holds no note, so it is always safe: a first deposit
     // has nothing else to point at.
@@ -304,7 +307,7 @@ impl Checked<'_> {
     }
 }
 
-fn balance_after(balance: u64, moves: &Moves) -> Result<u64, PoolError> {
+pub(crate) fn balance_after(balance: u64, moves: &Moves) -> Result<u64, PoolError> {
     balance
         .checked_add(moves.into_pool.micro())
         .filter(|b| *b <= SUPPLY_CAP_MICRO)
@@ -322,7 +325,7 @@ pub fn apply(store: &mut impl Store, proven: &Verified) -> Result<(), PoolError>
     }
     add_leaves(store, &proven.payment, &proven.moves)?;
     for n in nullifiers {
-        store.put(nullifier_key(n), Vec::new())?;
+        mark_spent(store, n)?;
     }
     Ok(())
 }
@@ -367,8 +370,14 @@ pub fn public_deposit(store: &impl Store, number: u64) -> Option<Compact> {
     Some(Compact::public(owner, value, blinding.try_into().ok()?))
 }
 
-/// The only place that writes to the tree or the balance.
-fn add_leaves(store: &mut impl Store, payment: &Compact, moves: &Moves) -> Result<(), PoolError> {
+/// The only place that writes to the tree or the balance. Called for what
+/// a proof has shown ([`apply`], [`crate::pay::enter`]) and for
+/// [`deposit_public`].
+pub(crate) fn add_leaves(
+    store: &mut impl Store,
+    payment: &Compact,
+    moves: &Moves,
+) -> Result<(), PoolError> {
     let mut m = meta(store)?;
     m.balance = balance_after(m.balance, moves)?;
     // Capacity is even and every step adds two, so both go into the same
@@ -402,7 +411,10 @@ pub fn on_block(store: &mut impl Store, height: u64, time_ms: u64) -> Result<(),
     let room = height
         .saturating_sub(m.since_height)
         .saturating_mul(PAYMENTS_PER_BLOCK);
-    let taken = m.payments.saturating_sub(m.since_payments).saturating_mul(4);
+    let taken = m
+        .payments
+        .saturating_sub(m.since_payments)
+        .saturating_mul(4);
     if taken >= room.saturating_mul(3) {
         m.fee_step = m.fee_step.saturating_add(1).min(FEE_STEPS.len() as u8 - 1);
     } else if taken < room {

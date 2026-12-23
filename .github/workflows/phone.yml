@@ -133,7 +133,17 @@ jobs:
             apps/phone/core/target
           key: phone-ios-${{ env.RUST }}-${{ hashFiles('apps/phone/core/Cargo.lock') }}
           restore-keys: phone-ios-${{ env.RUST }}-
+      # First, because it needs one build of the core for this computer and no
+      # simulator: a fault in the Swift code then costs few of the dear minutes.
+      - name: Types of the Swift code
+        run: |
+          apps/phone/ios/make.sh types > types.log 2>&1 && ok=0 || ok=$?
+          echo '== errors'; grep -E "error:" types.log | sort -u | head -n 300 || true
+          echo '== warnings'; grep -E "Sources/.*warning:|Tests/.*warning:" types.log | sort -u | head -n 100 || true
+          [ $ok = 0 ] || { echo '== end of the log'; tail -n 60 types.log; }
+          exit $ok
       - name: Core and project
+        id: core
         run: |
           apps/phone/ios/make.sh || { echo '::error::No Tor in this build'; BHRAM_PHONE_FEATURES= apps/phone/ios/make.sh; }
           CARGO_TARGET_DIR="$PWD/apps/phone/core/target" cargo build --locked --manifest-path apps/web/devnet/Cargo.toml
@@ -150,7 +160,7 @@ jobs:
           [ $ok = 0 ] || { echo '== end of the log'; tail -n 80 xcode.log; xcrun xcresulttool get test-results summary --path Tests.xcresult || true; }
           exit $ok
       - name: For a real iPhone, unsigned
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         working-directory: apps/phone/ios
         run: |
           set -o pipefail

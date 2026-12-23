@@ -78,6 +78,9 @@ api! {
         pub validator: Option<OwnValidator>,
         /// Set while the private pool is stopped, at every node alike.
         pub private_pool_stopped: Option<PoolStop>,
+        /// The same for self-naming notes: none can be armed; those that are
+        /// go on.
+        pub self_names_stopped: Option<PoolStop>,
         /// Set as soon as one validator votes for the emergency lock or
         /// somebody opens a canary. Offline and island money that is not
         /// claimed when the lock comes is lost: go online and claim.
@@ -387,7 +390,8 @@ api! {
     pub struct PrivatePayment {
         pub height: u64,
         pub time_ms: u64,
-        /// The transaction it came in.
+        /// The transaction it came in; all zeros if the ledger itself paid
+        /// into the pool, as at the end of an offline note.
         pub tx: String,
         /// The payment without its proof, canonical bytes as hex.
         pub raw: String,
@@ -462,6 +466,8 @@ api! {
         pub in_programs: Micro,
         /// Island notes and keepers' bonds.
         pub in_islands: Micro,
+        /// Notes and bonds of the self-naming kind.
+        pub in_self_names: Micro,
         pub insurance: Micro,
         /// Fees collected in the present epoch.
         pub fees: Micro,

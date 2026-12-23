@@ -9,9 +9,22 @@
 //! undisputed claim is paid 6 h after it was made; at 36 h the bond is
 //! free. Without a chip the first number is 30 minutes and the others
 //! follow. A proven copy at any time until then cuts the bond at once:
-//! the penalty goes to insurance and fire immediately, the rest waits
-//! 6 h for harmed receivers, is split equally among them, at most one
-//! note each, and what is left goes to insurance and fire as well.
+//! the penalty goes to insurance and fire immediately, the rest waits for
+//! harmed receivers until nobody can claim the note any more, and at
+//! least 6 h. So whoever kept to the claim time is counted before anybody
+//! is paid, and coming online first gains nothing. Each gets the same,
+//! by [`Params::share`]; what is left goes to insurance and fire as well.
+//!
+//! Under the emergency lock. Signatures may be forged then, but a hop
+//! also shows a rung of the issuer's ladder, a secret that only he and
+//! whoever he paid know. So a note can still be shown until its claim time
+//! is over, by anybody, without a signature or a fee, and its receiver is
+//! paid. The value goes back to the issuer only if nobody shows it in
+//! that time, exactly as without the lock. Two receivers of one note are
+//! no proof of a copy any more, and also no reason to give the issuer his
+//! money back: a claim from before the lock is paid, the rest and the
+//! bond stay where they are (`LotState::doubt`) for the release that ends
+//! the lock to decide.
 //!
 //! Recovered wallets. When a recovery takes effect, the new wallet holds
 //! every right over the old one's offline account: only it can take
@@ -37,7 +50,7 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, GenesisHash, Hash32, OwnerCommit};
 
 /// Raise with every change of behaviour.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 3;
 pub const DEPOSIT: u8 = 40;
 pub const DEVICE: u8 = 41;
 pub const ISSUE: u8 = 42;
@@ -65,6 +78,8 @@ pub trait Host {
     /// Who holds the rights of `who` now: `who`, or the wallet that a
     /// recovery put in its place, followed to the end.
     fn heir(&self, who: &OwnerCommit) -> OwnerCommit;
+    /// Does the emergency lock hold (docs/KEYS.md)?
+    fn locked(&self) -> bool;
 }
 /// Did the person who holds the rights of this wallet sign?
 fn agrees(h: &impl Host, wallet: &OwnerCommit) -> bool {
@@ -110,7 +125,10 @@ pub enum Call {
         proof: Box<CopyProof>,
         history: Vec<SignedHop>,
     },
-    /// Take out free deposit. `owner` signs.
+    /// Take out free deposit. `owner` signs. Under the emergency lock no
+    /// signature counts and anybody may send this, unsigned, but only for
+    /// all of it, and only to the owner's own address, less the smallest
+    /// fee. There the owner's backup key spends it.
     Withdraw { owner: OwnerCommit, amount: Amount },
 }
 impl Call {
@@ -270,6 +288,13 @@ pub struct LotState {
     /// Claims ever recorded, and those still to be paid.
     pub leaves: u32,
     pub live: u32,
+    /// How often one whole note has left: paid to a receiver, or back to
+    /// the issuer. Counts as claims in [`Params::share`].
+    pub paid: u32,
+    /// Of `live`, those shown under the emergency lock only.
+    pub late: u32,
+    /// Two receivers were shown under the lock. Nothing goes back.
+    pub doubt: bool,
     hops: u32,
     /// While paying: share of each and next claim to look at.
     paying: Option<Paying>,
@@ -281,21 +306,26 @@ struct Paying {
     share: Amount,
     next: u32,
 }
-/// The first hop shown of one giver at one place of the history.
+/// The first hop shown of one giver at one place of the history. Encoded
+/// with the lot first: `to` is any 32 bytes the giver likes, and must not
+/// stand where [`Tagged`] has its mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
-    to: OwnerCommit,
     lot: Option<Hash32>,
+    to: OwnerCommit,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Leaf {
-    holder: OwnerCommit,
+    /// First, for the same reason as in [`Seen`].
     index: u8,
+    holder: OwnerCommit,
     payout: OwnerCommit,
     /// Holder claimed it himself.
     claimed: bool,
     live: bool,
     paid: bool,
+    /// Shown under the emergency lock.
+    late: bool,
 }
 
 macro_rules! record {
@@ -363,19 +393,23 @@ record!(LotState {
     settle_ms,
     leaves,
     live,
+    paid,
+    late,
+    doubt,
     hops,
     paying,
     cleaned
 });
 record!(Paying { share, next });
-record!(Seen { to, lot });
+record!(Seen { lot, to });
 record!(Leaf {
-    holder,
     index,
+    holder,
     payout,
     claimed,
     live,
-    paid
+    paid,
+    late
 });
 
 fn key(what: &str, parts: &[&[u8]]) -> Hash32 {
@@ -472,7 +506,9 @@ pub fn is_flagged(h: &impl Host, who: &OwnerCommit) -> bool {
     h.get(&flag_key(who)).is_some()
 }
 
-/// A record with a leading mark that no other record starts with.
+/// A record with a leading mark that no other record starts with. Others
+/// may not begin with bytes a user can choose: [`held`] would count them,
+/// disagree with the bucket and stop the ledger.
 struct Tagged<T>(T);
 trait Mark {
     const MARK: [u8; 8];
@@ -601,8 +637,12 @@ impl Offline {
     }
     fn withdraw(&self, h: &mut impl Host, owner: &OwnerCommit, amount: Amount) -> Result<()> {
         ensure(!amount.is_zero(), "nothing to withdraw")?;
-        ensure(agrees(h, owner), "the owner did not sign")?;
+        ensure(h.locked() || agrees(h, owner), "the owner did not sign")?;
         let mut a = account(h, owner)?.ok_or(Error::Rule("no offline account"))?;
+        ensure(
+            !h.locked() || amount == a.free,
+            "under the lock a deposit goes home whole",
+        )?;
         a.free = a.free.checked_sub(amount)?;
         write(h, account_key(owner), &Tagged(a))
     }
@@ -756,10 +796,22 @@ impl Offline {
             "the time to claim this note is over",
         )?;
         ensure(!hops.is_empty() || claim.is_some(), "nothing to show")?;
+        let late = h.locked();
+        ensure(
+            !late || claim.is_none(),
+            "under the lock a note is shown, not claimed: no signature of the receiver counts",
+        )?;
 
         // 1. The history is valid.
         let chain = self.history(h, &note, hops)?;
         let mut payout = chain.holder;
+        if late {
+            // A phone key opens nothing under the lock, the backup key of
+            // its wallet does.
+            if let Some(d) = device(h, &chain.holder)? {
+                payout = h.heir(&d.owner);
+            }
+        }
         if let Some(c) = claim {
             let Target::Redeem { payout: to } = &c.hop.to else {
                 return Err(Error::Rule("the claim is not a claim"));
@@ -831,13 +883,21 @@ impl Offline {
                     claimed: claim.is_some(),
                     live: true,
                     paid: false,
+                    late,
                 };
                 write(h, leaf_key(id, state.leaves), &l)?;
                 write(h, k, &state.leaves)?;
                 state.leaves += 1;
                 state.live += 1;
+                state.late += u32::from(late);
                 news = true;
             }
+        }
+        if late && !copies.is_empty() {
+            // Not a sentence, which would need signatures that count.
+            news |= !state.doubt && !state.contested;
+            state.doubt |= !state.contested;
+            copies.clear();
         }
         for (giver, index, lots) in copies {
             let lots: Vec<Hash32> = lots.into_iter().flatten().collect();
@@ -884,6 +944,7 @@ impl Offline {
                 l.live = false;
                 write(h, k, &l)?;
                 state.live = state.live.saturating_sub(1);
+                state.late = state.late.saturating_sub(u32::from(l.late));
             }
         }
         Ok(())
@@ -922,7 +983,8 @@ impl Offline {
         let mut changed = false;
         for who in [d.owner, o.device] {
             if !is_flagged(h, &who) {
-                h.put(flag_key(&who), o.note.0.to_vec())?;
+                // Nobody checked that this note ever was: see [`Seen`].
+                h.put(flag_key(&who), [&[0], o.note.0.as_slice()].concat())?;
                 changed = true;
             }
         }
@@ -992,7 +1054,11 @@ impl Offline {
         }
         if !state.contested {
             state.contested = true;
-            state.settle_ms = h.time_ms().saturating_add(self.params.settle_ms);
+            let note = lot(h, &o.note)?.ok_or(GONE)?;
+            state.settle_ms = h
+                .time_ms()
+                .saturating_add(self.params.settle_ms)
+                .max(self.params.deadline(note.tier, note.issued_ms));
             schedule(h, state.settle_ms, &o.note)?;
             changed = true;
         }
@@ -1055,9 +1121,19 @@ impl Offline {
         };
         if s.paying.is_none() && s.settle_ms != 0 && now >= s.settle_ms {
             let total = s.value.checked_add(s.pool)?;
-            let share = match s.live {
+            // Who was shown before the lock is sure. In doubt nobody else
+            // is paid here.
+            let live = s.live.saturating_sub(if s.doubt { s.late } else { 0 });
+            let all = live.saturating_add(s.paid);
+            let share = match live {
                 0 => Amount::ZERO,
-                n => total.mul_div(1, u64::from(n))?.min(l.value),
+                n => total
+                    .mul_div(1, u64::from(n))?
+                    .min(Amount::from_micro(self.params.share(
+                        l.tier,
+                        l.value.micro(),
+                        all,
+                    ))?),
             };
             s.paying = Some(Paying { share, next: 0 });
         }
@@ -1068,7 +1144,8 @@ impl Offline {
                 *steps = steps.saturating_sub(1);
                 let k = leaf_key(id, p.next);
                 p.next += 1;
-                let Some(mut leaf) = read::<Leaf>(h, &k)?.filter(|x| x.live) else {
+                let mine = |x: &Leaf| x.live && !(s.doubt && x.late);
+                let Some(mut leaf) = read::<Leaf>(h, &k)?.filter(mine) else {
                     continue;
                 };
                 leaf.live = false;
@@ -1084,6 +1161,7 @@ impl Offline {
                     s.pool = s.pool.checked_sub(p.share.checked_sub(from_value)?)?;
                     h.pay(leaf.payout, p.share)?;
                     leaf.paid = true;
+                    s.paid = s.paid.saturating_add(1);
                 }
                 write(h, k, &leaf)?;
             }
@@ -1092,13 +1170,20 @@ impl Offline {
                 write(h, state_key(id), &Tagged(s))?;
                 return Ok(false);
             }
-            let left = s.value.checked_add(s.pool)?;
-            (s.value, s.pool, s.paying) = (Amount::ZERO, Amount::ZERO, None);
-            (s.settle_ms, s.live) = (0, 0);
-            s.closed = s.contested;
-            if !left.is_zero() {
-                self.sink(h, left)?;
+            s.paying = None;
+            (s.settle_ms, s.live, s.late) = (0, 0, 0);
+            s.closed = s.contested || s.doubt;
+            if !s.doubt {
+                let left = s.value.checked_add(s.pool)?;
+                (s.value, s.pool) = (Amount::ZERO, Amount::ZERO);
+                if !left.is_zero() {
+                    self.sink(h, left)?;
+                }
             }
+        }
+        if s.doubt && s.settle_ms == 0 {
+            write(h, state_key(id), &Tagged(s))?;
+            return Ok(true);
         }
         if s.settle_ms == 0
             && !s.value.is_zero()
@@ -1107,6 +1192,7 @@ impl Offline {
             // Nobody ever showed it: back to the issuer.
             self.credit(h, &l.owner, s.value)?;
             s.value = Amount::ZERO;
+            s.paid = s.paid.saturating_add(1);
         }
         let release = self
             .params

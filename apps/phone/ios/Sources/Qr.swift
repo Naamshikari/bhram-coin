@@ -16,7 +16,7 @@ struct Code: View {
                     let from = x
                     while x < n, q.dark[y * n + x] { x += 1 }
                     // Runs in one piece, a hair larger, so that no light shows between.
-                    p.addRect(CGRect(x: CGFloat(from + 4) * cell, y: CGFloat(y + 4) * cell, width: CGFloat(x - from) * cell + 0.3, height: cell + 0.3))
+                    p.addRect(box(CGFloat(from + 4) * cell, CGFloat(y + 4) * cell, CGFloat(x - from) * cell + 0.3, cell + 0.3))
                 }
             }
             g.fill(p, with: .color(.black))
@@ -42,7 +42,7 @@ struct Camera: UIViewRepresentable {
         var onText: (String) -> Void = { _ in }
         private let session = AVCaptureSession(), line = DispatchQueue(label: "camera")
         private var front: Bool?
-        func start(_ w: Window, _ front: Bool) {
+        @MainActor func start(_ w: Window, _ front: Bool) {
             w.picture.session = session; w.picture.videoGravity = .resizeAspectFill; w.clipsToBounds = true
             AVCaptureDevice.requestAccess(for: .video) { ok in if ok { self.use(front) } }
         }

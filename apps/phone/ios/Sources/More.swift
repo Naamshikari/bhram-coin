@@ -39,7 +39,7 @@ struct Backup: FileDocument {
 struct BackupView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     private enum Step { case menu, words, check, parts }
-    @State private var at = Step.menu; @State private var code = "", phrase = "", filePassword = ""; @State private var parts: [String] = []; @State private var problem: String?; @State private var news: String?
+    @State private var at = Step.menu; @State private var code = ""; @State private var phrase = ""; @State private var filePassword = ""; @State private var parts: [String] = []; @State private var problem: String?; @State private var news: String?
     @State private var file: Backup?; @State private var saving = false
     private func with<T>(_ work: @escaping (PhoneWallet) throws -> T, _ next: @escaping (T) -> Void) { problem = nil; model.run(work) { r in switch r { case .success(let v): code = ""; next(v); case .failure(let e): problem = words(e) } } }
     var body: some View {
@@ -63,7 +63,7 @@ struct BackupView: View {
 
 struct CodeView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    @State private var old = "", new = "", again = ""; @State private var problem: String?
+    @State private var old = ""; @State private var new = ""; @State private var again = ""; @State private var problem: String?
     var body: some View { Page {
         Title("Change code"); Small(codeHint); Field("Code now", $old, secret: true); Field("New code", $new, secret: true); Field("New code again", $again, secret: true); Problem(problem)
         Buttons { Press("Change", .primary) { let (o, n) = (old, new); if n != again { problem = "The two codes are not the same."; return }
@@ -95,7 +95,7 @@ struct Alarm: View {
 }
 struct RecoveryPage: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    @State private var phrase = "", from = ""; @State private var problem: String?; @State private var busy = false; @State private var p: PaymentPreview?
+    @State private var phrase = ""; @State private var from = ""; @State private var problem: String?; @State private var busy = false; @State private var p: PaymentPreview?
     private func under(_ r: Takeover) -> String { switch r.state { case .nothing: return "Not on the network yet, or stopped"; case .waiting: return "Yours on \(r.atMs.map(date) ?? "")"; case .inForce: return r.mine && r.left > 0 ? "Yours. Touch to bring the coins here" : "Yours" } }
     var body: some View { Page {
         Head("Recovery", "recovery", "Every set of 24 words also holds a backup key that rests on nothing but a hash function. If the normal keys of a wallet are lost or broken, it hands the whole wallet to a new one: this one.")

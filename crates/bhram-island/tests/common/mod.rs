@@ -19,6 +19,8 @@ pub const MIN: u64 = 60_000;
 pub const HOUR: u64 = 60 * MIN;
 pub const DAY: u64 = 24 * HOUR;
 pub const T0: u64 = 1_800_000_000_000;
+/// The secret of every note in these tests.
+pub const OPENING: Hash32 = Hash32([9; 32]);
 
 /// Anybody can forge these; only the simulator's own rules say who signs
 /// what. Real signatures are used in tests/real.rs.
@@ -104,6 +106,8 @@ pub struct Mem {
     pub insurance: u64,
     pub burned: u64,
     pub signers: Vec<OwnerCommit>,
+    /// The emergency lock holds.
+    pub locked: bool,
 }
 impl Read for Mem {
     fn get(&self, k: &Hash32) -> Option<Vec<u8>> {
@@ -162,6 +166,9 @@ impl Host for Mem {
     fn insurance(&self) -> u64 {
         self.insurance
     }
+    fn locked(&self) -> bool {
+        self.locked
+    }
 }
 
 pub struct World<C: Check + Copy> {
@@ -201,6 +208,7 @@ impl<C: Check + Copy> World<C> {
             insurance: 0,
             burned: 0,
             signers: vec![],
+            locked: false,
         };
         let owners: Vec<Key> = (0..7)
             .map(|i| Key(Key::toy(900 + i).0, keepers[0].1))
@@ -309,6 +317,7 @@ impl<C: Check + Copy> World<C> {
             island: self.island,
             roster: self.roster,
             spend_key: who.id(),
+            seal: seal_of(&OPENING),
             value,
             fallback,
             spend_ms,
@@ -360,5 +369,5 @@ pub fn spend(who: &Key, l: &Lock, payee: OwnerCommit, number: u8) -> (Spend, Req
     };
     let mut d = Disk::default();
     let mut p = bhram_island::payer::Purse::create(G, &mut d).unwrap();
-    (p.pay(who, l, r.challenge(), &mut d).unwrap(), r)
+    (p.pay(who, l, r.challenge(), OPENING, &mut d).unwrap(), r)
 }

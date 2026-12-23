@@ -5,23 +5,23 @@ private let day: UInt64 = 86_400_000
 /// Every part of the app that has no tab of its own, in the desktop's order.
 struct MoreTab: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    private func row(_ sign: String, _ name: String, _ under: String, _ figure: String = "", bad: Bool = false, _ to: Over) -> some View { Row(title: name, under: under, figure: figure, bad: bad, sign: AnyView(Emblem(name: sign, size: 28))) { nav.open(to) } }
+    private func row(_ sign: String, _ name: String, _ under: String, _ figure: String = "", bad: Bool = false, to: Over) -> some View { Row(title: name, under: under, figure: figure, bad: bad, sign: AnyView(Emblem(name: sign, size: 28))) { nav.open(to) } }
     var body: some View {
         if let v = model.shown.view { let s = model.shown, alarm = v.vaults.contains { $0.alarm }, saved = v.vaults.reduce(UInt64(0)) { $0 + $1.amount }; Page {
             Title("More")
             VStack(spacing: 0) {
-                row("send", "Send", "To an address, a link or a code", .send(nil, hidden: false))
-                row("receive", "Receive", "Your address and its code", .receive(hidden: false))
-                row("history", "Ledger", "Every payment of this wallet", .ledger)
-                row("zones", "Zones", "Smaller networks for one place or purpose", .zones)
-                row("budgets", "Limits", "Let a program or a person pay for you, up to a limit", v.budgets.isEmpty ? "" : "\(v.budgets.count)", .limits)
+                row("send", "Send", "To an address, a link or a code", to: .send(nil, hidden: false))
+                row("receive", "Receive", "Your address and its code", to: .receive(hidden: false))
+                row("history", "Ledger", "Every payment of this wallet", to: .ledger)
+                row("zones", "Zones", "Smaller networks for one place or purpose", to: .zones)
+                row("budgets", "Limits", "Let a program or a person pay for you, up to a limit", v.budgets.isEmpty ? "" : "\(v.budgets.count)", to: .limits)
             }
             VStack(spacing: 0) {
-                row("safe", "Vault", alarm ? "Coins are leaving" : "Savings with a day to say no", saved > 0 ? money(saved) : "", bad: alarm, .vault)
-                row("programs", "Contracts", "Coins that follow rules", v.contracts.isEmpty ? "" : "\(v.contracts.count)", .contracts)
-                row("earn", "Staking", "Set coins aside for the network", v.balance.staked > 0 ? money(v.balance.staked) : "", .staking)
-                row("node", "Nodes", s.node.map { $0.components(separatedBy: "://").last ?? $0 } ?? "None chosen", s.height.map { "\($0)" } ?? "", .nodes)
-                row("settings", "Settings", v.info.backedUp ? "Code, backup, recovery" : "Your 24 words are not checked yet", bad: !v.info.backedUp, .settings)
+                row("safe", "Vault", alarm ? "Coins are leaving" : "Savings with a day to say no", saved > 0 ? money(saved) : "", bad: alarm, to: .vault)
+                row("programs", "Contracts", "Coins that follow rules", v.contracts.isEmpty ? "" : "\(v.contracts.count)", to: .contracts)
+                row("earn", "Staking", "Set coins aside for the network", v.balance.staked > 0 ? money(v.balance.staked) : "", to: .staking)
+                row("node", "Nodes", s.node.map { $0.components(separatedBy: "://").last ?? $0 } ?? "None chosen", s.height.map { "\($0)" } ?? "", to: .nodes)
+                row("settings", "Settings", v.info.backedUp ? "Code, backup, recovery" : "Your 24 words are not checked yet", bad: !v.info.backedUp, to: .settings)
             }
             Buttons { Press("Lock now") { model.lock() } }
         } }
@@ -41,7 +41,7 @@ struct ZonesView: View { var body: some View { Page {
 
 struct LimitsView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    @State private var making = false; @State private var to = "", limit = "", total = "", ends = "", only = ""; @State private var period = day; @State private var problem: String?
+    @State private var making = false; @State private var to = ""; @State private var limit = ""; @State private var total = ""; @State private var ends = ""; @State private var only = ""; @State private var period = day; @State private var problem: String?
     var body: some View {
         if let v = model.shown.view { let me = v.info.address, given = v.budgets.filter { $0.from == me }, got = v.budgets.filter { $0.to == me }; Page {
             Head("Limits", "budgets", "Let an AI agent, another program or a person pay for you, up to a limit. The network enforces the limit, so a mistaken or stolen program cannot go past it.")
@@ -112,7 +112,7 @@ struct VaultAlarm: View {
 struct VaultView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     private enum Form { case start, putIn, take, both, rescue }
-    @State private var at: String?; @State private var form: Form?; @State private var rules: Bool?; @State private var amount = "", who = ""; @State private var sure = false; @State private var problem: String?
+    @State private var at: String?; @State private var form: Form?; @State private var rules: Bool?; @State private var amount = ""; @State private var who = ""; @State private var sure = false; @State private var problem: String?
     private func move(_ verb: String, _ a: VaultAct) { nav.open(.confirm(Ask(what: .safe(a), verb: verb))) }
     private func start(_ f: Form) { form = f; amount = ""; who = ""; sure = false; problem = nil }
     var body: some View {

@@ -75,10 +75,10 @@ private struct PassagePicture: View {
         var body: some View {
             Canvas { c, size in
                 c.scaleBy(x: size.width / 360, y: size.width / 360)
-                let metal = gold(.zero, CGPoint(x: 360, y: 470))
-                func line(_ x: CGFloat, _ a: CGFloat, _ z: CGFloat) -> Path { var p = Path(); p.move(to: CGPoint(x: x, y: a)); p.addLine(to: CGPoint(x: x, y: z)); return p }
+                let metal = gold(.zero, point(360, 470))
+                func line(_ x: CGFloat, _ a: CGFloat, _ z: CGFloat) -> Path { var p = Path(); p.move(to: point(x, a)); p.addLine(to: point(x, z)); return p }
                 c.stroke(line(middle, 90, 380), with: .color(C.shade), style: StrokeStyle(lineWidth: 1, dash: [1, 7])); if gone > 0 { c.stroke(line(middle, 90, 90 + 290 * gone), with: .color(C.gold), lineWidth: 1) }
-                mine.draw(c, CGPoint(x: middle, y: 46), 42); theirs.draw(c, CGPoint(x: middle, y: 424), 42, v.scene == .refused ? 0.4 : 1)
+                mine.draw(c, point(middle, 46), 42); theirs.draw(c, point(middle, 424), 42, v.scene == .refused ? 0.4 : 1)
                 peers(c); pillars(c, metal)
                 if v.scene == .inBlock { block(c) }
                 if there > 0.01 { note(c, metal) }
@@ -90,40 +90,41 @@ private struct PassagePicture: View {
         private func peers(_ c: GraphicsContext) {
             guard v.scene == .handed else { return }
             for i in 0..<min(Int(v.peers), 24) {
-                let k = i / 2, x = middle + (i % 2 == 0 ? -1 : 1) * (96 + CGFloat(k % 3) * 24), y = 104 + CGFloat(k / 3) * 22 + CGFloat(k % 3) * 7
-                var p = Path(); p.addLines([CGPoint(x: x, y: y - 7), CGPoint(x: x + 5, y: y), CGPoint(x: x, y: y + 7), CGPoint(x: x - 5, y: y)]); p.closeSubpath()
+                let k = i / 2, side: CGFloat = i % 2 == 0 ? -1 : 1, across = CGFloat(k % 3), down = CGFloat(k / 3)
+                let x: CGFloat = middle + side * (96 + across * 24), y: CGFloat = 104 + down * 22 + across * 7
+                var p = Path(); p.addLines([point(x, y - 7), point(x + 5, y), point(x, y + 7), point(x - 5, y)]); p.closeSubpath()
                 c.fill(p, with: .color(v.everywhere ? C.gold : C.deep)); c.stroke(p, with: .color(C.gold), lineWidth: 1.1)
             }
         }
         private func pillars(_ c: GraphicsContext, _ metal: GraphicsContext.Shading) {
-            let n = max(1, v.pillars.count), step = min(30, 300 / CGFloat(n)), half = CGFloat(n) * step / 2 + 14, left = middle - half, mid = (top + floor) / 2
+            let n = CGFloat(max(1, v.pillars.count)), step: CGFloat = min(30, 300 / n), half: CGFloat = n * step / 2 + 14, left: CGFloat = middle - half, mid: CGFloat = (top + floor) / 2
             let stone = v.scene == .refused ? C.bad : C.shade
             for (i, p) in v.pillars.enumerated() {
-                let w = max(1, step * 0.56 * CGFloat(p.width)), at = middle + (CGFloat(i) - CGFloat(n - 1) / 2) * step - w / 2, cap = min(4, step * 0.16)
+                let w: CGFloat = max(1, step * 0.56 * CGFloat(p.width)), place: CGFloat = CGFloat(i) - (n - 1) / 2, at: CGFloat = middle + place * step - w / 2, cap: CGFloat = min(4, step * 0.16)
                 for (d, lit) in [(CGFloat(1), p.accepts), (CGFloat(-1), p.signed)] {
-                    let end = mid + d * 56; var s = Path()
-                    s.addLines([CGPoint(x: at, y: mid), CGPoint(x: at, y: end), CGPoint(x: at - cap, y: end), CGPoint(x: at - cap, y: end + d * 6), CGPoint(x: at + w + cap, y: end + d * 6), CGPoint(x: at + w + cap, y: end), CGPoint(x: at + w, y: end), CGPoint(x: at + w, y: mid)]); s.closeSubpath()
+                    let end: CGFloat = mid + d * 56, foot: CGFloat = end + d * 6, right: CGFloat = at + w; var s = Path()
+                    s.addLines([point(at, mid), point(at, end), point(at - cap, end), point(at - cap, foot), point(right + cap, foot), point(right + cap, end), point(right, end), point(right, mid)]); s.closeSubpath()
                     c.fill(s, with: lit ? bar(at, at + w) : .color(C.deep)); c.stroke(s, with: .color(lit ? C.light : stone), lineWidth: 0.8)
-                    if w > 9 { for q in [0.25, 0.5, 0.75] as [CGFloat] { var f = Path(); f.move(to: CGPoint(x: at + w * q, y: mid)); f.addLine(to: CGPoint(x: at + w * q, y: end)); c.stroke(f, with: .color(lit ? C.groove : C.shade), lineWidth: 0.6) } }
+                    if w > 9 { for q in [0.25, 0.5, 0.75] as [CGFloat] { var f = Path(); f.move(to: point(at + w * q, mid)); f.addLine(to: point(at + w * q, end)); c.stroke(f, with: .color(lit ? C.groove : C.shade), lineWidth: 0.6) } }
                 }
             }
-            for edge in [top - 9, floor] { let r = Path(CGRect(x: left, y: edge, width: half * 2, height: 9)); c.fill(r, with: .color(C.deep)); c.stroke(r, with: metal, lineWidth: 1) }
-            c.fill(Path(CGRect(x: left, y: top - 9, width: half * 2 * fill, height: 9)), with: .color(C.hex(0xE6CA96)))
-            if let need = v.needed { let at = left + half * 2 * CGFloat(need); var p = Path(); p.move(to: CGPoint(x: at, y: top - 14)); p.addLine(to: CGPoint(x: at, y: top + 4)); c.stroke(p, with: .color(C.red), lineWidth: 2) }
+            for edge in [top - 9, floor] { let r = Path(box(left, edge, half * 2, 9)); c.fill(r, with: .color(C.deep)); c.stroke(r, with: metal, lineWidth: 1) }
+            c.fill(Path(box(left, top - 9, half * 2 * fill, 9)), with: .color(C.hex(0xE6CA96)))
+            if let need = v.needed { let at = left + half * 2 * CGFloat(need); var p = Path(); p.move(to: point(at, top - 14)); p.addLine(to: point(at, top + 4)); c.stroke(p, with: .color(C.red), lineWidth: 2) }
         }
         private func block(_ c: GraphicsContext) {
-            let r = CGRect(x: middle - 84, y: y - 48, width: 168, height: 96); var p = Path(r)
-            p.addLines([CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.minX + 7, y: r.minY - 7), CGPoint(x: r.maxX + 7, y: r.minY - 7), CGPoint(x: r.maxX, y: r.minY)])
-            p.addLines([CGPoint(x: r.maxX + 7, y: r.minY - 7), CGPoint(x: r.maxX + 7, y: r.maxY - 7), CGPoint(x: r.maxX, y: r.maxY)])
+            let r = box(middle - 84, y - 48, 168, 96); var p = Path(r)
+            p.addLines([point(r.minX, r.minY), point(r.minX + 7, r.minY - 7), point(r.maxX + 7, r.minY - 7), point(r.maxX, r.minY)])
+            p.addLines([point(r.maxX + 7, r.minY - 7), point(r.maxX + 7, r.maxY - 7), point(r.maxX, r.maxY)])
             c.stroke(p, with: .color(C.gold), lineWidth: 1.1)
-            if let h = v.height { c.draw(Text("Block \(h)").font(mona(12, 600)).foregroundStyle(C.bone), at: CGPoint(x: middle, y: r.minY - 17)) }
+            if let h = v.height { c.draw(Text("Block \(h)").font(mona(12, 600)).foregroundStyle(C.bone), at: point(middle, r.minY - 17)) }
         }
         private func note(_ context: GraphicsContext, _ metal: GraphicsContext.Shading) {
             var c = context; c.opacity = Double(there); c.translateBy(x: middle - 75, y: y - 41)
-            let r = Path(CGRect(x: 0, y: 0, width: 150, height: 82))
+            let r = Path(box(0, 0, 150, 82))
             c.fill(r, with: .color(C.deep)); c.stroke(drawn(plate.field), with: .color(C.gold.opacity(0.45)), lineWidth: 0.4); c.stroke(drawn(plate.edge), with: .color(C.gold.opacity(0.9)), lineWidth: 0.5); c.stroke(r, with: metal, lineWidth: 1)
-            theirs.draw(c, CGPoint(x: 120, y: 41), 21, Double(there))
-            c.draw(Text(sum).font(mona(sum.count > 7 ? 13 : 19, 800, 125)).foregroundStyle(C.bone), at: CGPoint(x: 15, y: 41), anchor: .leading)
+            theirs.draw(c, point(120, 41), 21, Double(there))
+            c.draw(Text(sum).font(mona(sum.count > 7 ? 13 : 19, 800, 125)).foregroundStyle(C.bone), at: point(15, 41), anchor: .leading)
         }
     }
 }
@@ -133,8 +134,8 @@ private struct Times: View {
     let marks: [Mark]
     var body: some View { VStack(spacing: 4) {
         Canvas { c, s in
-            let y = s.height / 2; var p = Path(); p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: s.width, y: y)); c.stroke(p, with: .color(C.strong), lineWidth: 1)
-            for m in marks { let x = CGFloat(m.at) * (s.width - 2) + 1, h: CGFloat = m.name == nil ? 5 : 11; var l = Path(); l.move(to: CGPoint(x: x, y: y - h)); l.addLine(to: CGPoint(x: x, y: m.name == nil ? y : y + h)); c.stroke(l, with: .color(m.name == nil ? C.shade : C.light), lineWidth: 1) }
+            let y = s.height / 2; var p = Path(); p.move(to: point(0, y)); p.addLine(to: point(s.width, y)); c.stroke(p, with: .color(C.strong), lineWidth: 1)
+            for m in marks { let x = CGFloat(m.at) * (s.width - 2) + 1, h: CGFloat = m.name == nil ? 5 : 11; var l = Path(); l.move(to: point(x, y - h)); l.addLine(to: point(x, m.name == nil ? y : y + h)); c.stroke(l, with: .color(m.name == nil ? C.shade : C.light), lineWidth: 1) }
         }.frame(height: 26).accessibilityHidden(true)
         Text(marks.compactMap(\.name).joined(separator: "  ·  ")).font(mona(13, 400, 100, .footnote)).foregroundStyle(C.quiet)
     } }

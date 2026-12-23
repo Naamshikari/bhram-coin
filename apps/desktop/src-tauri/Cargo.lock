@@ -425,6 +425,7 @@ name = "bhram-private"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+ "bhram-slip",
  "bhram-verify2",
  "blake3",
  "chacha20poly1305",
@@ -479,6 +480,15 @@ name = "bhram-script"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+]
+
+[[package]]
+name = "bhram-slip"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "blake3",
+ "zeroize",
 ]
 
 [[package]]

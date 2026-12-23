@@ -15,7 +15,7 @@ Both are built on GitHub's machines. Nothing has to be installed on the owner's 
 | `bhram-android-debug` | `app-debug.apk`, for any phone from Android 12 |
 | `bhram-iphone` | `BHRAM-unsigned.ipa` for a real iPhone from iOS 17, `BHRAM-simulator.zip`, the test report |
 
-A private repository pays for a Mac runner with ten included minutes per minute. One iPhone run takes up to 90 minutes at worst, so do not start it for every small change.
+A private repository pays for a Mac runner with ten included minutes per minute. One iPhone run takes up to 90 minutes at worst, so do not start it for every small change. Its first step only checks the types of all Swift files; a fault there ends the run after minutes. On a Mac with Xcode the same is `cd apps/phone/ios && ./make.sh types`.
 
 ## Android: put it on the phone
 Copy `app-debug.apk` to the phone and open it; allow "install unknown apps" for the app that opens it. Or with a cable and USB debugging: `adb install app-debug.apk`.

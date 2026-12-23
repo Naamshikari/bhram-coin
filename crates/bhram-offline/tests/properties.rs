@@ -247,8 +247,16 @@ fn payout_bound(copies: usize, names: usize) {
     let paid: u64 = (0..copies + names)
         .map(|i| w.balance(&OwnerCommit([i as u8 + 1; 32])))
         .sum();
-    let bound = if copies + names > 1 { bhr(50) } else { bhr(25) };
+    let bound = match copies + names {
+        1 => bhr(25),
+        // Up to five are whole.
+        n @ 2..=5 => bhr(25 * n as u64),
+        _ => bhr(125),
+    };
     assert!(paid <= bound.micro());
+    if copies + names <= 5 {
+        assert_eq!(paid, bound.micro());
+    }
 }
 
 fn no_crash(b: &[u8]) {

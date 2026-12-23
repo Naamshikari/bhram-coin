@@ -7,6 +7,7 @@ use bhram_offline::module::Offline;
 use bhram_private::module::PrivatePool;
 use bhram_programs::{Programs, Run, Step};
 use bhram_private::state::{meta_key, public_deposit, stopped, Meta, Stop};
+use bhram_selfname::SelfName;
 use bhram_private::Compact;
 use bhram_store::{Store, StoreError};
 use bhram_ledger::{Genesis, Ledger, Module, ModuleId, ModuleVersion};
@@ -21,6 +22,7 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(Offline::default()),
         Arc::new(Programs),
         Arc::new(Islands::new(bhram_island::Params::V1)),
+        Arc::new(SelfName::default()),
     ]
 }
 /// The list a new genesis carries.
@@ -33,6 +35,20 @@ pub fn new_ledger(g: &Genesis) -> bhram_ledger::Result<Ledger> {
     Ledger::genesis_with(g, all())
 }
 
+/// Did the ledger refuse a payment because the two verifiers of its proof
+/// disagree?
+pub fn is_disagreement(e: &bhram_ledger::Error) -> bool {
+    bhram_private::module::is_disagreement(e) || bhram_selfname::module::is_disagreement(e)
+}
+
+/// The record that stops the arming of self-naming notes, if there is one.
+pub fn arming_stop(l: &Ledger) -> Option<Stop> {
+    let store = l.module_store(ModuleId::SelfName)?;
+    bhram_selfname::state::stopped(store)
+        .inspect_err(|e| tracing::error!(error = %e, "the stop record of self-naming notes is damaged"))
+        .ok()
+        .flatten()
+}
 /// The record that stops the private pool, if there is one. Only the
 /// chain can stop it, so all nodes do so in the same block.
 pub fn pool_stop(l: &Ledger) -> Option<Stop> {
@@ -223,6 +239,7 @@ pub const FEED_PREFIX: &[u8] = b"private/feed/";
 pub struct FeedEntry {
     pub height: u64,
     pub time_ms: u64,
+    /// Zero if another part of the ledger paid into the pool by itself.
     pub tx: [u8; 32],
     /// The payment without its proof.
     pub raw: Vec<u8>,
@@ -253,3 +270,6 @@ impl FeedEntry {
 pub fn record_proof(l: &Ledger, id: u8, key: [u8; 32]) -> Option<bhram_ledger::ModuleProof> {
     l.prove_module(ModuleId::from_u8(id)?, &Hash32(key))
 }
+
+#[cfg(test)]
+mod tests;

@@ -90,6 +90,17 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn told(s: bhram_private::state::Stop) -> PoolStop {
+    PoolStop {
+        height: s.height,
+        dispute: s.dispute.to_string(),
+        accepted: match s.accepted {
+            Accepted::First => Checker::First,
+            Accepted::Second => Checker::Second,
+        },
+    }
+}
+
 impl NodeApi {
     fn block_at(&self, h: u64) -> ApiResult<(bhram_core::Block, bhram_store::StoredBlock)> {
         let b = self
@@ -213,14 +224,8 @@ impl Api for NodeApi {
             first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
             pending_txs: u32::try_from(s.pool().len()).unwrap_or(u32::MAX),
             validator,
-            private_pool_stopped: modules::pool_stop(&l).map(|s| PoolStop {
-                height: s.height,
-                dispute: s.dispute.to_string(),
-                accepted: match s.accepted {
-                    Accepted::First => Checker::First,
-                    Accepted::Second => Checker::Second,
-                },
-            }),
+            private_pool_stopped: modules::pool_stop(&l).map(told),
+            self_names_stopped: modules::arming_stop(&l).map(told),
             lock_notice: warnings::lock(&l),
         })
     }
@@ -838,6 +843,7 @@ fn supply_of(height: u64, s: &bhram_ledger::Supply) -> Supply {
         in_zones: Micro(module(ModuleId::Zones)),
         in_programs: Micro(module(ModuleId::Programs)),
         in_islands: Micro(module(ModuleId::Island)),
+        in_self_names: Micro(module(ModuleId::SelfName)),
         insurance: Micro(s.insurance),
         fees: Micro(s.fees_this_epoch),
         balanced: total == u128::from(s.issued),
@@ -917,7 +923,7 @@ mod tests {
         };
         let got = supply_of(3, &s);
         assert!(got.balanced, "{got:?}");
-        let shown = [got.in_private_pool, got.in_offline, got.in_zones, got.in_programs, got.in_islands];
+        let shown = [got.in_private_pool, got.in_offline, got.in_zones, got.in_programs, got.in_islands, got.in_self_names];
         assert_eq!(shown.iter().map(|m| m.0).sum::<u64>(), held, "each has its own line");
         s.issued += 1;
         assert!(!supply_of(3, &s).balanced);

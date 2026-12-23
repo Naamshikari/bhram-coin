@@ -2,7 +2,7 @@
 //! internet that a lock and its keepers are final.
 
 use crate::error::{ensure, Error, Result};
-use crate::module::{held, lock_key, roster_key, Call, Host, Islands, Read, KINDS, VERSION};
+use crate::module::{held, lock_key, roster_key, Call, Host, Islands, Read, CLAIM, KINDS, VERSION};
 use crate::types::{Lock, Roster, MAX_PROOF_BYTES};
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
@@ -68,6 +68,9 @@ impl Host for CxHost<'_, '_> {
     fn insurance(&self) -> u64 {
         self.0.insurance()
     }
+    fn locked(&self) -> bool {
+        self.0.view().locked_since().is_some()
+    }
 }
 
 /// A payee without any other money lets the note itself pay: no inputs,
@@ -93,6 +96,11 @@ impl Module for Islands {
     fn kinds(&self) -> &[u8] {
         &KINDS
     }
+    /// A claim under the lock rests on the secret under the note's seal, a
+    /// hash, and not on signatures.
+    fn survives_lock(&self, kind: u8) -> bool {
+        kind == CLAIM
+    }
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<Quote> {
         let call = Call::parse(kind, body).map_err(up)?;
         let fee = fee_from_note(tx);
@@ -105,7 +113,12 @@ impl Module for Islands {
             verify_units: call.work(),
             deposit,
             release,
-            evidence: matches!(call, Call::CopyProof(_) | Call::KeeperProof(_)),
+            // Under the lock nobody can pay a fee, and he is paid later.
+            evidence: match call {
+                Call::CopyProof(_) | Call::KeeperProof(_) => true,
+                Call::Claim { .. } => v.locked_since().is_some(),
+                _ => false,
+            },
             ..Quote::default()
         })
     }

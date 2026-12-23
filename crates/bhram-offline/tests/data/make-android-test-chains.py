@@ -43,12 +43,13 @@ sett = lambda *p: tlv(0x31, b"".join(p))
 
 def description(level=1, key_level=2, locked=True, state=0, purposes=(2,), origin=0,
                 package=b"org.bhram.wallet", version=5, signer=b"\x22" * 32,
-                patch=202611, challenge=b"\x11" * 32):
+                patch=202611, challenge=b"\x11" * 32, uses=None, soft_uses=None):
     app = seq(sett(seq(octets(package), num(version))), sett(octets(signer)))
-    sw = seq(ctx(701, num(1790000000000)), ctx(709, octets(app)))
+    limit = lambda n: b"" if n is None else ctx(405, num(n))
+    sw = seq(limit(soft_uses), ctx(701, num(1790000000000)), ctx(709, octets(app)))
     boot = seq(octets(b"\x33" * 32), tlv(1, b"\xff" if locked else b"\0"), num(state, 10), octets(b"\x44" * 32))
     hw = seq(ctx(1, sett(*[num(p) for p in purposes])), ctx(2, num(3)), ctx(3, num(256)),
-             ctx(5, sett(num(4))), ctx(10, num(1)), ctx(503, tlv(5, b"")), ctx(702, num(origin)),
+             ctx(5, sett(num(4))), ctx(10, num(1)), limit(uses), ctx(503, tlv(5, b"")), ctx(702, num(origin)),
              ctx(704, boot), ctx(705, num(160000)), ctx(706, num(patch)))
     return seq(num(400), num(level, 10), num(400), num(key_level, 10), octets(challenge), octets(b""), sw, hw)
 
@@ -75,6 +76,9 @@ print("mid", cert("mid", "/CN=Test intermediate", "root", CA, "prime256v1"))
 print("notca", cert("notca", "/CN=Not a CA", "root", "basicConstraints=critical,CA:FALSE\n", "prime256v1"))
 leaf = lambda name, by="mid", **k: print(name, cert(name, "/CN=Android Keystore Key", by, "keyUsage=digitalSignature\n" + OID + description(**k).hex() + "\n", "prime256v1"))
 leaf("good")
+leaf("one-use", uses=1)
+leaf("two-uses", uses=2)
+leaf("one-use-in-software", soft_uses=1)
 leaf("software", key_level=0)
 leaf("software-attested", level=0)
 leaf("unlocked", locked=False)

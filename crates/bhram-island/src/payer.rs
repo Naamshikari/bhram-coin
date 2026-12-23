@@ -48,15 +48,21 @@ impl Purse {
     }
     /// Pay. The same request again gives the same bytes; another request
     /// for the same note is refused. To take a note back early, pay it to
-    /// a request of one's own and collect five votes.
+    /// a request of one's own and collect five votes. `opening` is the
+    /// secret under the note's seal; nobody may see it before.
     pub fn pay(
         &mut self,
         key: &dyn Sign,
         lock: &Lock,
         challenge: Hash32,
+        opening: Hash32,
         log: &mut dyn Persist,
     ) -> Result<Spend> {
         ensure(key.keys().commit() == lock.spend_key, "not your note")?;
+        ensure(
+            seal_of(&opening) == lock.seal,
+            "not the secret of this note",
+        )?;
         match self.spent.get(&lock.id) {
             Some(c) if *c == challenge => {}
             Some(_) => return Err(Error::Rule("this note is already paid to somebody")),
@@ -68,6 +74,6 @@ impl Purse {
                 self.spent.insert(lock.id, challenge);
             }
         }
-        Spend::sign(key, &self.genesis, lock.id, challenge)
+        Spend::sign(key, &self.genesis, lock.id, challenge, opening)
     }
 }

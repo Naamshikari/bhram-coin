@@ -1,6 +1,6 @@
 # A neighbour carries the payment, and a melody that checks nearness
 
-23 Dec 2026. Payer and payee have no internet; a BHRAM phone near them has. Built: crate `bhram-neighbour` (envelope, payee's check, helper's bounds, purchase, melody) with a simulation of phones. **Not built: the radios, the node's side, the ledger rule in section 4, the helper's fee.** Rules named C1, C3, P3, P4, W1 are those of CHRONOFOLD-VOTE.md. [D] derived or computed, not measured. Phone-relay networks and payments by sound exist already; nothing here is claimed as new. Nobody outside has reviewed it.
+23 Dec 2026. Payer and payee have no internet; a BHRAM phone near them has. Built: crate `bhram-neighbour` (envelope, payee's check, helper's bounds, purchase, melody) with a simulation of phones. **Not built: the radios, the node's side, the ledger rule in section 4 (being built on branch `instead`).** Rules named C1, C3, P3, P4, W1 are those of CHRONOFOLD-VOTE.md. [D] derived or computed, not measured. Phone-relay networks and payments by sound exist already; nothing here is claimed as new. Nobody outside has reviewed it.
 
 ## 1. The way of one payment
 1. The two phones talk as today (NFC, BLE, UWB, QR). The payer writes the slip to disk, signs, and gives the payee slip, payment and proof.
@@ -57,7 +57,7 @@ A helper cannot forge; he can be silent or slow, or say "refused". Only a count 
 ## 5. The helper's side
 - **Off at first.** He turns it on, and sees what it cost him: envelopes, megabytes. Never while the battery is below 30 % and not charging; mobile data only if he allows it.
 - **Bounds:** one envelope at a time; per hour 12 envelopes and 6 MB, per day 60 and 30 MB. The allowance fills up evenly, so a flood in the morning does not take the evening. A flood can thus use up a helper's allowance and no more; then the payment falls back to section 4. A door also counts what each helper brings and refuses rubbish.
-- **Fee, only when the count comes back, without telling him who paid.** It must not stand in the payment: with three helpers that would be three different payments on one note. Way: tokens. While online the payer buys tokens at a door, signed blind, so the door cannot recognise them later. He puts one into the envelope. When the count is ready the door takes the token and signs a fresh blind one that the helper sent along; the helper gets it together with the answer. He uses it for his own envelopes one day, or changes a hundred into BHRAM. The door sees "a good token", not whose; the helper sees "I was paid". Limits: a door could cheat about some cents, so tokens are only for small sums, and blind signatures of a practical size are not safe against quantum computers. **Not built, and whether members may owe such small sums is a decision for the owner. Until then helping is free.**
+- **No fee.** Helping is free, decided by the owner on 23 Dec. A fee is not planned.
 
 ## 6. Over several phones: left out
 Every step adds its own seconds, stranger, battery and drop-out, both ways, inside a time limit of half a minute. Three steps win perhaps thirty metres. Where nobody within ten metres has internet, the offline note is the better answer. The envelope would allow it later without a change, because it does not trust the carrier.

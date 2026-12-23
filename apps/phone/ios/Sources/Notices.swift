@@ -47,7 +47,7 @@ final class Notices: @unchecked Sendable {
         guard let all = try? w.reminders(nowMs: nowMs(), dates: Dates()) else { return }
         center.getPendingNotificationRequests { [center] old in
             let ids = Set(all.map(\.notice.id)), have = Set(old.map(\.identifier))
-            center.removePendingNotificationRequests(withIdentifiers: have.filter { $0.hasPrefix("due-") && !ids.contains($0) })
+            center.removePendingNotificationRequests(withIdentifiers: Array(have.subtracting(ids)).filter { $0.hasPrefix("due-") })
             // The first date that was set stays.
             for r in all where !have.contains(r.notice.id) {
                 let wait = (Double(r.atMs) - Double(nowMs())) / 1000; if wait > 1 { center.add(Self.note(r.notice, UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false))) }

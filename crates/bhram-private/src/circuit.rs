@@ -116,18 +116,19 @@ pub fn split_value(v: u64) -> [u32; 2] {
     ]
 }
 
+/// The 16-bit limbs of a digest.
+pub(crate) fn limbs(d: &Digest) -> impl Iterator<Item = u32> + '_ {
+    d.chunks(2)
+        .map(|c| c.iter().rev().fold(0, |acc, b| acc << 8 | u32::from(*b)))
+}
+
 impl Statement {
     /// `None` if a value is outside the range the circuit reasons about.
     pub fn to_field(&self) -> Option<Vec<F>> {
         if self.value_in >> VALUE_BITS != 0 || self.value_out >> VALUE_BITS != 0 {
             return None;
         }
-        let limbs = |d: &Digest| -> Vec<u32> {
-            d.chunks(2)
-                .map(|c| c.iter().rev().fold(0u32, |acc, b| acc << 8 | u32::from(*b)))
-                .collect()
-        };
-        let mut out = limbs(&self.root);
+        let mut out: Vec<u32> = limbs(&self.root).collect();
         for d in self.nullifiers.iter().chain(&self.commitments) {
             out.extend(limbs(d));
         }
@@ -143,7 +144,7 @@ impl Statement {
 /// cover the whole trace. Both sides compute them; none is committed.
 #[derive(Clone, Copy)]
 #[repr(usize)]
-enum Sel {
+pub(crate) enum Sel {
     Row0,
     Row1,
     Row2,
@@ -191,7 +192,8 @@ enum Sel {
     KeepReal,
     Count,
 }
-const SLOT_SELECTORS: usize = Sel::KeyOwner as usize;
+/// The first ones are the same in every circuit.
+pub(crate) const SLOT_SELECTORS: usize = Sel::KeyOwner as usize;
 
 /// First row of the slot `s`.
 pub const fn row_of(s: usize) -> usize {
@@ -203,7 +205,7 @@ pub const fn input_slot(i: usize) -> usize {
 }
 pub const OUTPUT_SLOT: usize = 2 * INPUT_SLOTS;
 
-fn selectors() -> Vec<Vec<F>> {
+pub(crate) fn selectors() -> Vec<Vec<F>> {
     let mut s: Vec<Vec<F>> = (0..Sel::Count as usize)
         .map(|i| {
             let rows = if i < SLOT_SELECTORS {
@@ -378,150 +380,21 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
             .map(|v| (*v).into())
             .collect();
 
-        let c32 = |v: u32| AB::Expr::from(F::from_u32(v));
-        let two16 = c32(1 << 16);
-        // 2^32 as a field element.
-        let two32 = AB::Expr::from(F::from_u64(1 << 32));
-
-        // Low or high 16 bits of a 32-bit word given bit by bit.
-        fn pack<E: PrimeCharacteristicRing>(half: usize, bit: impl Fn(usize) -> E) -> E {
-            (0..16)
-                .rev()
-                .fold(E::ZERO, |acc, i| acc.double() + bit(16 * half + i))
-        }
-        let xor = |x: AB::Var, y: AB::Var| -> AB::Expr { x + y - (x * y).double() };
+        let two16 = AB::Expr::from(F::from_u32(1 << 16));
         let b = |row: &[AB::Var], lane: usize, bit: usize| row[B + 32 * lane + bit];
-        let d = |row: &[AB::Var], lane: usize, bit: usize| row[D + 32 * lane + bit];
-        let at = |row: &[AB::Var], base: usize, i: usize, half: usize| row[base + 2 * i + half];
 
-        // Bits are bits on every row, used or not.
-        for bit in &cur[B..A] {
-            builder.assert_bool(*bit);
-        }
-        builder.assert_bool(cur[DIR]);
-        builder.assert_bool(cur[REAL]);
-        for i in 0..8 {
-            let k: AB::Expr = cur[CARRY + i].into();
-            builder.assert_zero(k.clone() * (k.clone() - AB::Expr::ONE) * (k - AB::Expr::TWO));
-        }
-
-        // Rows 0 and 1: message words are 32-bit numbers.
-        for w in 0..16 {
-            let row = if w < 8 { Sel::Row0 } else { Sel::Row1 };
-            for half in 0..2 {
-                let packed = pack(half, |i| cur[32 * (w % 8) + i].into());
-                builder
-                    .when(sel(row))
-                    .assert_eq(cur[M + 2 * w + half], packed);
-            }
-        }
-        // The message, permuted after each round.
-        for w in 0..16 {
-            for half in 0..2 {
-                let n = next[M + 2 * w + half];
-                builder
-                    .when(sel(Sel::KeepMessage))
-                    .assert_eq(n, cur[M + 2 * w + half]);
-                builder
-                    .when(sel(Sel::Half3))
-                    .assert_eq(n, cur[M + 2 * PERM[w] + half]);
-            }
-        }
-
-        // Row 2: starting state, stored the way a diagonal half-round
-        // leaves it, so the first half-round needs no special case.
-        for lane in 0..4 {
-            for half in 0..2 {
-                let b_limb = pack(half, |i| b(cur, lane, i).into());
-                let d_limb = pack(half, |i| d(cur, lane, i).into());
-                let key_b = 4 + (lane + 1) % 4;
-                for (s, key) in [
-                    (Sel::KeyOwner, &self.owner_key),
-                    (Sel::KeyNote, &self.note_key),
-                    (Sel::KeyNode, &self.node_key),
-                ] {
-                    let mut on = builder.when(sel(s));
-                    on.assert_eq(at(cur, A, lane, half), c32(limb(key[lane], half)));
-                    on.assert_eq(b_limb.clone(), c32(limb(key[key_b], half)));
-                }
-                let mut on = builder.when(sel(Sel::KeyNull));
-                on.assert_eq(at(cur, A, lane, half), cur[NK + 2 * lane + half]);
-                on.assert_eq(b_limb, cur[NK + 2 * key_b + half]);
-
-                let mut on = builder.when(sel(Sel::Row2));
-                on.assert_eq(at(cur, C, lane, half), c32(limb(IV[(lane + 2) % 4], half)));
-                on.assert_eq(d_limb, c32(limb(TAIL[(lane + 3) % 4], half)));
-            }
-        }
-
-        // The 28 half-rounds. Each computes, for every lane,
-        //   a' = a + b + m;  d' = (d ^ a') >>> r1
-        //   c' = c + d';     b' = (b ^ c') >>> r2
-        for (h, s) in [Sel::Half0, Sel::Half1, Sel::Half2, Sel::Half3]
-            .into_iter()
-            .enumerate()
-        {
-            let (r1, r2) = ROT[h % 2];
-            for lane in 0..4 {
-                // Which stored lane holds this lane's b, c, d.
-                let (lb, lc, ld) = match h {
-                    0 => ((lane + 3) % 4, (lane + 2) % 4, (lane + 1) % 4),
-                    2 => ((lane + 1) % 4, (lane + 2) % 4, (lane + 3) % 4),
-                    _ => (lane, lane, lane),
-                };
-                let word = TAKES[h][lane];
-                // Bits of a' and c', recovered from the xors.
-                let a_new = |i: usize| xor(d(cur, ld, i), d(next, lane, (i + 32 - r1) % 32));
-                let c_new = |i: usize| xor(b(cur, lb, i), b(next, lane, (i + 32 - r2) % 32));
-
-                let mut on = builder.when(sel(s));
-                for half in 0..2 {
-                    on.assert_eq(at(next, A, lane, half), pack(half, a_new));
-                    on.assert_eq(at(next, C, lane, half), pack(half, c_new));
-                    let b_limb: AB::Expr = pack(half, |i| b(cur, lb, i).into());
-                    let mut sum: AB::Expr =
-                        at(cur, A, lane, half) + b_limb + at(cur, M, word, half);
-                    if half == 1 {
-                        sum += next[CARRY + 2 * lane].into();
-                    }
-                    on.assert_eq(
-                        sum,
-                        at(next, A, lane, half) + two16.clone() * next[CARRY + 2 * lane + half],
-                    );
-                }
-                // c + d' - c' is 0 or 2^16 in the low half, and 0 or
-                // 2^32 in all. All limbs are 16-bit, so no wrap-around
-                // of the field can imitate either.
-                let diff = |half: usize| -> AB::Expr {
-                    let d_limb: AB::Expr = pack(half, |i| d(next, lane, i).into());
-                    at(cur, C, lc, half) + d_limb - at(next, C, lane, half)
-                };
-                let low = diff(0);
-                let all = diff(1) * two16.clone() + low.clone();
-                on.assert_zero(low.clone() * (low - two16.clone()));
-                on.assert_zero(all.clone() * (all - two32.clone()));
-            }
-        }
-
-        // Row 30 to 31: digest word i = v[i] ^ v[i + 8]. Row 31 keeps the
-        // digest in the A and C columns, bits of v[0..4] in B and bits of
-        // digest words 0..4 in D.
-        for j in 0..4 {
-            let (lane_c, lane_b, lane_d) = ((j + 2) % 4, (j + 3) % 4, (j + 1) % 4);
-            for half in 0..2 {
-                let mut on = builder.when(sel(Sel::Finish));
-                on.assert_eq(at(cur, A, j, half), pack(half, |i| b(next, j, i).into()));
-                on.assert_eq(
-                    at(cur, C, lane_c, half),
-                    pack(half, |i| xor(b(next, j, i), d(next, j, i))),
-                );
-                on.assert_eq(at(next, A, j, half), pack(half, |i| d(next, j, i).into()));
-                on.assert_eq(
-                    at(next, C, j, half),
-                    pack(half, |i| xor(b(cur, lane_b, i), d(cur, lane_d, i))),
-                );
-            }
-        }
+        compression(
+            builder,
+            &sel,
+            &[DIR, REAL],
+            &[
+                (Sel::KeyOwner, &self.owner_key),
+                (Sel::KeyNote, &self.note_key),
+                (Sel::KeyNode, &self.node_key),
+            ]
+            .map(|(s, key)| (sel(s), key)),
+            Some(sel(Sel::KeyNull)),
+        );
 
         // Links between slots. On row 31, `digest(l)` is limb l of this
         // slot's digest and `was(l)` limb l of its message.
@@ -628,7 +501,167 @@ impl<AB: AirBuilder<F = F>> Air<AB> for PoolAir {
             pubs[public::VALUE_IN + i].clone() - pubs[public::VALUE_OUT + i].clone() + cur[col]
         };
         let mut on = builder.when(sel(Sel::Last));
-        on.assert_eq(total(SUM_LO, 0), carry.clone() * c32(1 << LOW_BITS));
+        on.assert_eq(
+            total(SUM_LO, 0),
+            carry.clone() * AB::Expr::from(F::from_u32(1 << LOW_BITS)),
+        );
         on.assert_zero(total(SUM_HI, 1) + carry);
+    }
+}
+
+/// Low or high 16 bits of a 32-bit word given bit by bit.
+fn pack<E: PrimeCharacteristicRing>(half: usize, bit: impl Fn(usize) -> E) -> E {
+    (0..16)
+        .rev()
+        .fold(E::ZERO, |acc, i| acc.double() + bit(16 * half + i))
+}
+
+/// One compression in every slot, in columns `B..NK`: the part that all
+/// circuits of the pool share. `sel` gives the selectors that repeat in
+/// every slot, `keys` the slots hashed under a fixed key, `own_key` those
+/// keyed with the columns `NK`. `flags` are further columns of bits.
+pub(crate) fn compression<AB: AirBuilder<F = F>>(
+    builder: &mut AB,
+    sel: &impl Fn(Sel) -> AB::Expr,
+    flags: &[usize],
+    keys: &[(AB::Expr, &[u32; 8])],
+    own_key: Option<AB::Expr>,
+) {
+    let main = builder.main();
+    let (cur, next) = (main.current_slice(), main.next_slice());
+    let c32 = |v: u32| AB::Expr::from(F::from_u32(v));
+    let two16 = c32(1 << 16);
+    // 2^32 as a field element.
+    let two32 = AB::Expr::from(F::from_u64(1 << 32));
+    let xor = |x: AB::Var, y: AB::Var| -> AB::Expr { x + y - (x * y).double() };
+    let b = |row: &[AB::Var], lane: usize, bit: usize| row[B + 32 * lane + bit];
+    let d = |row: &[AB::Var], lane: usize, bit: usize| row[D + 32 * lane + bit];
+    let at = |row: &[AB::Var], base: usize, i: usize, half: usize| row[base + 2 * i + half];
+
+    // Bits are bits on every row, used or not.
+    for bit in &cur[B..A] {
+        builder.assert_bool(*bit);
+    }
+    for flag in flags {
+        builder.assert_bool(cur[*flag]);
+    }
+    for i in 0..8 {
+        let k: AB::Expr = cur[CARRY + i].into();
+        builder.assert_zero(k.clone() * (k.clone() - AB::Expr::ONE) * (k - AB::Expr::TWO));
+    }
+
+    // Rows 0 and 1: message words are 32-bit numbers.
+    for w in 0..16 {
+        let row = if w < 8 { Sel::Row0 } else { Sel::Row1 };
+        for half in 0..2 {
+            let packed = pack(half, |i| cur[32 * (w % 8) + i].into());
+            builder
+                .when(sel(row))
+                .assert_eq(cur[M + 2 * w + half], packed);
+        }
+    }
+    // The message, permuted after each round.
+    for w in 0..16 {
+        for half in 0..2 {
+            let n = next[M + 2 * w + half];
+            builder
+                .when(sel(Sel::KeepMessage))
+                .assert_eq(n, cur[M + 2 * w + half]);
+            builder
+                .when(sel(Sel::Half3))
+                .assert_eq(n, cur[M + 2 * PERM[w] + half]);
+        }
+    }
+
+    // Row 2: starting state, stored the way a diagonal half-round
+    // leaves it, so the first half-round needs no special case.
+    for lane in 0..4 {
+        for half in 0..2 {
+            let b_limb = pack(half, |i| b(cur, lane, i).into());
+            let d_limb = pack(half, |i| d(cur, lane, i).into());
+            let key_b = 4 + (lane + 1) % 4;
+            for (on_row, key) in keys {
+                let mut on = builder.when(on_row.clone());
+                on.assert_eq(at(cur, A, lane, half), c32(limb(key[lane], half)));
+                on.assert_eq(b_limb.clone(), c32(limb(key[key_b], half)));
+            }
+            if let Some(on_row) = &own_key {
+                let mut on = builder.when(on_row.clone());
+                on.assert_eq(at(cur, A, lane, half), cur[NK + 2 * lane + half]);
+                on.assert_eq(b_limb, cur[NK + 2 * key_b + half]);
+            }
+
+            let mut on = builder.when(sel(Sel::Row2));
+            on.assert_eq(at(cur, C, lane, half), c32(limb(IV[(lane + 2) % 4], half)));
+            on.assert_eq(d_limb, c32(limb(TAIL[(lane + 3) % 4], half)));
+        }
+    }
+
+    // The 28 half-rounds. Each computes, for every lane,
+    //   a' = a + b + m;  d' = (d ^ a') >>> r1
+    //   c' = c + d';     b' = (b ^ c') >>> r2
+    for (h, s) in [Sel::Half0, Sel::Half1, Sel::Half2, Sel::Half3]
+        .into_iter()
+        .enumerate()
+    {
+        let (r1, r2) = ROT[h % 2];
+        for lane in 0..4 {
+            // Which stored lane holds this lane's b, c, d.
+            let (lb, lc, ld) = match h {
+                0 => ((lane + 3) % 4, (lane + 2) % 4, (lane + 1) % 4),
+                2 => ((lane + 1) % 4, (lane + 2) % 4, (lane + 3) % 4),
+                _ => (lane, lane, lane),
+            };
+            let word = TAKES[h][lane];
+            // Bits of a' and c', recovered from the xors.
+            let a_new = |i: usize| xor(d(cur, ld, i), d(next, lane, (i + 32 - r1) % 32));
+            let c_new = |i: usize| xor(b(cur, lb, i), b(next, lane, (i + 32 - r2) % 32));
+
+            let mut on = builder.when(sel(s));
+            for half in 0..2 {
+                on.assert_eq(at(next, A, lane, half), pack(half, a_new));
+                on.assert_eq(at(next, C, lane, half), pack(half, c_new));
+                let b_limb: AB::Expr = pack(half, |i| b(cur, lb, i).into());
+                let mut sum: AB::Expr = at(cur, A, lane, half) + b_limb + at(cur, M, word, half);
+                if half == 1 {
+                    sum += next[CARRY + 2 * lane].into();
+                }
+                on.assert_eq(
+                    sum,
+                    at(next, A, lane, half) + two16.clone() * next[CARRY + 2 * lane + half],
+                );
+            }
+            // c + d' - c' is 0 or 2^16 in the low half, and 0 or
+            // 2^32 in all. All limbs are 16-bit, so no wrap-around
+            // of the field can imitate either.
+            let diff = |half: usize| -> AB::Expr {
+                let d_limb: AB::Expr = pack(half, |i| d(next, lane, i).into());
+                at(cur, C, lc, half) + d_limb - at(next, C, lane, half)
+            };
+            let low = diff(0);
+            let all = diff(1) * two16.clone() + low.clone();
+            on.assert_zero(low.clone() * (low - two16.clone()));
+            on.assert_zero(all.clone() * (all - two32.clone()));
+        }
+    }
+
+    // Row 30 to 31: digest word i = v[i] ^ v[i + 8]. Row 31 keeps the
+    // digest in the A and C columns, bits of v[0..4] in B and bits of
+    // digest words 0..4 in D.
+    for j in 0..4 {
+        let (lane_c, lane_b, lane_d) = ((j + 2) % 4, (j + 3) % 4, (j + 1) % 4);
+        for half in 0..2 {
+            let mut on = builder.when(sel(Sel::Finish));
+            on.assert_eq(at(cur, A, j, half), pack(half, |i| b(next, j, i).into()));
+            on.assert_eq(
+                at(cur, C, lane_c, half),
+                pack(half, |i| xor(b(next, j, i), d(next, j, i))),
+            );
+            on.assert_eq(at(next, A, j, half), pack(half, |i| d(next, j, i).into()));
+            on.assert_eq(
+                at(next, C, j, half),
+                pack(half, |i| xor(b(cur, lane_b, i), d(cur, lane_d, i))),
+            );
+        }
     }
 }

@@ -6,7 +6,7 @@ struct Start: View {
     @EnvironmentObject var home: Home; @EnvironmentObject var model: AppModel
     private enum Step { case hello, new, words, check, old }
     @State private var at = Step.hello
-    @State private var phrase = "", code = "", again = "", text = "", filePassword = ""
+    @State private var phrase = ""; @State private var code = ""; @State private var again = ""; @State private var text = ""; @State private var filePassword = ""
     @State private var file: Data?; @State private var picking = false
     @State private var problem: String?; @State private var busy = false
 
@@ -53,10 +53,10 @@ struct Start: View {
     }
     private func restore() {
         let c = code, parts = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if let f = file { let p = filePassword; safely({ model.importFile(f, p, c, $0) }) { onReady() } }
+        if let f = file { let p = filePassword; safely({ model.importFile(f, p, c, $0) }) { _ in onReady() } }
         // Parts of a split backup are longer lines, one below the other.
-        else if parts.count > 1 { safely({ model.restoreShares(c, parts, $0) }) { onReady() } }
-        else { let w = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " "); safely({ model.restore(c, w, $0) }) { onReady() } }
+        else if parts.count > 1 { safely({ model.restoreShares(c, parts, $0) }) { _ in onReady() } }
+        else { let w = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " "); safely({ model.restore(c, w, $0) }) { _ in onReady() } }
     }
 }
 

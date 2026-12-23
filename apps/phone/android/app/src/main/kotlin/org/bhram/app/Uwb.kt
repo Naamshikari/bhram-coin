@@ -20,6 +20,12 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+/** Asked for on every phone; null before Android 16, which has no such permission. */
+val rangingPermission: String? = if (Build.VERSION.SDK_INT >= 36) Manifest.permission.RANGING else null
+/** Null: this phone cannot measure, or may not. */
+fun uwbRanger(activity: MainActivity): Ranger? = if (Build.VERSION.SDK_INT >= 36 && activity.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB)
+    && activity.checkSelfPermission(Manifest.permission.RANGING) == PackageManager.PERMISSION_GRANTED) UwbRanger(activity) else null
+
 /**
  * Measures the distance by the travel time of radio pulses. Android 16 and a
  * phone with ultra-wideband are needed; every other phone says "not checked".
@@ -30,7 +36,7 @@ import java.util.concurrent.TimeUnit
  */
 @RequiresApi(36)
 @SuppressLint("MissingPermission")
-class UwbRanger private constructor(private val activity: MainActivity) : Ranger {
+class UwbRanger(private val activity: MainActivity) : Ranger {
     private val mine = UwbAddress.createRandomShortAddress()
 
     /** Kind of phone, then this phone's radio address. */
@@ -74,8 +80,5 @@ class UwbRanger private constructor(private val activity: MainActivity) : Ranger
     companion object {
         private const val ANDROID: Byte = 1
         private const val WANT = 20
-        val permission: String? = if (Build.VERSION.SDK_INT >= 36) Manifest.permission.RANGING else null
-        fun orNull(activity: MainActivity): Ranger? = if (Build.VERSION.SDK_INT >= 36 && activity.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB)
-            && activity.checkSelfPermission(Manifest.permission.RANGING) == PackageManager.PERMISSION_GRANTED) UwbRanger(activity) else null
     }
 }

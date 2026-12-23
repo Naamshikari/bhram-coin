@@ -30,6 +30,25 @@ struct WalletView: View {
     @EnvironmentObject var home: Home; @EnvironmentObject var model: AppModel
     @StateObject private var nav = Nav()
     private var inVault: Bool { switch nav.path.last { case .vault?, .confirm?: return true; default: return false } }
+    @ViewBuilder private func page(_ o: Over) -> some View {
+        switch o {
+        case .send(let r, let hidden): SendView(request: r, hidden: hidden)
+        case .receive(let hidden): ReceiveView(hidden: hidden)
+        case .entry(let id): EntryView(id: id)
+        case .confirm(let a): ConfirmView(ask: a)
+        case .hand(let amount): HandView(amount: amount).navigationBarBackButtonHidden()
+        case .way(let id, let to, let amount): WayView(id: id, to: to, amount: amount).navigationBarBackButtonHidden()
+        case .handOver(let id, let h): HandOverView(payment: id, given: h)
+        case .signJoint(let t): SignJointView(start: t)
+        case .contract(let id): ContractPage(id: id)
+        case .newContract(let c): NewContractView(c: c)
+        case .call(let c, let a): CallPage(c: c, a: a)
+        case .sendAsset(let a): SendAssetView(a: a)
+        case .island: IslandPage(); case .islandPlace(let i): IslandPlace(i: i); case .islandTalk(let l, let t): IslandTalk(lead: l, first: t)
+        case .ledger: LedgerView(); case .zones: ZonesView(); case .limits: LimitsView(); case .vault: VaultView(); case .contracts: ContractsView(); case .staking: StakingView(); case .nodes: NodesView()
+        case .settings: SettingsView(); case .backup: BackupView(); case .code: CodeView(); case .recovery: RecoveryPage(); case .about: AboutView()
+        }
+    }
     var body: some View {
         NavigationStack(path: $nav.path) {
             TabView {
@@ -40,25 +59,7 @@ struct WalletView: View {
             }
             .tint(C.light).toolbarBackground(C.void, for: .tabBar)
             .navigationDestination(for: Over.self) { o in
-                Group {
-                    switch o {
-                    case .send(let r, let hidden): SendView(request: r, hidden: hidden)
-                    case .receive(let hidden): ReceiveView(hidden: hidden)
-                    case .entry(let id): EntryView(id: id)
-                    case .confirm(let a): ConfirmView(ask: a)
-                    case .hand(let amount): HandView(amount: amount).navigationBarBackButtonHidden()
-                    case .way(let id, let to, let amount): WayView(id: id, to: to, amount: amount).navigationBarBackButtonHidden()
-                    case .handOver(let id, let h): HandOverView(payment: id, given: h)
-                    case .signJoint(let t): SignJointView(start: t)
-                    case .contract(let id): ContractPage(id: id)
-                    case .newContract(let c): NewContractView(c: c)
-                    case .call(let c, let a): CallPage(c: c, a: a)
-                    case .sendAsset(let a): SendAssetView(a: a)
-                    case .island: IslandPage(); case .islandPlace(let i): IslandPlace(i: i); case .islandTalk(let l, let t): IslandTalk(lead: l, first: t)
-                    case .ledger: LedgerView(); case .zones: ZonesView(); case .limits: LimitsView(); case .vault: VaultView(); case .contracts: ContractsView(); case .staking: StakingView(); case .nodes: NodesView()
-                    case .settings: SettingsView(); case .backup: BackupView(); case .code: CodeView(); case .recovery: RecoveryPage(); case .about: AboutView()
-                    }
-                }.toolbarBackground(C.void, for: .navigationBar)
+                page(o).toolbarBackground(C.void, for: .navigationBar)
             }
         }
         .tint(C.bone).environmentObject(nav)
@@ -80,12 +81,16 @@ func lineUnder(_ l: PaymentLine) -> String {
     let s = l.otherSignsUntilMs != nil && l.state == .pending ? "The other key has to sign" : l.state == .pending ? "On its way" : l.state == .refused ? "Refused. Nothing left your wallet." : date(l.timeMs)
     return s + (l.with.map { ", " + short($0) } ?? "")
 }
+private func emblemName(_ l: PaymentLine) -> String {
+    if l.private { return "private" }
+    let t = l.title.lowercased(), signs = [("take", "earn"), ("contract", "programs"), ("asset", "programs"), ("offline", "offline"), ("deposit", "offline"), ("limit", "budgets"), ("recover", "recovery")]
+    return signs.first { t.contains($0.0) }?.1 ?? "home"
+}
 struct Lines: View { let lines: [PaymentLine]; @EnvironmentObject var nav: Nav
     /// The seal of the other side, or the emblem of what this was.
     @ViewBuilder private func sign(_ l: PaymentLine) -> some View {
         if let w = l.with, !l.private, w.hasPrefix("bhr1") { SmallSeal(address: w, bad: l.state == .refused) } else {
-            let t = l.title.lowercased(), has = { (x: String) in t.contains(x) }
-            Emblem(name: l.private ? "private" : has("take") ? "earn" : has("contract") || has("asset") ? "programs" : has("offline") || has("deposit") ? "offline" : has("limit") ? "budgets" : has("recover") ? "recovery" : "home").frame(width: 34)
+            Emblem(name: emblemName(l)).frame(width: 34)
         }
     }
     var body: some View { VStack(spacing: 0) { ForEach(lines, id: \.id) { l in Row(title: l.title, under: lineUnder(l), figure: grouped(l.amount), bad: l.state == .refused, sign: AnyView(sign(l))) { nav.open(.entry(l.id)) } } } } }
@@ -99,7 +104,7 @@ struct MoneyTab: View {
             Small("Balance"); Sum(micro: b.available)
             if b.pending > 0 { Small("\(money(b.pending)) more is in payments that are not final yet") }
             let staked = b.staked + b.bonded + b.unbonding
-            let rest = [b.private > 0 ? "\(money(b.private)) private" : nil, staked > 0 ? "\(money(staked)) staked" : nil, b.locked > 0 ? "\(money(b.locked)) in limits and locks" : nil].compactMap { $0 }
+            let parts: [String?] = [b.private > 0 ? "\(money(b.private)) private" : nil, staked > 0 ? "\(money(staked)) staked" : nil, b.locked > 0 ? "\(money(b.locked)) in limits and locks" : nil], rest = parts.compactMap { $0 }
             if !rest.isEmpty { Small("Besides that: " + rest.joined(separator: ", ")) }
             Problem(model.shown.trouble); if let w = v.info.restoreWait { Notice(w.why) }
             if !v.info.backedUp { Row(title: "Your 24 words are not checked yet", under: "Without them a lost phone is lost money") { nav.open(.backup) } }
@@ -136,7 +141,7 @@ struct EntryView: View {
 struct SendView: View {
     let request: MoneyRequest?, hidden: Bool
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    @State private var to = "", amount = "", note = ""; @State private var scanning = false; @State private var problem: String?; @State private var part = 0
+    @State private var to = ""; @State private var amount = ""; @State private var note = ""; @State private var scanning = false; @State private var problem: String?; @State private var part = 0
     @State private var scanner: CodeScanner?
     private var isPrivate: Bool { hidden || to.trimmingCharacters(in: .whitespaces).hasPrefix("bhrp2") }
     var body: some View {

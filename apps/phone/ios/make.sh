@@ -3,6 +3,8 @@
 # Needs a Mac with Xcode, Rust and XcodeGen (brew install xcodegen).
 #
 #   ./make.sh                         for the simulator, no Apple account
+#   ./make.sh types                   only the bindings and a type check of all
+#                                     Swift files: every fault at once, in minutes
 #   BHRAM_APPLE_TEAM=ABCDE12345 ./make.sh   to run on your own iPhone
 #
 # NFC and App Attest need a paid developer account. With a free one, leave
@@ -14,9 +16,6 @@ export IPHONEOS_DEPLOYMENT_TARGET=17.0
 target="${CARGO_TARGET_DIR:-$PWD/target}"
 out="$PWD/../ios/Generated"
 rm -rf "$out"; mkdir -p "$out/headers"
-targets="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
-rustup target add $targets
-for t in $targets; do cargo build --locked --release --lib --features "${BHRAM_PHONE_FEATURES-tor}" --target "$t"; done
 
 # The bindings are written from a library of this computer.
 cargo build --locked --features bindgen
@@ -24,6 +23,23 @@ lib="$target/debug/libbhram_phone.dylib"
 "$target/debug/bindgen" generate --library "$lib" --language swift --config uniffi.toml --no-format --out-dir "$out"
 mv "$out/BhramCoreFFI.h" "$out/headers/"
 mv "$out/BhramCoreFFI.modulemap" "$out/headers/module.modulemap"
+
+if [ "${1:-}" = types ]; then
+  cd ..; sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"; xctest="$(xcrun --sdk iphonesimulator --show-sdk-platform-path)/Developer"
+  swift=(xcrun swiftc -sdk "$sdk" -target arm64-apple-ios17.0-simulator -swift-version 5 -module-name BHRAM -parse-as-library -enable-testing -D DEBUG -I "$out/headers")
+  "${swift[@]}" -typecheck ios/Sources/*.swift "$out/BhramCore.swift"
+  # The tests read the app as a module.
+  mkdir -p "$out/module"
+  "${swift[@]}" -emit-module -emit-module-path "$out/module/BHRAM.swiftmodule" ios/Sources/*.swift "$out/BhramCore.swift"
+  xcrun swiftc -sdk "$sdk" -target arm64-apple-ios17.0-simulator -swift-version 5 -module-name BHRAMTests -typecheck \
+    -I "$out/module" -I "$out/headers" -I "$xctest/usr/lib" -F "$xctest/Library/Frameworks" ios/Tests/*.swift
+  exit 0
+fi
+
+targets="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
+rustup target add $targets
+for t in $targets; do cargo build --locked --release --lib --features "${BHRAM_PHONE_FEATURES-tor}" --target "$t"; done
+
 lipo -create "$target/aarch64-apple-ios-sim/release/libbhram_phone.a" "$target/x86_64-apple-ios/release/libbhram_phone.a" -output "$out/sim.a"
 mkdir -p "$out/simlib"; mv "$out/sim.a" "$out/simlib/libbhram_phone.a"
 xcodebuild -create-xcframework \

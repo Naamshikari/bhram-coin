@@ -28,6 +28,11 @@ first_block: number, pending_txs: number, validator: OwnValidator | null,
  */
 private_pool_stopped: PoolStop | null, 
 /**
+ * The same for self-naming notes: none can be armed; those that are
+ * go on.
+ */
+self_names_stopped: PoolStop | null, 
+/**
  * Set as soon as one validator votes for the emergency lock or
  * somebody opens a canary. Offline and island money that is not
  * claimed when the lock comes is lost: go online and claim.
@@ -332,7 +337,8 @@ count: number,
 items: Array<PrivatePayment>, };
 export type PrivatePayment = { height: number, time_ms: number, 
 /**
- * The transaction it came in.
+ * The transaction it came in; all zeros if the ledger itself paid
+ * into the pool, as at the end of an offline note.
  */
 tx: string, 
 /**
@@ -373,7 +379,11 @@ in_programs: Micro,
 /**
  * Island notes and keepers' bonds.
  */
-in_islands: Micro, insurance: Micro, 
+in_islands: Micro, 
+/**
+ * Notes and bonds of the self-naming kind.
+ */
+in_self_names: Micro, insurance: Micro, 
 /**
  * Fees collected in the present epoch.
  */

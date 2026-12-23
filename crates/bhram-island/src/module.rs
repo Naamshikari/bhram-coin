@@ -7,8 +7,18 @@
 //! Life of a note locked at time 0: until t1 it can be paid; until t2
 //! its payment can be claimed. With a certificate the payee is paid at
 //! once. Without one, claims wait for t2, because a certificate may
-//! still be on its way; then one claim gets the note, several share what
-//! is there, and with none everything goes back.
+//! still be on its way; then one claim gets the note, several get what
+//! [`Params::share`] says, and with none everything goes back.
+//!
+//! The value counts against the island's cap until t2, also when it has
+//! been paid. Until then a second certificate can turn up, and what the
+//! keepers lose must be more than all the second certificates together.
+//!
+//! Under the emergency lock a payment is claimed without a certificate, a
+//! signature or a fee: the secret under the note's seal stands for it.
+//! Two payments prove nothing then, but the payer does not get his money
+//! back either: what was claimed before the lock is paid at t2, the rest
+//! stays (`NoteRec::doubt`) for the release that ends the lock to decide.
 
 use crate::error::{ensure, Error, Result};
 use crate::params::*;
@@ -59,6 +69,8 @@ pub trait Host: Read {
     fn burn(&mut self, amount: Amount) -> Result<()>;
     fn to_insurance(&mut self, amount: Amount) -> Result<()>;
     fn insurance(&self) -> u64;
+    /// Does the emergency lock hold (docs/KEYS.md)?
+    fn locked(&self) -> bool;
 }
 
 /// Transaction bodies.
@@ -98,6 +110,7 @@ pub enum Call {
         island: Hash32,
         roster: u32,
         spend_key: OwnerCommit,
+        seal: Hash32,
         value: Amount,
         fallback: bool,
         /// t1 - now.
@@ -163,6 +176,7 @@ impl Call {
                 island,
                 roster,
                 spend_key,
+                seal,
                 value,
                 fallback,
                 spend_ms,
@@ -171,6 +185,7 @@ impl Call {
                 island.encode(&mut o);
                 roster.encode(&mut o);
                 spend_key.encode(&mut o);
+                seal.encode(&mut o);
                 value.encode(&mut o);
                 o.push(u8::from(*fallback));
                 spend_ms.encode(&mut o);
@@ -233,6 +248,7 @@ impl Call {
                 island: Decode::decode(r)?,
                 roster: r.u32()?,
                 spend_key: Decode::decode(r)?,
+                seal: Decode::decode(r)?,
                 value: Decode::decode(r)?,
                 fallback: r.bool()?,
                 spend_ms: r.u64()?,
@@ -278,7 +294,7 @@ pub struct IslandRec {
     /// Last full roster, 0 for none yet. New notes only while every seat
     /// is taken.
     pub roster: u32,
-    /// Value of live notes.
+    /// Value of the notes that are not closed, paid ones too.
     pub locked: Amount,
     /// Slashed money for people with a certificate that lost.
     pub pot: Amount,
@@ -309,6 +325,8 @@ pub struct ClaimRec {
     pub payee: OwnerCommit,
     /// Already paid out of slashed keeper bonds.
     pub got: Amount,
+    /// Claimed under the emergency lock.
+    pub late: bool,
 }
 /// What changes about a note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +337,8 @@ pub struct NoteRec {
     pub bond: Amount,
     pub fee: Amount,
     pub copied: bool,
+    /// Two payments were shown under the lock. Nothing goes back.
+    pub doubt: bool,
     /// Payment that got a certificate first, and who signed it.
     pub certified: Option<Winner>,
     pub claims: Vec<ClaimRec>,
@@ -388,8 +408,8 @@ record! {
     IslandRec { bond, cap, fee_ppm, roster, locked, pot, pot_until, seats }
     KeeperRec { island, seat, owner, bond, earned, slashed, free_ms }
     PayerRec { since_ms, locks, flagged }
-    ClaimRec { challenge, payee, got }
-    NoteRec { due, value, bond, fee, copied, certified, claims }
+    ClaimRec { challenge, payee, got, late }
+    NoteRec { due, value, bond, fee, copied, doubt, certified, claims }
     Winner { challenge, seats }
     Clock { last_ms, halted_ms }
 }
@@ -614,11 +634,12 @@ impl<C: Check> Islands<C> {
                 island,
                 roster,
                 spend_key,
+                seal,
                 value,
                 fallback,
                 spend_ms,
             } => self.lock(
-                h, owner, island, *roster, spend_key, *value, *fallback, *spend_ms,
+                h, owner, island, *roster, spend_key, seal, *value, *fallback, *spend_ms,
             ),
             Call::Claim {
                 spend,
@@ -828,6 +849,7 @@ impl<C: Check> Islands<C> {
         island: &Hash32,
         roster: u32,
         spend_key: &OwnerCommit,
+        seal: &Hash32,
         value: Amount,
         fallback: bool,
         spend_ms: u64,
@@ -874,6 +896,7 @@ impl<C: Check> Islands<C> {
             roster,
             owner: *owner,
             spend_key: *spend_key,
+            seal: *seal,
             value,
             bond,
             locked_ms: wall,
@@ -891,6 +914,7 @@ impl<C: Check> Islands<C> {
             bond,
             fee: self.keeper_fee(&i, value)?,
             copied: false,
+            doubt: false,
             certified: None,
             claims: Vec::new(),
         };
@@ -913,6 +937,12 @@ impl<C: Check> Islands<C> {
         let lock: Lock = need(h, &lock_key(&id), "no such note")?;
         let mut n: NoteRec = need(h, &note_key(&id), "no such note")?;
         let c = spend.challenge;
+        let late = h.locked();
+        ensure(
+            !late || certificate.is_none(),
+            "under the lock no keeper's signature counts; claim without them",
+        )?;
+        ensure(!n.doubt || late, "this note waits for a decision")?;
         ensure(request.challenge() == c, "paid to somebody else")?;
         ensure(!request.payee.is_zero(), "nobody to pay")?;
         ensure(
@@ -936,7 +966,6 @@ impl<C: Check> Islands<C> {
                     }
                     paid_now = n.value;
                     n.value = Amount::ZERO;
-                    self.unlock_value(h, &lock)?;
                     self.reward(h, &roster, &cert.seats(), &mut n)?;
                     n.certified = Some(Winner {
                         challenge: c,
@@ -968,6 +997,7 @@ impl<C: Check> Islands<C> {
                             challenge: c,
                             payee: request.payee,
                             got,
+                            late,
                         });
                     }
                 }
@@ -979,10 +1009,15 @@ impl<C: Check> Islands<C> {
                 challenge: c,
                 payee: request.payee,
                 got: Amount::ZERO,
+                late,
             });
         }
         if copied && !n.copied {
-            self.copied(h, &lock, &mut n)?;
+            if late {
+                n.doubt = true;
+            } else {
+                self.copied(h, &lock, &mut n)?;
+            }
         }
         write(h, note_key(&id), &n)?;
         if !fee.is_zero() {
@@ -1112,21 +1147,34 @@ impl<C: Check> Islands<C> {
 
     fn close(&self, h: &mut dyn Host, id: &Hash32) -> Result<usize> {
         let lock: Lock = need(h, &lock_key(id), "no such note")?;
-        let n: NoteRec = need(h, &note_key(id), "no such note")?;
-        if n.certified.is_none() {
-            self.unlock_value(h, &lock)?;
-        }
-        h.delete(&lock_key(id));
-        h.delete(&note_key(id));
+        let mut n: NoteRec = need(h, &note_key(id), "no such note")?;
+        self.unlock_value(h, &lock)?;
+        // In doubt only what was claimed before the lock is sure.
+        let doubt = n.doubt;
+        let sure = |c: &&ClaimRec| !(doubt && c.late);
+        let asking = n.claims.iter().filter(sure).count() as u64;
+        let all = asking.saturating_add(u64::from(n.certified.is_some()));
         let mut pot = plus(n.value, n.bond)?;
-        let share = part(pot, 1, n.claims.len().max(1) as u64)?;
-        for c in &n.claims {
+        let most = amount(self.p.share(lock.value.micro(), all))?;
+        let share = part(pot, 1, asking.max(1))?.min(most);
+        for c in n.claims.iter().filter(sure) {
             let due = minus(lock.value, c.got)?.min(share);
             if !due.is_zero() {
                 pot = minus(pot, due)?;
                 h.pay(c.payee, due)?;
             }
         }
+        let steps = n.claims.len().saturating_add(2);
+        if n.doubt {
+            // `value` and `bond` are only two names for one sum here.
+            n.value = pot.min(lock.value);
+            n.bond = minus(pot, n.value)?;
+            n.claims.retain(|c| c.late);
+            write(h, note_key(id), &n)?;
+            return Ok(steps);
+        }
+        h.delete(&lock_key(id));
+        h.delete(&note_key(id));
         if n.copied {
             self.fine(h, plus(pot, n.fee)?)?;
         } else {
@@ -1135,6 +1183,6 @@ impl<C: Check> Islands<C> {
                 h.pay(lock.owner, back)?;
             }
         }
-        Ok(n.claims.len().saturating_add(2))
+        Ok(steps)
     }
 }

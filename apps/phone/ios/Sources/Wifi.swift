@@ -20,7 +20,7 @@ final class WifiRadio: Radio {
         listener = l; l.onState(kind, .searching)
         if asks {
             guard let w = try? NWListener(using: Self.how) else { return l.onState(kind, .missing) }
-            w.service = .init(name: "bhram-" + UUID().uuidString.prefix(8).lowercased(), type: "_bhram._tcp")
+            w.service = NWListener.Service(name: "bhram-" + UUID().uuidString.prefix(8).lowercased(), type: "_bhram._tcp")
             w.newConnectionHandler = { [weak self] in self?.add($0) }
             w.stateUpdateHandler = { [weak self] s in if case .failed = s, let s = self { s.listener?.onState(s.kind, .missing) } }
             w.start(queue: line); waits = w

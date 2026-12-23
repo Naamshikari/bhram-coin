@@ -2,4 +2,5 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/void_black" />
     <foreground><inset android:drawable="@drawable/coin" android:inset="20%" /></foreground>
+    <monochrome><inset android:drawable="@drawable/notice" android:inset="28%" /></monochrome>
 </adaptive-icon>

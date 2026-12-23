@@ -17,7 +17,7 @@ private struct Promises: View { let list: [String]
 struct ContractsView: View {
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
     private enum Form { case new, open, lock }
-    @State private var form: Form?; @State private var number = "", ready = "escrow", to = "", amount = "", days = ""; @State private var problem: String?; @State private var busy = false; @State private var picking = false
+    @State private var form: Form?; @State private var number = ""; @State private var ready = "escrow"; @State private var to = ""; @State private var amount = ""; @State private var days = ""; @State private var problem: String?; @State private var busy = false; @State private var picking = false
     @State private var names: [String: ContractInfo] = [:]
     private func ask<T>(_ work: @escaping (PhoneWallet) throws -> T, _ then: @escaping (T) -> Void) { busy = true; problem = nil; model.run(work) { r in busy = false; switch r { case .success(let v): then(v); case .failure(let e): problem = words(e) } } }
     private func toggle(_ f: Form) { form = form == f ? nil : f; problem = nil; number = "" }
@@ -69,7 +69,8 @@ struct ContractsView: View {
             var who: String?; if !t.isEmpty { let q = try w.readRequest(text: t); if q.private { throw Told("Coins can be locked only for a public address.") }; who = q.to }
             guard let d = UInt64(n), (1...36500).contains(d) else { throw Told("Choose 1 to 36500 days.") }
             return (who, try parseAmount(text: a), nowMs() + d * 86_400_000)
-        }) { who, sum, at in
+        }) { r in
+            let (who, sum, at) = r
             nav.open(.confirm(Ask(what: .act(.lockUntil(to: who, amount: sum, untilMs: at)), verb: "Lock")))
         }
     }
@@ -174,7 +175,7 @@ struct CallPage: View {
 struct SendAssetView: View {
     let a: AssetItem
     @EnvironmentObject var model: AppModel; @EnvironmentObject var nav: Nav
-    @State private var to = "", amount = ""; @State private var problem: String?
+    @State private var to = ""; @State private var amount = ""; @State private var problem: String?
     var body: some View { let name = a.symbol.isEmpty ? short(a.id) : a.symbol; Page {
         Head("Send \(name)", "send", "Number \(short(a.id)). Names can be copied, numbers cannot.")
         Field("To", $to, lines: 2); Amount(value: $amount, hint: "You have \(a.amount)"); Problem(problem)

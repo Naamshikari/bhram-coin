@@ -49,6 +49,7 @@ pub enum ModuleId {
     Zones = 3,
     Programs = 4,
     Island = 5,
+    SelfName = 6,
 }
 impl ModuleId {
     pub fn from_u8(n: u8) -> Option<Self> {
@@ -58,6 +59,7 @@ impl ModuleId {
             Self::Zones,
             Self::Programs,
             Self::Island,
+            Self::SelfName,
         ]
         .into_iter()
         .find(|m| *m as u8 == n)
@@ -260,6 +262,12 @@ impl View<'_> {
     /// itself until a recovery is in force.
     pub fn heir(&self, who: &OwnerCommit) -> OwnerCommit {
         self.ledger.heir(who)
+    }
+    /// Since when only backup keys and proofs count; `None` before the
+    /// emergency lock.
+    pub fn locked_since(&self) -> Option<u64> {
+        let since = self.ledger.emergency.lock.locks_at_ms;
+        since.filter(|t| *t <= self.ledger.time_ms)
     }
     /// The least a new validator must bond now.
     pub fn min_bond(&self) -> u64 {
@@ -497,6 +505,7 @@ impl fmt::Display for ModuleId {
             Self::Zones => "zones",
             Self::Programs => "programs",
             Self::Island => "island",
+            Self::SelfName => "self-naming notes",
         })
     }
 }

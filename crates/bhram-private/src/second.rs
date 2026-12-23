@@ -30,10 +30,7 @@ pub enum Accepted {
 /// The payment needs both. Both always run, so a proof that only the
 /// second accepts is noticed as well.
 pub fn verify(statement: &Statement, proof: &Proof) -> Result<(), PoolError> {
-    match (
-        proof::explain(statement, proof),
-        accepts(statement, proof),
-    ) {
+    match (proof::explain(statement, proof), accepts(statement, proof)) {
         (Ok(()), true) => Ok(()),
         (Err(why), false) => Err(why.into()),
         (Ok(()), false) => Err(PoolError::Disagreement(Accepted::First)),

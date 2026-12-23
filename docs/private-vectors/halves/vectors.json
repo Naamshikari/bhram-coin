@@ -1,0 +1,1190 @@
+{
+  "damage": {
+    "spend": [
+      {
+        "at": 0,
+        "expect": "ENCODING",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 3998,
+        "expect": "GRINDING",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 7996,
+        "expect": "GRINDING",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 11994,
+        "expect": "GRINDING",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 15992,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 19990,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 23988,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 27986,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 31984,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 35982,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 39980,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 43978,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 47976,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 51974,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 55972,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 59970,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 63968,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 67966,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 71964,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 75962,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 79960,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 83958,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 87956,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 91954,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 95952,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 99950,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 103948,
+        "expect": "ENCODING",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 107946,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 111944,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 115942,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 119940,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 123938,
+        "expect": "INPUT_TREE",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 127936,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 131934,
+        "expect": "FOLD_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 135932,
+        "expect": "FOLD_TREE",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 139930,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 143928,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 147926,
+        "expect": "FOLD_TREE",
+        "file": "spend-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 151924,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 155922,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 159920,
+        "expect": "GRINDING",
+        "file": "spend-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 0,
+        "expect": "ENCODING",
+        "file": "spend-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 3977,
+        "expect": "GRINDING",
+        "file": "spend-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 7954,
+        "expect": "GRINDING",
+        "file": "spend-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 11931,
+        "expect": "GRINDING",
+        "file": "spend-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 15908,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 19885,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 23862,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 27839,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 31816,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 35793,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 39770,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 43747,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 47724,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 51701,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 55678,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 59655,
+        "expect": "ENCODING",
+        "file": "spend-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 63632,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 67609,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 71586,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 75563,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 79540,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 83517,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 87494,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 91471,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 95448,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 99425,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 103402,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 107379,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 111356,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 115333,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 119310,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 123287,
+        "expect": "INPUT_TREE",
+        "file": "spend-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 127264,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 131241,
+        "expect": "FOLD_TREE",
+        "file": "spend-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 135218,
+        "expect": "FOLD_TREE",
+        "file": "spend-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 139195,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 143172,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 147149,
+        "expect": "FOLD_TREE",
+        "file": "spend-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 151126,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 155103,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "spend-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 159080,
+        "expect": "GRINDING",
+        "file": "spend-2.proof",
+        "xor": 1
+      }
+    ],
+    "tap": [
+      {
+        "at": 0,
+        "expect": "ENCODING",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 3402,
+        "expect": "GRINDING",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 6804,
+        "expect": "GRINDING",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 10206,
+        "expect": "GRINDING",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 13608,
+        "expect": "GRINDING",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 17010,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 20412,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 23814,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 27216,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 30618,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 34020,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 37422,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 40824,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 44226,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 47628,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 51030,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 54432,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 57834,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 61236,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 64638,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 68040,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 71442,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 74844,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 78246,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 81648,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 85050,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 88452,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 91854,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 95256,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 98658,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 102060,
+        "expect": "ENCODING",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 105462,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 108864,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 112266,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 115668,
+        "expect": "INPUT_TREE",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 119070,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 122472,
+        "expect": "FOLD_TREE",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 125874,
+        "expect": "FOLD_TREE",
+        "file": "tap-1.proof",
+        "xor": 4
+      },
+      {
+        "at": 129276,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "tap-1.proof",
+        "xor": 16
+      },
+      {
+        "at": 132678,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "tap-1.proof",
+        "xor": 64
+      },
+      {
+        "at": 136080,
+        "expect": "GRINDING",
+        "file": "tap-1.proof",
+        "xor": 1
+      },
+      {
+        "at": 0,
+        "expect": "ENCODING",
+        "file": "tap-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 3395,
+        "expect": "GRINDING",
+        "file": "tap-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 6790,
+        "expect": "GRINDING",
+        "file": "tap-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 10185,
+        "expect": "GRINDING",
+        "file": "tap-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 13580,
+        "expect": "ENCODING",
+        "file": "tap-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 16975,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 20370,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 23765,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 27160,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 30555,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 33950,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 37345,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 40740,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 44135,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 47530,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 50925,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 54320,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 57715,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 61110,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 64505,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 67900,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 71295,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 74690,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 78085,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 81480,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 84875,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 88270,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 91665,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 95060,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 98455,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 101850,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 105245,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 108640,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 1
+      },
+      {
+        "at": 112035,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 8
+      },
+      {
+        "at": 115430,
+        "expect": "INPUT_TREE",
+        "file": "tap-2.proof",
+        "xor": 64
+      },
+      {
+        "at": 118825,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "tap-2.proof",
+        "xor": 2
+      },
+      {
+        "at": 122220,
+        "expect": "ENCODING",
+        "file": "tap-2.proof",
+        "xor": 16
+      },
+      {
+        "at": 125615,
+        "expect": "FOLD_TREE",
+        "file": "tap-2.proof",
+        "xor": 128
+      },
+      {
+        "at": 129010,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "tap-2.proof",
+        "xor": 4
+      },
+      {
+        "at": 132405,
+        "expect": "FINAL_POLYNOMIAL",
+        "file": "tap-2.proof",
+        "xor": 32
+      },
+      {
+        "at": 135800,
+        "expect": "GRINDING",
+        "file": "tap-2.proof",
+        "xor": 1
+      }
+    ]
+  },
+  "keys": {
+    "tag": "5675e30f870646a53e0d38b17a8031881f118c8380439c82bc1de87b124bb4a4",
+    "tap": "27f76cc32cdd45ef48c1bd80bc69cc946c025c976b3fc8aa992f974e9bb7a2a2"
+  },
+  "proofs": [
+    {
+      "about": "two notes in the tree",
+      "expect": "ACCEPT",
+      "file": "spend-1.proof",
+      "half": "spend",
+      "statement": {
+        "commitments": [
+          "fe37f056eecfaed42e534d58b1a33bfced8612cfbc97192d69e81414c4fc02bc",
+          "f257ee85a03965d3a91281a7dc8f2fc7fb9ada189b5618b01851fea31f637002"
+        ],
+        "context": "0f982fab7cb4a15fc9222abffd51154d88ec96f57abca7a8e34d4f583b94be4a",
+        "numbers": [
+          "f42eef2e07e546cdd47d7c15fc6e9f95a603feb3d4337f7af9aad85776a6e525",
+          "bac41d52e88db88d297c919290004589e7a36cd5e952af3d4cc94b2cab861622"
+        ],
+        "root": "f43ec351d6f1f0bf5c70044618f71a7d4f896e65453d789c624c6dbc3e9b0591",
+        "taps": [
+          "9efe2bd230f921152cd4f42495844817e7666e933a4479a0249f9f6b5ac3b536",
+          "87297a2085699354d48df61f224f1b56eaa927e6399973e1674d6841845d83f6"
+        ],
+        "value_in": "0",
+        "value_out": "1000"
+      }
+    },
+    {
+      "about": "the payment for spend-1, fee 1000",
+      "expect": "ACCEPT",
+      "file": "tap-1.proof",
+      "half": "tap",
+      "statement": {
+        "commitments": [
+          "fe37f056eecfaed42e534d58b1a33bfced8612cfbc97192d69e81414c4fc02bc",
+          "f257ee85a03965d3a91281a7dc8f2fc7fb9ada189b5618b01851fea31f637002"
+        ],
+        "context": "0f982fab7cb4a15fc9222abffd51154d88ec96f57abca7a8e34d4f583b94be4a",
+        "numbers": [
+          "f42eef2e07e546cdd47d7c15fc6e9f95a603feb3d4337f7af9aad85776a6e525",
+          "bac41d52e88db88d297c919290004589e7a36cd5e952af3d4cc94b2cab861622"
+        ],
+        "root": "f43ec351d6f1f0bf5c70044618f71a7d4f896e65453d789c624c6dbc3e9b0591",
+        "taps": [
+          "9efe2bd230f921152cd4f42495844817e7666e933a4479a0249f9f6b5ac3b536",
+          "87297a2085699354d48df61f224f1b56eaa927e6399973e1674d6841845d83f6"
+        ],
+        "value_in": "0",
+        "value_out": "1000"
+      }
+    },
+    {
+      "about": "two dummies; the root plays no part",
+      "expect": "ACCEPT",
+      "file": "spend-2.proof",
+      "half": "spend",
+      "statement": {
+        "commitments": [
+          "d16dbceccb0b7c14266f79a30cc419ee5915696cb9e18a024310d2471279d00a",
+          "c77aee3caa9b65001f07d718e908f006ddad739efbff726bf1fc7482a0109338"
+        ],
+        "context": "e9b68310c09bcfe023ea0dcc471d3ceba6912e2b4fa93eddab4fda00c5ec1ff8",
+        "numbers": [
+          "d830ca35d7ecb7eb8197407a2ae2f0503317ef9c07c4fe40c0c31653e2895a14",
+          "61a9b0365cb068fb62e99c1c3a77225ad3b7ba91cec1ced0f552a20b3d6949bf"
+        ],
+        "root": "abababababababababababababababababababababababababababababababab",
+        "taps": [
+          "489b768b7d965f9cd458b69aa040b485739b66ea488e46fc003cde825f47b82b",
+          "021917f899487bb7519cf5043d6b81fbb3f4d87adece765d5f5626cd23af6235"
+        ],
+        "value_in": "5",
+        "value_out": "0"
+      }
+    },
+    {
+      "about": "5 comes in from outside",
+      "expect": "ACCEPT",
+      "file": "tap-2.proof",
+      "half": "tap",
+      "statement": {
+        "commitments": [
+          "d16dbceccb0b7c14266f79a30cc419ee5915696cb9e18a024310d2471279d00a",
+          "c77aee3caa9b65001f07d718e908f006ddad739efbff726bf1fc7482a0109338"
+        ],
+        "context": "e9b68310c09bcfe023ea0dcc471d3ceba6912e2b4fa93eddab4fda00c5ec1ff8",
+        "numbers": [
+          "d830ca35d7ecb7eb8197407a2ae2f0503317ef9c07c4fe40c0c31653e2895a14",
+          "61a9b0365cb068fb62e99c1c3a77225ad3b7ba91cec1ced0f552a20b3d6949bf"
+        ],
+        "root": "abababababababababababababababababababababababababababababababab",
+        "taps": [
+          "489b768b7d965f9cd458b69aa040b485739b66ea488e46fc003cde825f47b82b",
+          "021917f899487bb7519cf5043d6b81fbb3f4d87adece765d5f5626cd23af6235"
+        ],
+        "value_in": "5",
+        "value_out": "0"
+      }
+    },
+    {
+      "about": "one unit more made than spent",
+      "expect": "CONSTRAINTS",
+      "file": "tap-balance.proof",
+      "half": "tap",
+      "statement": {
+        "commitments": [
+          "2bbd0d92a2ae230b9afcb3045240e86677977187768b948f0105919e45e0777a",
+          "04e73bf048779f2763f5e5df090b5b30a853817d858affe7d41c8e31e9d65599"
+        ],
+        "context": "d8a619936ea907baccc0670b99153617f601108bc4a528f822cdc8983dbc6ae4",
+        "numbers": [
+          "79a3fb227d595fb7dd3abbdaf175cd22517a67aa43f5dae5b1a886c29982508d",
+          "d0bef9e7e4378cbadfa65eebe0709b29e53942adf1ee9a19976d9380881bacd1"
+        ],
+        "root": "8979d7b23a66ca12c77cbbac6077583319ff99534b17843700a34b92b506fc59",
+        "taps": [
+          "912b2406560668ac1f765976f9fff556afc84b8ecb52bcf6ebffff0b7058fc24",
+          "ce67655b04430298eb8d05a51d564fe47b2d06755a7080fd585519ab4f302193"
+        ],
+        "value_in": "0",
+        "value_out": "0"
+      }
+    },
+    {
+      "about": "a note worth 500 that is not in the tree",
+      "expect": "CONSTRAINTS",
+      "file": "spend-membership.proof",
+      "half": "spend",
+      "statement": {
+        "commitments": [
+          "18338c35deececce7d545beb423f183da46abf5f58f44965af88d815f092fa7d",
+          "05c22607f2f8b4de189940877f78ba75a1535f78217e9c791a3de09185fd7301"
+        ],
+        "context": "4e6be00a6531d5f223f32a2d86286d62bb7a3a15d08f06fd5d969019333d1fe1",
+        "numbers": [
+          "3236b2b4b456df0bbcded53a8d864cbc8d29a0f543c2b9666ba46e9de1eb0bb1",
+          "e6c6ab5c627f5d7d10e2e7c18b25b2d31054291a2682b9bbb45774c9deca2c22"
+        ],
+        "root": "77929ded8ce75419a354efd541dc9c086ef0711beb2373d0fdd21ce4abd708a3",
+        "taps": [
+          "07e838a71b0a2ed75fc41eb9f9a2636131b2a02da70cea686a706fd3277056be",
+          "fd9076ff6c686d46588732dd2ea49a7daf1f2aa181d3b53018768401a97399eb"
+        ],
+        "value_in": "0",
+        "value_out": "0"
+      }
+    },
+    {
+      "about": "the second note has another owner",
+      "expect": "CONSTRAINTS",
+      "file": "spend-owners.proof",
+      "half": "spend",
+      "statement": {
+        "commitments": [
+          "328eb65171752afa00fb717bfa6ba7bc303f347d25b63a7c574f99a338d82d34",
+          "faad28b8fd900afc8ee34ae4a5653c3e9a6b9a083b930d1afa38edf59ebd3bd1"
+        ],
+        "context": "5ac147bdf144f8fc6da282fca51df49f90ed259f9d423002be52ad05b6a29a10",
+        "numbers": [
+          "572a1e052dc41bff4a1c371e27a07ef296eea042e996bcf9da8799e2b98bfd69",
+          "39bbe7f0310124898c08010bfc925c0cabf6f67c2e91d50aa1d1cb22d2e8cbff"
+        ],
+        "root": "8cab0d8a693cf31f5cd2c65aa513e4c2065a24eedce587d1e8a8555b3a306b7d",
+        "taps": [
+          "ccb159b24707154d44850cb3ccd639d03ef04b2f90d7d1b7f316a23c93ea0fa6",
+          "e7045ddb3a8cb3a5a71b59edbbc7afd8d968373b06ff38a3fb9b53b7abac2c26"
+        ],
+        "value_in": "0",
+        "value_out": "0"
+      }
+    },
+    {
+      "about": "tap-1 beside another payment",
+      "expect": "GRINDING",
+      "file": "tap-moved.proof",
+      "half": "tap",
+      "statement": {
+        "commitments": [
+          "fe37f056eecfaed42e534d58b1a33bfced8612cfbc97192d69e81414c4fc02bc",
+          "f257ee85a03965d3a91281a7dc8f2fc7fb9ada189b5618b01851fea31f637002"
+        ],
+        "context": "0f982fab7cb4a15fc9222abffd51154d88ec96f57abca7a8e34d4f583b94be4b",
+        "numbers": [
+          "f42eef2e07e546cdd47d7c15fc6e9f95a603feb3d4337f7af9aad85776a6e525",
+          "bac41d52e88db88d297c919290004589e7a36cd5e952af3d4cc94b2cab861622"
+        ],
+        "root": "f43ec351d6f1f0bf5c70044618f71a7d4f896e65453d789c624c6dbc3e9b0591",
+        "taps": [
+          "9efe2bd230f921152cd4f42495844817e7666e933a4479a0249f9f6b5ac3b536",
+          "87297a2085699354d48df61f224f1b56eaa927e6399973e1674d6841845d83f6"
+        ],
+        "value_in": "0",
+        "value_out": "1000"
+      }
+    }
+  ]
+}
