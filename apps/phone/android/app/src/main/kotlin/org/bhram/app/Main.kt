@@ -24,15 +24,29 @@ import org.bhram.core.*
 import org.bhram.logic.Gate
 import org.bhram.logic.words
 
-enum class Tab(val label: String, val sign: Int) { Money("Core", R.drawable.tab_core), Private("Shielded", R.drawable.tab_shielded), Offline("Offline", R.drawable.tab_offline), More("More", R.drawable.tab_more) }
+/** `sign`: the emblem, the same as on the desktop. */
+enum class Tab(val label: String, val sign: String) { Money("Core", "home"), Private("Shielded", "private"), Offline("Offline", "offline"), More("More", "settings") }
+/** What a page asks to be signed. */
+sealed interface What { data class Act(val action: WalletAction) : What; data class Safe(val act: VaultAct) : What }
 /** A page above the tabs. */
 sealed interface Over {
     data class Send(val request: MoneyRequest? = null, val private: Boolean = false) : Over
     data class Receive(val private: Boolean = false) : Over
     data class Entry(val id: String) : Over
-    data class Confirm(val title: String, val action: WalletAction, val facts: List<Pair<String, String>>, val note: String?, val verb: String) : Over
+    /** Something to be signed, with what the person should know before. */
+    data class Confirm(val title: String, val what: What, val facts: List<Pair<String, String>>, val note: String?, val verb: String, val danger: Boolean = false) : Over {
+        constructor(title: String, action: WalletAction, facts: List<Pair<String, String>>, note: String?, verb: String) : this(title, What.Act(action), facts, note, verb)
+    }
+    /** A payment on its way. */
+    data class Way(val id: String, val to: String, val amount: ULong) : Over
+    data class HandOver(val payment: String, val given: JointHandover? = null) : Over
+    data class SignJoint(val text: String? = null) : Over
+    data class Contract(val id: String) : Over
+    data class NewContract(val code: ContractCode) : Over
+    data class Call(val contract: ContractInfo, val action: ContractAction) : Over
+    data class SendAsset(val asset: AssetItem) : Over
     data class Hand(val amount: ULong?) : Over
-    data object Budgets : Over; data object Backup : Over; data object Node : Over; data object Code : Over; data object History : Over; data object Recovery : Over; data object About : Over
+    data object Limits : Over; data object Zones : Over; data object Vault : Over; data object Contracts : Over; data object Staking : Over; data object Nodes : Over; data object Settings : Over; data object Backup : Over; data object Code : Over; data object Ledger : Over; data object Recovery : Over; data object About : Over
 }
 
 @Composable
@@ -58,7 +72,7 @@ private fun Wallet(activity: MainActivity) {
     var tab by remember { mutableStateOf(Tab.Money) }
     val over = remember { mutableStateListOf<Over>() }
     var said by remember { mutableStateOf<String?>(null) }
-    val nav = remember { Nav({ over.add(it) }, { if (over.isNotEmpty()) over.removeAt(over.size - 1) }, { over.clear(); said = it }) }
+    val nav = remember { Nav({ over.add(it) }, { if (over.isNotEmpty()) over.removeAt(over.size - 1) }, { over.clear(); said = it }, { over.clear(); over.add(it) }) }
     BackHandler(over.isNotEmpty() && over.last() !is Over.Hand) { nav.back() }
     val link = app.link
     LaunchedEffect(link) {
@@ -67,6 +81,8 @@ private fun Wallet(activity: MainActivity) {
     LaunchedEffect(said) { if (said != null) { kotlinx.coroutines.delay(5_000); said = null } }
     val top = over.lastOrNull()
     Column(Modifier.fillMaxSize()) {
+        VaultAlarm(app.state.view?.vaults.orEmpty(), top is Over.Vault || top is Over.Confirm) { over.clear(); over.add(Over.Vault) }
+        LockAlarm(app.state.network)
         Alarm(app.state.view?.info?.takenOver) { over.clear(); over.add(Over.Confirm("Stop the recovery", WalletAction.CancelRecovery, emptyList(), "The recovery ends at once. Whoever started it has your 24 words and can start again, so move your coins to a new wallet afterwards.", "Stop it now")) }
         Box(Modifier.weight(1f)) {
             key(top ?: tab) {
@@ -77,8 +93,16 @@ private fun Wallet(activity: MainActivity) {
                     is Over.Entry -> Entry(activity, nav, top.id)
                     is Over.Confirm -> Confirm(activity, nav, top)
                     is Over.Hand -> Hand(activity, nav, top.amount)
-                    Over.Budgets -> Budgets(activity, nav); Over.Backup -> Backup(activity, nav); Over.Node -> NodePage(activity, nav)
-                    Over.Code -> ChangeCode(activity, nav); Over.History -> History(activity, nav); Over.Recovery -> RecoveryPage(activity, nav); Over.About -> About(nav)
+                    is Over.Way -> Way(activity, nav, top.id, top.to, top.amount)
+                    is Over.HandOver -> HandOver(activity, nav, top.payment, top.given)
+                    is Over.SignJoint -> SignJoint(activity, nav, top.text)
+                    is Over.Contract -> ContractPage(activity, nav, top.id)
+                    is Over.NewContract -> NewContract(activity, nav, top.code)
+                    is Over.Call -> CallPage(activity, nav, top.contract, top.action)
+                    is Over.SendAsset -> SendAsset(activity, nav, top.asset)
+                    Over.Limits -> Limits(activity, nav); Over.Zones -> Zones(nav); Over.Vault -> VaultPage(activity, nav); Over.Contracts -> Contracts(activity, nav)
+                    Over.Staking -> Staking(activity, nav); Over.Nodes -> Nodes(activity, nav); Over.Settings -> Settings(activity, nav); Over.Backup -> Backup(activity, nav)
+                    Over.Code -> ChangeCode(activity, nav); Over.Ledger -> Ledger(activity, nav); Over.Recovery -> RecoveryPage(activity, nav); Over.About -> About(nav)
                 }
             }
             said?.let { Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(C.field).padding(20.dp, 8.dp)) { Text(it) } }
@@ -88,7 +112,7 @@ private fun Wallet(activity: MainActivity) {
             Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
                 for (t in Tab.entries) Box(Modifier.weight(1f).heightIn(min = 56.dp).clickable(role = Role.Tab) { tab = t; app.model.touch() }.semantics { selected = t == tab }, contentAlignment = Alignment.Center) {
                     Column(Modifier.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Image(painterResource(t.sign), null, Modifier.size(24.dp), colorFilter = ColorFilter.tint(if (t == tab) C.light else C.gold))
+                        Emblem(t.sign, t == tab)
                         BasicText(t.label, style = type(13.sp, if (t == tab) C.bone else C.quiet, if (t == tab) 600 else 500))
                     }
                 }
@@ -96,8 +120,9 @@ private fun Wallet(activity: MainActivity) {
         } else Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars))
     }
 }
-/** `done`: back to the tabs with one line of news. */
-class Nav(val open: (Over) -> Unit, val back: () -> Unit, val done: (String?) -> Unit)
+/** `done`: back to the tabs with one line of news. `instead`: back to them
+ * and to this page, so that nothing already signed can be signed again. */
+class Nav(val open: (Over) -> Unit, val back: () -> Unit, val done: (String?) -> Unit, val instead: (Over) -> Unit)
 
 @Composable fun rememberOpenFile(got: (ByteArray) -> Unit): () -> Unit {
     val c = LocalContext.current

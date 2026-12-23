@@ -163,6 +163,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-counter"
+version = "0.2.0"
+dependencies = [
+ "getrandom",
+ "hex",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "bhram-island"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-ledger",
+]
+
+[[package]]
+name = "bhram-lang"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-vm",
+]
+
+[[package]]
 name = "bhram-ledger"
 version = "0.2.0"
 dependencies = [
@@ -199,7 +227,9 @@ name = "bhram-phone"
 version = "0.0.0"
 dependencies = [
  "bhram-core",
+ "bhram-lang",
  "bhram-offline",
+ "bhram-programs",
  "bhram-wallet",
  "getrandom",
  "p256",
@@ -216,6 +246,7 @@ name = "bhram-private"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
+ "bhram-verify2",
  "blake3",
  "chacha20poly1305",
  "ml-kem",
@@ -239,7 +270,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-programs"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-ledger",
+ "bhram-vm",
+]
+
+[[package]]
 name = "bhram-script"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+]
+
+[[package]]
+name = "bhram-verify2"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "sha3 0.10.9",
+]
+
+[[package]]
+name = "bhram-vm"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
@@ -251,10 +306,15 @@ version = "0.2.0"
 dependencies = [
  "argon2",
  "bhram-core",
+ "bhram-counter",
+ "bhram-island",
+ "bhram-lang",
  "bhram-ledger",
  "bhram-offline",
  "bhram-private",
+ "bhram-programs",
  "bhram-script",
+ "bhram-vm",
  "bip39",
  "chacha20poly1305",
  "getrandom",

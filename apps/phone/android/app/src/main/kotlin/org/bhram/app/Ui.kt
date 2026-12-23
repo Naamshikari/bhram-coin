@@ -36,6 +36,8 @@ object C {
     val line = Color(0x1FF2EEE6); val strong = Color(0x42F2EEE6); val bad = Color(0xFFEE8F86)
     /** The painted coin's aged gold, in shade and in light. */
     val gold = Color(0xFFD8B981); val light = Color(0xFFF6E6C2)
+    /** Enamel, the dark inside a medal, and a burning edge. */
+    val red = Color(0xFFC0393B); val wine = Color(0xFF741A1E); val deep = Color(0xFF0D0906); val shade = Color(0xFF7A664C); val groove = Color(0xFF5A4229); val ember = Color(0xFFFFB45E)
 }
 @OptIn(ExperimentalTextApi::class)
 private fun mona(weight: Int, width: Float) = Font(R.font.mona, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width)))
@@ -93,9 +95,10 @@ fun type(size: TextUnit, color: Color = C.bone, weight: Int = 400, line: Float =
 @Composable fun Amount(value: String, set: (String) -> Unit, label: String = "Amount", hint: String? = null) = Field(label, value, { set(it.replace(',', '.')) }, hint, keyboard = KeyboardType.Decimal)
 
 /** One row of a list: two lines on the left, a figure on the right. */
-@Composable fun Line(title: String, under: String?, figure: String = "", bad: Boolean = false, onClick: (() -> Unit)? = null) {
+@Composable fun Line(title: String, under: String?, figure: String = "", bad: Boolean = false, sign: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null) {
     Column(if (onClick != null) Modifier.clickable(onClick = onClick, role = Role.Button) else Modifier) {
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+            if (sign != null) { sign(); Spacer(Modifier.width(14.dp)) }
             Column(Modifier.weight(1f)) {
                 BasicText(title, style = type(16.sp, weight = 500))
                 if (under != null) BasicText(under, style = type(14.sp, if (bad) C.bad else C.quiet))

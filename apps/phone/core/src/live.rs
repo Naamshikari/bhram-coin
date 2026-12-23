@@ -92,7 +92,7 @@ struct State {
 pub struct Passage { payment: String, to: String, link: Link, state: Mutex<State> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum Scene { Signed, Handed, InBlock, Agreed, Again, Final, Refused }
+pub enum WayPoint { Signed, Handed, InBlock, Agreed, Again, Final, Refused }
 /// One validator. `width`: against the heaviest one, 0 to 1.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Pillar { pub who: String, pub width: f32, pub accepts: bool, pub signed: bool }
@@ -101,7 +101,7 @@ pub struct Pillar { pub who: String, pub width: f32, pub accepts: bool, pub sign
 pub struct Mark { pub at: f32, pub name: Option<String> }
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PassageView {
-    pub scene: Scene,
+    pub scene: WayPoint,
     pub height: Option<u64>,
     /// Computers that have it, and whether it came back from someone else.
     pub peers: u32,
@@ -248,21 +248,21 @@ impl State {
             self.at = self.at.saturating_add(1);
         }
         let shown = self.steps.get(..self.at).unwrap_or_default();
-        let (mut scene, mut height, mut peers, mut everywhere) = (Scene::Signed, None, 0, false);
+        let (mut scene, mut height, mut peers, mut everywhere) = (WayPoint::Signed, None, 0, false);
         let (mut accepts, mut signed): (BTreeSet<&str>, BTreeSet<&str>) = (BTreeSet::new(), BTreeSet::new());
         let mut took = None;
         for s in shown {
             match &s.what {
                 What::Signed => {}
-                What::Handed(n) => { peers = *n; if scene == Scene::Signed { scene = Scene::Handed; } }
+                What::Handed(n) => { peers = *n; if scene == WayPoint::Signed { scene = WayPoint::Handed; } }
                 What::Everywhere => everywhere = true,
-                What::Included(h) => { height = Some(*h); accepts.clear(); signed.clear(); scene = Scene::InBlock; }
+                What::Included(h) => { height = Some(*h); accepts.clear(); signed.clear(); scene = WayPoint::InBlock; }
                 What::Accepts(w) => { accepts.insert(w); }
                 What::Signs(w) => { accepts.insert(w); signed.insert(w); }
-                What::TwoThirds => scene = Scene::Agreed,
-                What::Again => { accepts.clear(); signed.clear(); scene = Scene::Again; }
+                What::TwoThirds => scene = WayPoint::Agreed,
+                What::Again => { accepts.clear(); signed.clear(); scene = WayPoint::Again; }
                 What::Final { height: h, took_ms, signers } => {
-                    height = Some(*h); took = *took_ms; scene = Scene::Final;
+                    height = Some(*h); took = *took_ms; scene = WayPoint::Final;
                     // The block's own signatures, for votes nobody told of.
                     for w in signers { accepts.insert(w); signed.insert(w); }
                 }
@@ -270,7 +270,7 @@ impl State {
         }
         // The wallet's own proof comes before anything a node says.
         let told = self.steps.len() == self.at;
-        if state == PaymentState::Refused { scene = Scene::Refused; } else if state == PaymentState::Final && told { scene = Scene::Final; }
+        if state == PaymentState::Refused { scene = WayPoint::Refused; } else if state == PaymentState::Final && told { scene = WayPoint::Final; }
         let weights: BTreeMap<&str, u64> = self.voters.iter().map(|(w, n)| (w.as_str(), *n)).collect();
         let all: u64 = weights.values().fold(0, |a, b| a.saturating_add(*b));
         let yes: u64 = signed.iter().filter_map(|w| weights.get(w)).fold(0, |a, b| a.saturating_add(*b));
@@ -282,13 +282,13 @@ impl State {
         let even = self.voters.windows(2).all(|p| p.first().map(|a| a.1) == p.last().map(|b| b.1));
         let of = if even { format!("{} of {n} signed", signed.len()) } else { format!("{}% of the vote signed", yes.saturating_mul(100).checked_div(all).unwrap_or(0)) };
         let middle = match scene {
-            Scene::Refused => "Refused".into(),
-            Scene::Agreed | Scene::Final if !signed.is_empty() => format!("{of}, more than two thirds of the vote"),
-            Scene::Agreed | Scene::Final => "More than two thirds of the vote agreed".into(),
-            Scene::Again => "Not enough agreed on that block. The next one is on its way".into(),
-            Scene::InBlock if !signed.is_empty() => of,
-            Scene::InBlock if !accepts.is_empty() => format!("{} of {n} accept the block", accepts.len()),
-            Scene::InBlock => height.map_or_else(String::new, |h| format!("In block {h}")),
+            WayPoint::Refused => "Refused".into(),
+            WayPoint::Agreed | WayPoint::Final if !signed.is_empty() => format!("{of}, more than two thirds of the vote"),
+            WayPoint::Agreed | WayPoint::Final => "More than two thirds of the vote agreed".into(),
+            WayPoint::Again => "Not enough agreed on that block. The next one is on its way".into(),
+            WayPoint::InBlock if !signed.is_empty() => of,
+            WayPoint::InBlock if !accepts.is_empty() => format!("{} of {n} accept the block", accepts.len()),
+            WayPoint::InBlock => height.map_or_else(String::new, |h| format!("In block {h}")),
             _ if n > 1 => format!("{n} validators: more than two thirds of the vote must agree"),
             _ if n == 1 => "1 validator must agree".into(),
             _ => "Waiting for validators".into(),
@@ -349,11 +349,11 @@ mod tests {
             ("/v1/block/7", 200, r#"{"signers":["a","b","c"],"height":7}"#.into())]);
         assert!(!p.listen().unwrap(), "it is over");
         let first = p.look(50_000, PaymentState::Pending).unwrap();
-        assert_eq!((first.scene, first.peers, first.pillars.len(), first.over), (Scene::Handed, 3, 3, false));
+        assert_eq!((first.scene, first.peers, first.pillars.len(), first.over), (WayPoint::Handed, 3, 3, false));
         let mut seen = vec![first.scene];
         let mut t = 50_000;
         let end = loop { t += 10; let v = p.look(t, PaymentState::Pending).unwrap(); if seen.last() != Some(&v.scene) { seen.push(v.scene); } if v.over { break v; } assert!(t < 60_000); };
-        assert_eq!(seen, [Scene::Handed, Scene::InBlock, Scene::Agreed, Scene::Final]);
+        assert_eq!(seen, [WayPoint::Handed, WayPoint::InBlock, WayPoint::Agreed, WayPoint::Final]);
         assert_eq!((end.height, end.everywhere, end.signed, end.took.as_deref()), (Some(7), true, 1.0, Some("Final 0.41 seconds after it was handed in")));
         assert_eq!(end.middle, "3 of 3 signed, more than two thirds of the vote");
         assert!(end.marks.iter().filter(|m| m.name.is_none()).count() == 4 && end.marks.last().unwrap().at <= 1.0);
@@ -365,14 +365,14 @@ mod tests {
         let p = passage(vec![("/v1/validators", 200, SET.into()), ("/v1/events", 404, String::new()), ("/v1/tx/p", 200, r#"{"state":"pending","height":null}"#.into())]);
         assert!(p.listen().unwrap());
         let v = p.look(5, PaymentState::Pending).unwrap();
-        assert_eq!((v.scene, v.signed, v.marks.len(), v.over), (Scene::Signed, 0.0, 0, false));
+        assert_eq!((v.scene, v.signed, v.marks.len(), v.over), (WayPoint::Signed, 0.0, 0, false));
         // The wallet's proof counts also when the node never says it.
-        assert_eq!(p.look(6, PaymentState::Final).unwrap().scene, Scene::Final);
-        assert_eq!(p.look(6, PaymentState::Refused).unwrap().scene, Scene::Refused);
+        assert_eq!(p.look(6, PaymentState::Final).unwrap().scene, WayPoint::Final);
+        assert_eq!(p.look(6, PaymentState::Refused).unwrap().scene, WayPoint::Refused);
         let p = passage(vec![("/v1/events", 404, String::new()), ("/v1/tx/p", 200, r#"{"state":"final","height":4}"#.into()), ("/v1/block/4", 200, r#"{"signers":["a"]}"#.into())]);
         assert!(!p.listen().unwrap());
         let v = p.look(5, PaymentState::Pending).unwrap();
-        assert_eq!((v.scene, v.height, v.marks.len(), v.over), (Scene::Final, Some(4), 0, true));
+        assert_eq!((v.scene, v.height, v.marks.len(), v.over), (WayPoint::Final, Some(4), 0, true));
     }
     #[test]
     fn a_failed_round_is_said() {
@@ -380,6 +380,6 @@ mod tests {
         let p = passage(vec![("/v1/validators", 200, SET.into()), ("/v1/events", 200, e.into())]);
         assert!(p.listen().unwrap());
         p.look(1, PaymentState::Pending).unwrap();
-        assert_eq!(p.look(3_000, PaymentState::Pending).unwrap().scene, Scene::Again);
+        assert_eq!(p.look(3_000, PaymentState::Pending).unwrap().scene, WayPoint::Again);
     }
 }

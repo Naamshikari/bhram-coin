@@ -15,6 +15,8 @@ data class AppState(
     /** Null until a node has answered since the wallet was opened. */
     val height: ULong? = null,
     val trouble: String? = null,
+    /** What the node says about everyone; nothing of it touches this wallet's money. */
+    val network: NetworkView? = null,
     /** Received notes whose settlement needs the chip, so the owner. */
     val waiting: Int = 0,
 )
@@ -48,6 +50,7 @@ class AppModel(
     /** The phone's chip key, once this phone was allowed to use one. */
     @Volatile var chip: SecurityChip? = null
     private var accountAt = 0L
+    private var networkAt = 0L
 
     private fun set(s: AppState) { state = s; show(s) }
 
@@ -70,14 +73,14 @@ class AppModel(
         touch()
         // Without this a phone that never paid offline could not accept.
         wallet.offline(); wallet.useChip(chip)
-        accountAt = 0
+        accountAt = 0; networkAt = 0
         set(state.copy(gate = Gate.Open, height = null, trouble = null)); read(); line.execute(::refresh)
     }
 
     fun lock() { line.execute(::lockNow) }
     private fun lockNow() { wallet.lock(); set(AppState(gate = if (hasWallet()) Gate.Locked else Gate.Empty, node = state.node)) }
 
-    fun useNode(text: String, done: (Result<String>) -> Unit) = run({ val a = nodeAddress(text); node.address = a; set(state.copy(node = a, height = null)); refresh(); a }, done)
+    fun useNode(text: String, done: (Result<String>) -> Unit) = run({ val a = nodeAddress(text); node.address = a; networkAt = 0; set(state.copy(node = a, height = null, network = null)); refresh(); a }, done)
     fun refreshSoon() { line.execute { if (state.gate == Gate.Open && !quiet) refresh() } }
 
     /** Prepares, signs and sends in one step, for things that were just shown. */
@@ -107,11 +110,28 @@ class AppModel(
             set(state.copy(height = r.height))
             if (r.offlineError == null) set(state.copy(waiting = wallet.settleOffline(false).waiting.toInt()))
             if (System.nanoTime() - accountAt > ACCOUNT_NS || accountAt == 0L) { set(state.copy(account = wallet.offlineAccount())); accountAt = System.nanoTime() }
-            r.recoveryError?.let { "Nobody could say whether a recovery of this wallet is running: $it" } ?: r.privateError ?: r.offlineError
+            if (System.nanoTime() - networkAt > NETWORK_NS || networkAt == 0L) { set(state.copy(network = wallet.lookAtNetwork())); networkAt = System.nanoTime() }
+            r.recoveryError?.let { "Nobody could say whether a recovery of this wallet is running: $it" } ?: r.privateError ?: r.offlineError ?: r.contractError
         } catch (e: Exception) { words(e) }
         try { read(); set(state.copy(trouble = trouble)) } catch (e: Exception) { set(state.copy(trouble = words(e))) }
     }
     private fun read() { set(state.copy(view = wallet.overview(), offline = wallet.offline())) }
     fun close() { line.shutdownNow() }
-    private companion object { const val ACCOUNT_NS = 15_000_000_000L }
+    private companion object { const val ACCOUNT_NS = 15_000_000_000L; const val NETWORK_NS = 20_000_000_000L }
+}
+
+/** Asks the node about one payment on a thread of its own, until it is over
+ * or nobody looks any more. */
+class Follower(private val passage: Passage) {
+    @Volatile private var on = true
+    private val line = Thread({
+        while (on) {
+            val t = System.nanoTime()
+            if (try { !passage.listen() } catch (_: PhoneException) { true }) break
+            // A node that answers at once is not asked without a pause.
+            val rest = 400 - (System.nanoTime() - t) / 1_000_000
+            if (rest > 0) try { Thread.sleep(rest) } catch (_: InterruptedException) { break }
+        }
+    }, "passage").apply { isDaemon = true; start() }
+    fun stop() { on = false; line.interrupt() }
 }

@@ -8,33 +8,33 @@ use std::f32::consts::TAU;
 
 /// Points one after the other: x, y, x, y.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct Outline { pub xy: Vec<f32>, pub closed: bool }
+pub struct PenLine { pub xy: Vec<f32>, pub closed: bool }
 
 /// On a square of 24. `body` is filled by the even-odd rule, `line` and
 /// `fine` are drawn. `turn`: degrees around the middle.
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct Emblem { pub turn: f32, pub line: Vec<Outline>, pub body: Vec<Outline>, pub fine: Vec<Outline> }
+pub struct EmblemArt { pub turn: f32, pub line: Vec<PenLine>, pub body: Vec<PenLine>, pub fine: Vec<PenLine> }
 
 /// Around 0, 0 with a radius of 100.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct Seal { pub code: Vec<Outline>, pub ink: Vec<Outline>, pub star: Vec<Outline>, pub sign: Vec<Outline> }
+pub struct SealArt { pub code: Vec<PenLine>, pub ink: Vec<PenLine>, pub star: Vec<PenLine>, pub sign: Vec<PenLine> }
 
 /// What is under an emblem struck as a medal, around 0, 0 with a radius of 60.
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct Medal { pub ground: Vec<Outline>, pub mill: Vec<Outline>, pub band: Vec<Outline> }
+pub struct MedalArt { pub ground: Vec<PenLine>, pub mill: Vec<PenLine>, pub band: Vec<PenLine> }
 
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct Plate { pub field: Vec<Outline>, pub edge: Vec<Outline> }
+pub struct PlateArt { pub field: Vec<PenLine>, pub edge: Vec<PenLine> }
 
 fn at(b: &[u8], i: usize) -> f32 { b.get(i).copied().map_or(0.0, f32::from) }
-fn curve(n: usize, closed: bool, f: impl Fn(f32) -> (f32, f32)) -> Outline {
+fn curve(n: usize, closed: bool, f: impl Fn(f32) -> (f32, f32)) -> PenLine {
     let last = if closed { n } else { n.saturating_add(1) };
     let mut xy = Vec::with_capacity(last.saturating_mul(2));
     #[allow(clippy::cast_precision_loss)]
     for i in 0..last { let (x, y) = f(i as f32 / n as f32); xy.push(x); xy.push(y); }
-    Outline { xy, closed }
+    PenLine { xy, closed }
 }
-fn stroke(x: f32, y: f32, u: f32, v: f32) -> Outline { Outline { xy: vec![x, y, u, v], closed: false } }
+fn stroke(x: f32, y: f32, u: f32, v: f32) -> PenLine { PenLine { xy: vec![x, y, u, v], closed: false } }
 
 // ---- reading paths ----
 
@@ -56,9 +56,9 @@ impl Pen<'_> {
 }
 
 /// SVG path to lines: M L H V C S A Z, also the small letters. None: not one.
-fn path(text: &str) -> Option<Vec<Outline>> {
+fn path(text: &str) -> Option<Vec<PenLine>> {
     let mut p = Pen { text: text.as_bytes(), at: 0 };
-    let (mut out, mut now): (Vec<Outline>, Vec<f32>) = (Vec::new(), Vec::new());
+    let (mut out, mut now): (Vec<PenLine>, Vec<f32>) = (Vec::new(), Vec::new());
     let (mut x, mut y, mut x0, mut y0) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     // The last control point, for S.
     let (mut cx, mut cy) = (0.0f32, 0.0f32);
@@ -72,7 +72,7 @@ fn path(text: &str) -> Option<Vec<Outline>> {
         let mut curved = false;
         match c.to_ascii_uppercase() {
             b'M' => {
-                if now.len() > 2 { out.push(Outline { xy: core::mem::take(&mut now), closed: false }); }
+                if now.len() > 2 { out.push(PenLine { xy: core::mem::take(&mut now), closed: false }); }
                 now.clear();
                 x = ox + p.number()?; y = oy + p.number()?; x0 = x; y0 = y;
                 now.extend([x, y]);
@@ -99,7 +99,7 @@ fn path(text: &str) -> Option<Vec<Outline>> {
                 (x, y) = (ex, ey);
             }
             b'Z' => {
-                if now.len() > 2 { out.push(Outline { xy: core::mem::take(&mut now), closed: true }); }
+                if now.len() > 2 { out.push(PenLine { xy: core::mem::take(&mut now), closed: true }); }
                 now.clear(); (x, y) = (x0, y0);
                 // What follows without M starts here again.
                 now.extend([x, y]);
@@ -109,7 +109,7 @@ fn path(text: &str) -> Option<Vec<Outline>> {
         }
         if !curved { (cx, cy) = (x, y); }
     }
-    if now.len() > 2 { out.push(Outline { xy: now, closed: false }); }
+    if now.len() > 2 { out.push(PenLine { xy: now, closed: false }); }
     (!out.is_empty()).then_some(out)
 }
 /// The way of the SVG standard, appendix B.2.4.
@@ -135,7 +135,7 @@ fn arc(out: &mut Vec<f32>, (x1, y1): (f32, f32), (rx, ry): (f32, f32), tilt: f32
         i += 1.0;
     }
 }
-fn moved(mut o: Vec<Outline>, scale: f32, shift: f32) -> Vec<Outline> {
+fn moved(mut o: Vec<PenLine>, scale: f32, shift: f32) -> Vec<PenLine> {
     for l in &mut o { for v in &mut l.xy { *v = *v * scale + shift; } }
     o
 }
@@ -148,12 +148,12 @@ const SIGNS: &str = include_str!("art/signs.txt");
 /// home, send, receive, history, private, offline, zones, budgets, safe,
 /// programs, earn, node, recovery, validator, settings.
 #[uniffi::export]
-pub fn emblem(name: &str) -> Option<Emblem> {
+pub fn emblem(name: &str) -> Option<EmblemArt> {
     let mut row = EMBLEMS.lines().map(|l| l.split('|')).find_map(|mut l| (l.next() == Some(name)).then_some(l))?;
-    Some(Emblem { turn: row.next()?.parse().ok()?, line: path(row.next()?)?, body: path(row.next()?)?, fine: path(row.next()?)? })
+    Some(EmblemArt { turn: row.next()?.parse().ok()?, line: path(row.next()?)?, body: path(row.next()?)?, fine: path(row.next()?)? })
 }
 /// Interlaced waves on a circle, as cut by a rose engine.
-fn ring_band(inner: f32, outer: f32, waves: f32, strands: u8) -> Vec<Outline> {
+fn ring_band(inner: f32, outer: f32, waves: f32, strands: u8) -> Vec<PenLine> {
     let (mid, amp) = (f32::midpoint(inner, outer), (outer - inner) / 2.0);
     (0..strands).map(|k| curve(400, true, |t| {
         let r = mid + amp * (waves * t * TAU + f32::from(k) / f32::from(strands) * TAU).sin();
@@ -162,9 +162,9 @@ fn ring_band(inner: f32, outer: f32, waves: f32, strands: u8) -> Vec<Outline> {
     })).collect()
 }
 #[uniffi::export]
-pub fn medal() -> Medal {
+pub fn medal() -> MedalArt {
     let spoke = |i: u8, a: f32, b: f32| { let (s, c) = (f32::from(i) / 120.0 * TAU).sin_cos(); stroke(a * c, a * s, b * c, b * s) };
-    Medal {
+    MedalArt {
         ground: (0..120).map(|i| spoke(i, 39.0, if i % 2 == 1 { 30.0 } else { 22.0 })).collect(),
         mill: (0..120).map(|i| spoke(i, 58.3, 55.8)).collect(),
         band: ring_band(48.5, 54.5, 40.0, 3),
@@ -189,7 +189,7 @@ fn spread(text: &str) -> [u8; 32] {
     }
     out
 }
-fn lobed(size: f32, lobes: u8, depth: f32, phase: f32, turn: f32) -> Outline {
+fn lobed(size: f32, lobes: u8, depth: f32, phase: f32, turn: f32) -> PenLine {
     let n = f32::from(lobes);
     curve(usize::from(lobes).saturating_mul(26), true, |t| {
         let a = t * TAU;
@@ -201,13 +201,13 @@ fn lobed(size: f32, lobes: u8, depth: f32, phase: f32, turn: f32) -> Outline {
 /// One changed letter redraws all of it. `small`: only what can be told
 /// apart in a list, the outline and the sign.
 #[uniffi::export]
-pub fn seal(address: &str, small: bool) -> Seal {
+pub fn seal(address: &str, small: bool) -> SealArt {
     let b = spread(address);
     let byte = |i: usize| b.get(i).copied().unwrap_or(0);
     let sign = SIGNS.lines().nth(usize::from(byte(0) % 16)).and_then(path).unwrap_or_default();
     let (petals, turn) = (5 + byte(1) % 9, at(&b, 2) / 255.0 * TAU);
     if small {
-        return Seal { code: Vec::new(), ink: vec![lobed(95.0, petals, 0.14 + f32::from(byte(3) % 3) * 0.05, 0.0, turn)], star: Vec::new(), sign: moved(sign, 4.25, -51.0) };
+        return SealArt { code: Vec::new(), ink: vec![lobed(95.0, petals, 0.14 + f32::from(byte(3) % 3) * 0.05, 0.0, turn)], star: Vec::new(), sign: moved(sign, 4.25, -51.0) };
     }
     let code = (0..64u8).map(|i| {
         let (s, c) = (f32::from(i) / 64.0 * TAU - TAU / 4.0).sin_cos();
@@ -219,12 +219,12 @@ pub fn seal(address: &str, small: bool) -> Seal {
     let (inner, copies) = (3 + byte(5) % 6, 9 + byte(6) % 4);
     let twist = if byte(7) % 2 == 1 { TAU } else { -TAU } / f32::from(inner) / f32::from(copies);
     let star = (0..copies).map(|k| lobed(56.0 - f32::from(k) * 2.1, inner, 0.18, 0.0, turn + f32::from(k) * twist)).collect();
-    Seal { code, ink, star, sign: moved(sign, 1.45, -17.4) }
+    SealArt { code, ink, star, sign: moved(sign, 1.45, -17.4) }
 }
 /// The engraving of a note of this size: a frame of waves and a field of
 /// lines that bend around the seal, whose middle is at `focus` of the width.
 #[uniffi::export]
-pub fn note_plate(width: f32, height: f32, seed: &str, focus: f32) -> Plate {
+pub fn note_plate(width: f32, height: f32, seed: &str, focus: f32) -> PlateArt {
     let (w, h) = (width.clamp(80.0, 600.0), height.clamp(60.0, 400.0));
     let b = spread(seed);
     let (p1, p2, ph) = (90.0 + at(&b, 0) % 60.0, 190.0 + at(&b, 1) % 90.0, at(&b, 2) / 255.0 * TAU);
@@ -247,13 +247,27 @@ pub fn note_plate(width: f32, height: f32, seed: &str, focus: f32) -> Plate {
         for y in [9.5, h - 9.5] { edge.push(curve(160, false, |t| { let x = 5.0 + (w - 10.0) * t; (x, y + wave(x)) })); }
         for x in [9.5, w - 9.5] { edge.push(curve(80, false, |t| { let y = 5.0 + (h - 10.0) * t; (x + wave(y), y) })); }
     }
-    Plate { field, edge }
+    PlateArt { field, edge }
+}
+
+/// Where a note ends of which `part` is left, from the top to the bottom;
+/// both from 0 to 1. Uneven, as fire leaves paper.
+#[uniffi::export]
+pub fn burnt_edge(part: f32, seed: &str) -> Vec<f32> {
+    let b = spread(seed);
+    let part = part.clamp(0.0, 1.0);
+    let whole = part >= 1.0 || part <= 0.0;
+    (0..=44u8).flat_map(|i| {
+        let rough = f32::from(b.get(usize::from(i % 32)).copied().unwrap_or(0) & 31) / 31.0 - 0.5;
+        let off = if whole { 0.0 } else { (rough * 1.3 + (f32::from(i) * 0.43 + at(&b, 3)).sin() * 1.1) / 100.0 };
+        [(part + off).clamp(0.0, 1.0), f32::from(i) / 44.0]
+    }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn inside(o: &[Outline], from: f32, to: f32) { for l in o { assert!(l.xy.len() >= 4 && l.xy.len() % 2 == 0); assert!(l.xy.iter().all(|v| v.is_finite() && *v >= from && *v <= to), "{l:?}"); } }
+    fn inside(o: &[PenLine], from: f32, to: f32) { for l in o { assert!(l.xy.len() >= 4 && l.xy.len() % 2 == 0); assert!(l.xy.iter().all(|v| v.is_finite() && *v >= from && *v <= to), "{l:?}"); } }
 
     #[test]
     fn every_emblem_can_be_drawn() {
@@ -281,6 +295,12 @@ mod tests {
         let (a, b) = (seal("bhr1q7m4x9dz", false), seal("bhr1q7m4x9dy", false));
         assert!(a != b && a == seal("bhr1q7m4x9dz", false) && a.code.len() == 64);
         for s in [&a, &b, &seal("x", true)] { for p in [&s.code, &s.ink, &s.star, &s.sign] { inside(p, -100.0, 100.0); } }
+    }
+    #[test]
+    fn a_note_burns_from_the_right() {
+        let e = burnt_edge(0.5, "bhr1");
+        assert!(e.len() == 90 && e.chunks(2).all(|q| (q[0] - 0.5).abs() < 0.02) && e[1] == 0.0 && e[89] == 1.0);
+        assert!(burnt_edge(2.0, "x").chunks(2).all(|q| q[0] == 1.0));
     }
     #[test]
     fn a_note_stays_inside_its_edge() {
