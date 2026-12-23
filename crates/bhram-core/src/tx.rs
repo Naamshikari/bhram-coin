@@ -190,9 +190,8 @@ pub enum Payload {
     /// order [`Payload::evidence`] puts them. Carries nothing else: no
     /// notes, fee, height limit or signers, so it has one form.
     Evidence(Box<(Vote, Vote)>),
-    /// Answer to the duty challenge of `epoch`, an encoded
-    /// [`crate::BodyProof`]. The ledger requires the owner of `stake` to
-    /// sign.
+    /// Answer to the duty challenge of `epoch`: the pieces of history the
+    /// ledger asked `stake` for, whose owner must sign.
     DutyAnswer {
         stake: Hash32,
         epoch: u64,

@@ -776,16 +776,23 @@ impl Api for NodeApi {
 }
 
 impl NodeApi {
+    /// Cuts the epochs asked about again from the stored blocks. Fine while
+    /// every node keeps those; `None` once one of them, or a raw proof in
+    /// it, has been dropped.
     fn duty_answer(&self, c: &bhram_ledger::duty::Challenge) -> Option<Vec<u8>> {
-        let first = c.record.first_height;
-        let bodies: Option<Vec<Hash32>> = (first..first.checked_add(c.record.blocks)?)
-            .map(|h| self.block_at(h).ok().map(|(b, _)| b.header.body))
-            .collect();
-        let (b, _) = self.block_at(c.height).ok()?;
-        c.answer(
-            &bhram_core::Block::body_bytes(&b.parent_commit, &b.txs),
-            &bodies?,
-        )
+        c.answer(|q| {
+            let first = q.record.first_height;
+            let before = match first.checked_sub(1)? {
+                0 => None,
+                h => Some(self.block_at(h).ok()?.0.header),
+            };
+            let blocks: Vec<bhram_core::Block> = (first..first.checked_add(q.record.blocks)?)
+                .map(|h| self.block_at(h).ok().map(|(b, _)| b))
+                .collect::<Option<_>>()?;
+            let columns = bhram_ledger::duty::EpochColumns::build(q.lane, before, &blocks);
+            let (column, beside) = columns.column(q.column)?;
+            Some((column.to_vec(), beside))
+        })
     }
 }
 

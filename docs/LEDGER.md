@@ -94,11 +94,13 @@ fetching it is the node's work (`TxSource::outside`).
 
 ## Duty
 
-Once per epoch a staker shows one kilobyte of one old block. Which one
-depends on the block that opened the epoch; the answer is bound to the
-stake. **It proves access to the history during that epoch, not a separate
-stored copy**: the piece can be fetched from someone else, and one disk can
-serve many stakes.
+History is cut into 96 coded columns an epoch, any 32 of which restore it, and
+every staker keeps some, by stake. Once per epoch it shows one cell of 256 bytes
+of the records and one of the raw proofs of the last 30 days. Which ones comes
+from the beacon. **It proves access to them during that epoch, not a separate
+stored copy**: a cell can be fetched from someone else, and one disk can serve
+many stakes. A stake is paid its share of all stake on duty; what silent ones
+would have had is not issued. Everything else: docs/PIECES.md.
 
 ## Modules
 

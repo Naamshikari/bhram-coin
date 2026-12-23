@@ -1,6 +1,7 @@
 //! A small chain driven by hand: real keys, real signatures, real blocks.
 #![allow(dead_code)]
 use bhram_core::*;
+use bhram_ledger::duty::{EpochColumns, EpochRecord, Lane};
 use bhram_ledger::params::*;
 use bhram_ledger::*;
 use std::sync::Arc;
@@ -356,15 +357,21 @@ impl Chain {
             self.vote(k, VoteKind::Prevote, height, 0, Some([2; 32])),
         )
     }
+    /// A closed epoch in pieces, cut again from the stored blocks.
+    pub fn columns(&self, lane: Lane, e: &EpochRecord) -> EpochColumns {
+        let first = e.first_height as usize - 1;
+        let before = first.checked_sub(1).map(|i| self.blocks[i].0.header.clone());
+        let blocks = &self.blocks[first..first + e.blocks as usize];
+        EpochColumns::build(lane, before, blocks.iter().map(|b| &b.0))
+    }
     /// Answer this epoch's duty challenge from the stored blocks.
     pub fn duty(&self, owner: &KeyPair, stake: Hash32) -> Option<Tx> {
         let c = self.ledger.challenge(&stake)?;
-        let at = |h: u64| &self.blocks[h as usize - 1].0;
-        let bodies: Vec<Hash32> = (c.record.first_height..c.record.first_height + c.record.blocks)
-            .map(|h| at(h).header.body)
-            .collect();
-        let b = at(c.height);
-        let answer = c.answer(&Block::body_bytes(&b.parent_commit, &b.txs), &bodies)?;
+        let answer = c.answer(|q| {
+            let columns = self.columns(q.lane, &q.record);
+            let (column, beside) = columns.column(q.column)?;
+            Some((column.to_vec(), beside))
+        })?;
         let p = Payload::DutyAnswer {
             stake,
             epoch: self.ledger.epoch(),

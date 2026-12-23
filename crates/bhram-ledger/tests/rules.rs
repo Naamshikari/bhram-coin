@@ -584,11 +584,11 @@ fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
     c.block(MIN_BLOCK_MS, &[back]);
 }
 
-/// The question depends on the hash of the block that opens the epoch:
-/// two different opening blocks ask different things, so nothing can be
-/// prepared, and inside that block itself there is nothing to answer.
+/// The question comes from the beacon. The leader of the opening block
+/// adds one value to it that it cannot choose, so whatever block it builds
+/// asks the same; and an answer from the epoch before is refused in it.
 #[test]
-fn a_duty_question_does_not_exist_before_its_epoch() {
+fn an_opening_leader_cannot_choose_the_duty_question() {
     let mut c = Chain::new(1, EPOCH);
     let a = key(3, 0);
     c.fund(&a, 3);
@@ -634,7 +634,11 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
     }
     other.sort();
     other.dedup();
-    assert_eq!(other.len(), 6);
+    assert_eq!(other.len(), 1);
+    // Every epoch asks anew.
+    let before = c.ledger.challenge(&id).unwrap();
+    c.until_epoch(2);
+    assert_ne!(other[0], format!("{before:?}"));
 }
 
 #[test]
