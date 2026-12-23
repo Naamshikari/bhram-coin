@@ -1,19 +1,20 @@
 //! One member's machine: the real engine and what a node does around it.
 
-use crate::gossip::{Bundle, Gossip, Key, Talk};
+use crate::gossip::{Bundle, Gossip, Key};
 use crate::net::{Us, MS, SEC};
+use crate::plan::Trick;
 use crate::rng::Rng;
 use crate::sched::Cx;
-use crate::world::{bond_key, vote_key, Load, Msg, Paid, Setup, CHECK_VOTE, SIGN, T0};
+use crate::world::{bond_key, payment, vote_key, Load, Msg, Paid, Setup, CHECK_VOTE, SIGN, T0};
 use bhram_core::{Encode, OwnerCommit};
 use bhram_vote::counter::{AddError, Counter};
 use bhram_vote::list::NewKey;
 use bhram_vote::member::{Ballot, Disk, Echo, LogEntry, Member};
 use bhram_vote::records::Records;
-use bhram_vote::sim::unsigned;
+use bhram_vote::sim::{unsigned, verify_unsigned};
 use bhram_vote::streams::StreamError;
 use bhram_vote::types::PaymentId;
-use bhram_vote::vote::TrueVote;
+use bhram_vote::vote::{TrueVote, VoteMsg};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -25,6 +26,12 @@ const BACKUP: u64 = 5;
 const RESTORE: u64 = 6;
 const TELL: u64 = 7;
 const SECOND: u64 = 8;
+const CRASH: u64 = 9;
+const START: u64 = 10;
+const FAKE: u64 = 11;
+
+/// How long a restart takes.
+const DOWN: Us = 2 * SEC;
 
 /// The second packer waits so long for the first one.
 const SECOND_WAITS: Us = 400 * MS;
@@ -53,6 +60,8 @@ struct Mind {
     /// Next bundle to read, for each stream of `epoch`.
     epoch: u64,
     next: Vec<u32>,
+    /// The vote of the last bundle of each stream.
+    before: Vec<Option<TrueVote>>,
     /// He knows more than his last vote says.
     news: bool,
 }
@@ -71,6 +80,10 @@ struct Question {
 #[derive(Default)]
 struct Count {
     counter: Counter,
+    /// The newest vote of each member, from which his next one counts.
+    seen: BTreeMap<OwnerCommit, Arc<TrueVote>>,
+    /// Asked for the whole vote, when.
+    asked: BTreeMap<OwnerCommit, Us>,
     /// Votes that name packets this machine does not have yet.
     waiting: BTreeMap<OwnerCommit, Arc<TrueVote>>,
     telling: bool,
@@ -91,6 +104,8 @@ pub struct Node {
     /// what he has handed out already.
     slot: Option<u8>,
     sent: (u64, u32),
+    /// The vote of his last bundle.
+    bundled: Option<Arc<TrueVote>>,
     first_time: BTreeSet<PaymentId>,
     to_pack: bool,
     /// Seen in somebody's packet.
@@ -101,12 +116,18 @@ pub struct Node {
     voted_at: Us,
     vote_timer: bool,
     reported_at: Us,
-    /// The disk, for a machine that will lose it.
+    /// The disk, for a machine that will lose it or start again.
     restore: Option<Us>,
+    restart: Option<Us>,
+    down: bool,
+    /// Tricks played so far.
+    tricks: u64,
     disk: Vec<LogEntry>,
     copy: Vec<LogEntry>,
     /// Bytes written to disk.
     pub written: u64,
+    pub wholes: u64,
+    pub bad_votes: u64,
 }
 
 impl Node {
@@ -117,6 +138,7 @@ impl Node {
         records: Arc<Records>,
         neighbours: Vec<u32>,
         restore: Option<Us>,
+        restart: Option<Us>,
         rng: &mut Rng,
     ) -> Self {
         let sides: &[Option<bool>] = if habit == Habit::Lying {
@@ -140,6 +162,7 @@ impl Node {
             gossip: Gossip::new(neighbours),
             slips: BTreeMap::new(),
             sent: (0, 0),
+            bundled: None,
             first_time: BTreeSet::new(),
             to_pack: false,
             packed: BTreeSet::new(),
@@ -150,9 +173,14 @@ impl Node {
             vote_timer: false,
             reported_at: 0,
             restore,
+            restart,
+            down: false,
+            tricks: 0,
             disk: Vec::new(),
             copy: Vec::new(),
             written: 0,
+            wholes: 0,
+            bad_votes: 0,
         }
     }
     fn clock(&self, now: Us) -> u64 {
@@ -160,9 +188,24 @@ impl Node {
     }
 
     pub fn timer(&mut self, cx: &mut Cx<'_, Msg>, tag: u64) {
+        if self.down {
+            match tag {
+                TURN | COMPARE => cx.after(SEC, tag),
+                START => self.start_again(cx),
+                _ => {}
+            }
+            return;
+        }
         match tag {
             0 => {
-                cx.after(cx.rng.below(2 * SEC), COMPARE);
+                let first = cx.rng.below(2 * SEC);
+                cx.after(first, COMPARE);
+                if let Some(at) = self.restart {
+                    cx.after(at, CRASH);
+                }
+                if self.trick() != Trick::None && self.slot.is_some() {
+                    cx.after(SEC, FAKE);
+                }
                 if let Some(at) = self.restore {
                     // The copy is as old as half an epoch.
                     let old = (self.setup.plan.epoch_ms * MS / 2).min(at / 2);
@@ -191,11 +234,19 @@ impl Node {
             RESTORE => self.lose_disk(cx),
             TELL => self.tell(cx),
             SECOND => self.pack_second(cx),
+            CRASH => {
+                self.down = true;
+                cx.after(DOWN, START);
+            }
+            FAKE => self.fakes(cx),
             _ => {}
         }
     }
 
     pub fn message(&mut self, cx: &mut Cx<'_, Msg>, from: u32, msg: Msg) {
+        if self.down {
+            return;
+        }
         match msg {
             Msg::Slip(p) => self.from_wallet(cx, p),
             Msg::Junk => cx.work(100),
@@ -205,7 +256,10 @@ impl Node {
                 }
             }
             Msg::Need(ids) => {
-                let have: Vec<_> = ids.iter().filter_map(|i| self.slips.get(i).cloned()).collect();
+                let have: Vec<_> = ids
+                    .iter()
+                    .filter_map(|i| self.slips.get(i).cloned())
+                    .collect();
                 if !have.is_empty() {
                     let bytes = have.iter().map(|p| p.bytes).sum();
                     cx.send(from, bytes, Msg::Slips(have));
@@ -219,17 +273,14 @@ impl Node {
             }
             Msg::Vote(v) => {
                 cx.work(CHECK_VOTE);
-                self.counted(cx, v);
+                self.vote_came(cx, from, v);
             }
+            Msg::Whole => self.send_whole(cx, from),
             Msg::Ask(id) => self.asked(cx, from, id),
             Msg::Open { id, epoch, points } => self.open(cx, from, id, epoch, points),
             Msg::Thanks => {}
             Msg::Records(r) => self.record(cx, r),
-            Msg::Cover(..)
-            | Msg::Held { .. }
-            | Msg::Bill(_)
-            | Msg::Report(_)
-            | Msg::NewKey(..) => {}
+            Msg::Cover(_) | Msg::Held { .. } | Msg::Bill(_) | Msg::Report(_) | Msg::NewKey(..) => {}
         }
     }
 
@@ -267,7 +318,9 @@ impl Node {
     }
     fn pack(&mut self, p: &Arc<Paid>) {
         for m in &mut self.minds {
-            let done = m.member.slip(&self.records, Arc::clone(&p.slip), true, true);
+            let done = m
+                .member
+                .slip(&self.records, Arc::clone(&p.slip), true, true);
             if done.is_ok() {
                 self.packed.insert(p.slip.id());
                 self.first_time.insert(p.slip.id());
@@ -301,7 +354,13 @@ impl Node {
     fn catch_up(&mut self, cx: &mut Cx<'_, Msg>) {
         let mut need: BTreeMap<u32, BTreeSet<PaymentId>> = BTreeMap::new();
         for m in &mut self.minds {
-            m.catch_up(&self.records, &self.gossip, &self.slips, &self.setup, &mut need);
+            self.bad_votes += m.catch_up(
+                &self.records,
+                &self.gossip,
+                &self.slips,
+                &self.setup,
+                &mut need,
+            );
         }
         for (packer, ids) in need {
             if packer != self.me {
@@ -362,7 +421,7 @@ impl Node {
             for e in step.write() {
                 self.written += e.to_bytes().len() as u64;
             }
-            if self.restore.is_some() {
+            if self.restore.is_some() || self.restart.is_some() {
                 self.disk.extend(step.write().iter().cloned());
             }
             for ballot in step.written() {
@@ -373,27 +432,39 @@ impl Node {
     fn ballot(&mut self, cx: &mut Cx<'_, Msg>, at: usize, ballot: &Ballot) {
         cx.work(SIGN);
         let vote = Arc::new(unsigned(ballot).expect("the engine's own ballot"));
-        let bytes = vote.msg().to_bytes().len();
         let epoch = ballot.vote.epoch;
         if ballot.vote.report {
             // A liar shows the block only one of his books.
             if at == 0 {
                 self.reported_at = cx.now;
-                cx.send(self.setup.chain, bytes, Msg::Report(Arc::clone(&vote)));
+                let msg = self.played(vote.msg());
+                cx.send(self.setup.chain, msg.to_bytes().len(), Msg::Report(msg));
             }
         }
-        if let (Some(slot), false) = (self.slot, ballot.packets.is_empty()) {
+        let packs = at == 0 && !ballot.packets.is_empty();
+        if let (Some(slot), true) = (self.slot, packs) {
             if self.sent.0 != epoch {
                 self.sent = (epoch, 0);
+                self.bundled = None;
             }
+            let msg = match &self.bundled {
+                Some(b) => vote.msg_since(b),
+                None => vote.msg(),
+            };
+            let msg = self.played(msg);
+            self.bundled = Some(Arc::clone(&vote));
             let ids = ballot.packets.iter().flat_map(|p| &p.ids);
             // Packed again in a later epoch: the others have the slip.
             let slips: Vec<_> = ids
                 .filter(|i| self.first_time.remove(i))
                 .filter_map(|i| self.slips.get(i).cloned())
                 .collect();
-            let size = bytes
-                + ballot.packets.iter().map(|p| p.to_bytes().len()).sum::<usize>()
+            let size = msg.to_bytes().len()
+                + ballot
+                    .packets
+                    .iter()
+                    .map(|p| p.to_bytes().len())
+                    .sum::<usize>()
                 + slips.iter().map(|p| p.bytes).sum::<usize>();
             let b = Arc::new(Bundle {
                 key: Key {
@@ -403,7 +474,7 @@ impl Node {
                 },
                 bytes: size,
                 load: Load {
-                    vote: Arc::clone(&vote),
+                    vote: msg,
                     packets: ballot.packets.clone(),
                     slips,
                 },
@@ -411,18 +482,23 @@ impl Node {
             self.sent.1 += 1;
             self.gossip.publish(cx, &b);
         }
-        self.minds[at].latest = Some(Arc::clone(&vote));
+        let before = self.minds[at].latest.replace(Arc::clone(&vote));
         if self.setup.plan.sampled {
             let counters = self.setup.counters(self.me).to_vec();
+            let msg = before.map_or_else(|| vote.msg(), |b| vote.msg_since(&b));
+            let msg = self.played(msg);
+            let bytes = msg.to_bytes().len();
             for (i, c) in counters.iter().enumerate() {
-                let mine = self.habit != Habit::Lying || i % self.minds.len() == at;
+                let mine = self.habit != Habit::Lying
+                    || self.trick() == Trick::WrongBits
+                    || i % self.minds.len() == at;
                 if !mine {
                     continue;
                 }
                 if *c == self.me {
                     self.counted(cx, Arc::clone(&vote));
                 } else {
-                    cx.send(*c, bytes, Msg::Vote(Arc::clone(&vote)));
+                    cx.send(*c, bytes, Msg::Vote(msg.clone()));
                 }
             }
         }
@@ -461,9 +537,11 @@ impl Node {
                     continue;
                 }
                 let streams = m.member.streams(key.0);
-                if let Some(c) = streams.and_then(|s| s.cover(v, &q.id)) {
+                if let Some(o) = streams.and_then(|s| s.open(v, &q.id)) {
                     q.told.insert(key);
-                    cx.send(q.from, c.to_bytes().len(), Msg::Cover(q.id, Box::new(c)));
+                    let c = (v.signed().clone(), o);
+                    let bytes = c.0.to_bytes().len() + c.1.to_bytes().len();
+                    cx.send(q.from, bytes, Msg::Cover(Box::new(c)));
                 }
             }
         }
@@ -471,10 +549,53 @@ impl Node {
 
     // --- counting for a group -------------------------------------------
 
+    /// A vote off the wire. Changes need the vote they count from; without
+    /// it the whole one is asked for, at most once a second.
+    fn vote_came(&mut self, cx: &mut Cx<'_, Msg>, from: u32, msg: VoteMsg) {
+        let Some(count) = &mut self.count else { return };
+        let member = msg.signed.vote.member;
+        let changes = msg.since.is_some();
+        match verify_unsigned(msg, count.seen.get(&member).map(Arc::as_ref)) {
+            Ok(v) => {
+                let v = Arc::new(v);
+                count.seen.insert(member, Arc::clone(&v));
+                self.counted(cx, v);
+            }
+            Err(_) if changes => {
+                let last = count.asked.get(&member).copied();
+                if last.is_none_or(|t| t + SEC <= cx.now) {
+                    count.asked.insert(member, cx.now);
+                    self.wholes += 1;
+                    cx.send(from, 8, Msg::Whole);
+                }
+            }
+            Err(_) => self.bad_votes += 1,
+        }
+    }
+    fn send_whole(&mut self, cx: &mut Cx<'_, Msg>, to: u32) {
+        let mine = |at: usize| {
+            let i = self.setup.counters(self.me).iter().position(|c| *c == to);
+            i.is_some_and(|i| self.habit != Habit::Lying || i % self.minds.len() == at)
+        };
+        let votes: Vec<VoteMsg> = (self.minds.iter().enumerate())
+            .filter(|(at, _)| mine(*at))
+            .filter_map(|(_, m)| m.latest.as_ref().map(|v| v.msg()))
+            .collect();
+        for v in votes {
+            let v = self.played(v);
+            cx.send(to, v.to_bytes().len(), Msg::Vote(v));
+        }
+    }
+
     fn counted(&mut self, cx: &mut Cx<'_, Msg>, vote: Arc<TrueVote>) {
         let Some(count) = &mut self.count else { return };
         let key = vote.vote().member;
-        match add(&mut count.counter, &self.records, &self.minds[0].member, &vote) {
+        match add(
+            &mut count.counter,
+            &self.records,
+            &self.minds[0].member,
+            &vote,
+        ) {
             Ok(()) => {
                 count.waiting.remove(&key);
                 self.recheck(Some(&vote));
@@ -488,7 +609,7 @@ impl Node {
             }
             // An honest counter shows nothing of a member who takes his
             // word back; his older vote still counts.
-            Err(_) => {}
+            Err(_) => self.bad_votes += 1,
         }
     }
     /// After new packets: votes that waited for them.
@@ -501,7 +622,10 @@ impl Node {
     /// Which questions does this vote (or do all votes) answer?
     fn recheck(&mut self, vote: Option<&Arc<TrueVote>>) {
         let Some(count) = &self.count else { return };
-        let Some(epoch) = vote.map(|v| v.vote().epoch).or(self.minds[0].member.epoch()) else {
+        let Some(epoch) = vote
+            .map(|v| v.vote().epoch)
+            .or(self.minds[0].member.epoch())
+        else {
             return;
         };
         let Some(streams) = count.counter.streams(epoch) else {
@@ -540,12 +664,22 @@ impl Node {
             c.telling = false;
         }
         for q in &mut self.questions {
-            let Some(epoch) = q.dirty.take() else { continue };
+            let Some(epoch) = q.dirty.take() else {
+                continue;
+            };
             let list = self.records.list(epoch);
             let held = q.told.iter().filter(|(e, _)| *e == epoch).map(|(_, m)| m);
             let weight = list.map_or(0, |l| l.weigh(held));
             // Payment, epoch, weight, and the root of the sum tree.
-            cx.send(q.from, 32 + 8 + 16 + 32, Msg::Held { id: q.id, epoch, weight });
+            cx.send(
+                q.from,
+                32 + 8 + 16 + 32,
+                Msg::Held {
+                    id: q.id,
+                    epoch,
+                    weight,
+                },
+            );
         }
     }
     fn open(
@@ -586,10 +720,56 @@ impl Node {
         let path = 40 * (usize::BITS - held.len().leading_zeros()) as usize;
         for m in chosen {
             let vote = count.counter.vote_of(epoch, &m);
-            if let Some(c) = vote.and_then(|v| streams.cover(v, &id)) {
-                cx.send(from, c.to_bytes().len() + path, Msg::Cover(id, Box::new(c)));
+            let opened = vote.and_then(|v| Some((v.signed().clone(), streams.open(v, &id)?)));
+            if let Some(c) = opened {
+                let bytes = c.0.to_bytes().len() + c.1.to_bytes().len() + path;
+                cx.send(from, bytes, Msg::Cover(Box::new(c)));
             }
         }
+    }
+
+    // --- tricks of the liars ---------------------------------------------
+
+    fn trick(&self) -> Trick {
+        if self.habit == Habit::Lying {
+            self.setup.plan.trick
+        } else {
+            Trick::None
+        }
+    }
+    /// A vote as a liar sends it.
+    fn played(&mut self, mut v: VoteMsg) -> VoteMsg {
+        self.tricks += 1;
+        match self.trick() {
+            Trick::FalseBase => v.since = Some(self.tricks),
+            // Every second one: a stream too few, or all ones turned.
+            Trick::WrongBits if self.tricks % 2 == 0 => {
+                if self.tricks % 4 == 0 {
+                    v.runs.pop();
+                } else {
+                    v.runs.reverse();
+                    v.since = None;
+                }
+            }
+            _ => {}
+        }
+        v
+    }
+    /// Payments that only he knows, for his own stream.
+    fn fakes(&mut self, cx: &mut Cx<'_, Msg>) {
+        let n = if self.trick() == Trick::NoSlips {
+            40
+        } else {
+            2
+        };
+        for _ in 0..n {
+            let fake = payment(&self.setup.plan, cx.rng.bytes(), 0, None);
+            let slip = Arc::clone(&fake.slip);
+            let _ = self.minds[0].member.slip(&self.records, slip, true, true);
+        }
+        self.to_pack = true;
+        self.vote_soon(cx);
+        cx.after(200 * MS, FAKE);
     }
 
     // --- epochs, records, keys ------------------------------------------
@@ -608,7 +788,8 @@ impl Node {
             self.to_pack = self.slot.is_some();
             self.flush(cx);
             let newest = self.minds.iter().filter_map(|m| m.member.epoch()).max();
-            self.gossip.forget(newest.unwrap_or(0).saturating_sub(1) as u32);
+            self.gossip
+                .forget(newest.unwrap_or(0).saturating_sub(1) as u32);
             self.catch_up(cx);
             self.vote_soon(cx);
         }
@@ -621,9 +802,9 @@ impl Node {
             return;
         };
         self.reported_at = cx.now;
-        let vote = Arc::new(unsigned(&b).expect("the engine's own ballot"));
-        let bytes = vote.msg().to_bytes().len();
-        cx.send(self.setup.chain, bytes, Msg::Report(vote));
+        let vote = unsigned(&b).expect("the engine's own ballot");
+        let msg = self.played(vote.msg());
+        cx.send(self.setup.chain, msg.to_bytes().len(), Msg::Report(msg));
     }
     fn record(&mut self, cx: &mut Cx<'_, Msg>, r: Arc<Records>) {
         if r.newest() <= self.records.newest() {
@@ -632,6 +813,8 @@ impl Node {
         self.records = r;
         if let Some(c) = &mut self.count {
             c.counter.forget(&self.records);
+            let newest = self.records.newest();
+            c.seen.retain(|_, v| v.vote().epoch >= newest);
         }
         // What a record has settled needs no slip any more.
         let records = &self.records;
@@ -639,9 +822,8 @@ impl Node {
         self.packed.retain(|id| !records.is_spent_by(id));
         // A new key of ours in the newest list: it starts now.
         let next = vote_key(self.me, self.generation + 1);
-        let listed = |k: &OwnerCommit| {
-            (0..=2).any(|e| self.records.may_vote(self.records.newest() + e, k))
-        };
+        let listed =
+            |k: &OwnerCommit| (0..=2).any(|e| self.records.may_vote(self.records.newest() + e, k));
         if listed(&next) {
             self.generation += 1;
             self.minds.push(Mind::new(Member::new(next), None));
@@ -662,6 +844,26 @@ impl Node {
         self.turn(cx);
         self.flush(cx);
         self.recount(cx);
+        self.vote_soon(cx);
+    }
+    /// The same disk, an empty memory (his slips are in the log).
+    fn start_again(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.down = false;
+        let key = vote_key(self.me, self.generation);
+        let log = self.disk.iter().cloned();
+        let member = Member::restore(key, log, Disk::Newest, &self.records);
+        self.minds = vec![Mind::new(member, None)];
+        self.gossip.clear();
+        self.count = self.count.is_some().then(Count::default);
+        self.bundled = None;
+        self.second.clear();
+        self.questions.clear();
+        self.packed.clear();
+        self.vote_timer = false;
+        self.to_pack = self.slot.is_some();
+        self.flush(cx);
+        self.gossip.compare(cx);
+        self.turn(cx);
         self.vote_soon(cx);
     }
     /// The disk is put back to an old copy. Half of the owners know it
@@ -688,7 +890,11 @@ impl Node {
                 .sign(&network, &bond)
                 .and_then(|sig| order.verify(&network, bond.public(), &sig))
                 .expect("a true signature");
-            cx.send(self.setup.chain, 6_000, Msg::NewKey(self.me, Box::new(change)));
+            cx.send(
+                self.setup.chain,
+                6_000,
+                Msg::NewKey(self.me, Box::new(change)),
+            );
         }
         self.catch_up(cx);
     }
@@ -702,6 +908,7 @@ impl Mind {
             latest: None,
             epoch: 0,
             next: Vec::new(),
+            before: Vec::new(),
             news: true,
         }
     }
@@ -720,13 +927,15 @@ impl Mind {
         slips: &BTreeMap<PaymentId, Arc<Paid>>,
         setup: &Setup,
         need: &mut BTreeMap<u32, BTreeSet<PaymentId>>,
-    ) {
+    ) -> u64 {
+        let mut bad = 0;
         let Some(epoch) = self.member.epoch() else {
-            return;
+            return bad;
         };
         if self.epoch != epoch {
             self.epoch = epoch;
             self.next = vec![0; setup.packers.len()];
+            self.before = vec![None; setup.packers.len()];
         }
         for (slot, next) in self.next.iter_mut().enumerate() {
             while let Some(b) = gossip.get(&Key {
@@ -735,16 +944,23 @@ impl Mind {
                 number: *next,
             }) {
                 *next += 1;
+                let before = &mut self.before[slot];
+                let Ok(vote) = verify_unsigned(b.load.vote.clone(), before.as_ref()) else {
+                    bad += 1;
+                    continue;
+                };
+                let vote = before.insert(vote);
                 // His own stream, a stream he has stopped, or a packer
                 // without a seat: nothing to do.
-                let Ok(missing) = self.member.packets(records, &b.load.vote, &b.load.packets)
-                else {
+                let Ok(missing) = self.member.packets(records, vote, &b.load.packets) else {
                     continue;
                 };
                 self.news = true;
                 for id in missing {
                     match slips.get(&id) {
-                        Some(p) if self.side.is_none() || self.side == p.side || p.side.is_none() => {
+                        Some(p)
+                            if self.side.is_none() || self.side == p.side || p.side.is_none() =>
+                        {
                             let _ = self.member.slip(records, Arc::clone(&p.slip), true, false);
                         }
                         Some(_) => {}
@@ -755,6 +971,7 @@ impl Mind {
                 }
             }
         }
+        bad
     }
 }
 
@@ -771,7 +988,9 @@ fn add(
         match counter.add(records, Arc::clone(vote), &packets) {
             Ok(_) => return Ok(()),
             Err(AddError::Stream(StreamError::Missing { packer, have })) => {
-                let mine = book.streams(vote.vote().epoch).map_or(&[][..], |s| s.packets(&packer));
+                let mine = book
+                    .streams(vote.vote().epoch)
+                    .map_or(&[][..], |s| s.packets(&packer));
                 let new = mine.get(have as usize..).unwrap_or(&[]);
                 if new.is_empty() {
                     return Err(AddError::Epoch);

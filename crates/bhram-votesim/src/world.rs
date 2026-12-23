@@ -13,9 +13,9 @@ use bhram_core::hash::tagged_hash;
 use bhram_core::{GenesisHash, Hash32, KeyPair, KeyRole, OwnerCommit};
 use bhram_vote::list::{Change, Member as Seat, MemberList};
 use bhram_vote::records::Records;
-use bhram_vote::types::{NoteKey, Payment, PaymentId, Slip, Spend};
 use bhram_vote::types::Times as VoteTimes;
-use bhram_vote::vote::{Cover, Packet, TrueVote};
+use bhram_vote::types::{NoteKey, Payment, PaymentId, Slip, Spend};
+use bhram_vote::vote::{Opening, Packet, SignedVote, VoteMsg};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -48,7 +48,8 @@ pub struct Paid {
 /// What a packer hands out: his vote, the packets it proves, and the
 /// slips nobody has yet.
 pub struct Load {
-    pub vote: Arc<TrueVote>,
+    /// Whole, or as changes since the vote of the bundle before.
+    pub vote: VoteMsg,
     pub packets: Vec<Arc<Packet>>,
     pub slips: Vec<Arc<Paid>>,
 }
@@ -62,11 +63,13 @@ pub enum Msg {
     Need(Vec<PaymentId>),
     Slips(Vec<Arc<Paid>>),
     /// To the counters of the group.
-    Vote(Arc<TrueVote>),
+    Vote(VoteMsg),
+    /// I do not have the vote yours counts from: send it whole.
+    Whole,
     /// Send me your vote (a counter: what your group says) when it covers
     /// this payment.
     Ask(PaymentId),
-    Cover(PaymentId, Box<Cover>),
+    Cover(Box<(SignedVote, Opening)>),
     /// A counter fixes what it holds: weight in this epoch's list.
     Held {
         id: PaymentId,
@@ -82,7 +85,7 @@ pub enum Msg {
     /// From the payer to the payee.
     Bill(Arc<Paid>),
     Thanks,
-    Report(Arc<TrueVote>),
+    Report(VoteMsg),
     Records(Arc<Records>),
     NewKey(u32, Box<Change>),
 }
@@ -141,7 +144,7 @@ impl Node for Machine {
     fn message(&mut self, cx: &mut Cx<'_, Msg>, from: u32, msg: Msg) {
         match self {
             Self::Member(m) => m.message(cx, from, msg),
-            Self::Payer(p) => p.message(msg),
+            Self::Payer(p) => p.message(&msg),
             Self::Payee(p) => p.message(cx, from, msg),
             Self::Chain(c) => c.message(cx, from, msg),
             Self::Off | Self::Bot(_) => {}
@@ -159,7 +162,7 @@ impl Node for Machine {
     }
 }
 
-fn payment(plan: &Plan, note: [u8; 32], salt: u8, side: Option<bool>) -> Arc<Paid> {
+pub fn payment(plan: &Plan, note: [u8; 32], salt: u8, side: Option<bool>) -> Arc<Paid> {
     let owner = OwnerCommit(tagged_hash("sim-owner", &[&note]));
     let slip = Slip::checked(
         PaymentId(Hash32(tagged_hash("sim-payment", &[&note, &[salt]]))),
@@ -178,7 +181,11 @@ fn payment(plan: &Plan, note: [u8; 32], salt: u8, side: Option<bool>) -> Arc<Pai
     .expect("a payment of one note");
     Arc::new(Paid {
         slip: Arc::new(slip),
-        bytes: if plan.private { PRIVATE_BYTES } else { PUBLIC_BYTES },
+        bytes: if plan.private {
+            PRIVATE_BYTES
+        } else {
+            PUBLIC_BYTES
+        },
         check: if plan.private { 5 * MS } else { 300 },
         side,
     })
@@ -199,7 +206,13 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
     let mut rng = Rng::new(plan.seed);
     let n = plan.members;
     let third = (n - 1) / 3;
-    let part = |percent: usize| if percent == 33 { third } else { n * percent / 100 };
+    let part = |percent: usize| {
+        if percent == 33 {
+            third
+        } else {
+            n * percent / 100
+        }
+    };
     // Who is what. The numbers of machines say nothing about it.
     let mut order: Vec<u32> = (0..n as u32).collect();
     rng.shuffle(&mut order);
@@ -218,8 +231,17 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
     packers.sort_unstable();
 
     // Everybody else may lose his disk or leave the list.
-    let mut free: Vec<u32> = honest.iter().copied().filter(|i| !packers.contains(i)).collect();
+    let mut free: Vec<u32> = honest
+        .iter()
+        .copied()
+        .filter(|i| !packers.contains(i))
+        .collect();
     let restored: Vec<u32> = free.split_off(free.len().saturating_sub(plan.restores));
+    // A restart hits anybody, also packers and counters.
+    let restarted: Vec<u32> = (honest.iter().copied())
+        .filter(|i| !restored.contains(i))
+        .take(plan.restarts)
+        .collect();
     let bond = |i: u32| {
         if restored.contains(&i) {
             bond_key(i).commit()
@@ -286,7 +308,10 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
         .collect();
     let live_lines: Vec<Line> = live.iter().map(|i| lines[*i as usize]).collect();
     let mut links = vec![Vec::new(); n + 1];
-    for (at, l) in neighbours(&live_lines, 3, 2, &mut rng).into_iter().enumerate() {
+    for (at, l) in neighbours(&live_lines, 3, 2, &mut rng)
+        .into_iter()
+        .enumerate()
+    {
         links[live[at] as usize] = l.into_iter().map(|j| live[j as usize]).collect();
     }
 
@@ -296,19 +321,20 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
         let machine = if habit == Habit::Silent {
             Machine::Off
         } else {
-            let restore = restored.iter().position(|r| *r == i).map(|at| {
-                // One after another over the middle of the run.
+            // One after another over the middle of the run.
+            let when = |all: &[u32]| {
+                let at = all.iter().position(|r| *r == i)? as u64;
                 let long = plan.seconds * SEC;
-                let at = long / 5 + long * 3 / 5 * at as u64 / restored.len() as u64;
-                at.max(2 * SEC)
-            });
+                Some((long / 5 + long * 3 / 5 * at / all.len() as u64).max(2 * SEC))
+            };
             Machine::Member(Box::new(MemberNode::new(
                 i,
                 habit,
                 Arc::clone(&setup),
                 Arc::clone(&records),
                 std::mem::take(&mut links[i as usize]),
-                restore,
+                when(&restored),
+                when(&restarted),
                 &mut rng,
             )))
         };
@@ -331,9 +357,17 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
         let payee = machines.len() as u32 + 1;
         let packers: Vec<u32> = match paid.side {
             None => {
-                let mut p = setup.packers.clone();
-                rng.shuffle(&mut p);
-                p
+                // One of each half in turn: the halves decide who packs
+                // first.
+                let (mut a, mut b): (Vec<_>, Vec<_>) =
+                    (0..setup.packers.len()).partition(|i| i % 2 == 0);
+                rng.shuffle(&mut a);
+                rng.shuffle(&mut b);
+                (0..a.len())
+                    .flat_map(|i| [a.get(i), b.get(i)])
+                    .flatten()
+                    .map(|i| setup.packers[*i])
+                    .collect()
             }
             // Each of the two goes to its own half of the packers.
             Some(side) => (setup.packers.iter().enumerate())
@@ -431,7 +465,13 @@ pub fn run(plan: &Plan, threads: usize) -> Outcome {
                 answers.resize(pair + 1, Vec::new());
                 answers[pair].push(p.paid_at.is_some());
             }
-            Machine::Member(m) => o.disk += m.written,
+            Machine::Member(m) => {
+                if habits[i] == Habit::Honest {
+                    o.disk += m.written;
+                }
+                o.wholes += m.wholes;
+                o.bad_votes += m.bad_votes;
+            }
             Machine::Chain(c) => {
                 o.records = c.made;
                 o.broken = c.broken;

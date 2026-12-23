@@ -21,7 +21,11 @@ fn main() -> ExitCode {
             _ => names.push(a),
         }
     }
-    let wanted = |p: &Plan| names.iter().any(|n| n == "all" || p.name.starts_with(n.as_str()));
+    let wanted = |p: &Plan| {
+        names
+            .iter()
+            .any(|n| n == "all" || p.name.starts_with(n.as_str()))
+    };
     match word.as_str() {
         "list" => {
             for p in all() {

@@ -183,6 +183,11 @@ impl<T> Gossip<T> {
         }
     }
 
+    /// After a restart: nothing is known but the neighbours.
+    pub fn clear(&mut self) {
+        *self = Self::new(std::mem::take(&mut self.neighbours));
+    }
+
     /// Everything before this epoch may go.
     pub fn forget(&mut self, before: u32) {
         let first = Key {
@@ -225,12 +230,7 @@ impl<T> Gossip<T> {
         }
     }
 
-    fn pass<M: From<Talk<T>>>(
-        &self,
-        cx: &mut Cx<'_, M>,
-        b: &Arc<Bundle<T>>,
-        from: Option<u32>,
-    ) {
+    fn pass<M: From<Talk<T>>>(&self, cx: &mut Cx<'_, M>, b: &Arc<Bundle<T>>, from: Option<u32>) {
         let bit = 1u64 << (usize::from(b.key.slot) % MAX_STREAMS);
         for (&n, names) in self.neighbours.iter().zip(&self.names_only) {
             if Some(n) == from {

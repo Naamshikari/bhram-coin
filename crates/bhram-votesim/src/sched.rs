@@ -10,7 +10,7 @@
 use crate::net::{delay, Cut, Line, Us, LEAST_DELAY, SEC};
 use crate::rng::Rng;
 use std::cmp::Ordering as Order;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex, PoisonError};
@@ -57,8 +57,13 @@ impl<M> Cx<'_, M> {
 
 enum What<M> {
     /// The last bit left the sender; the receiver's line comes next.
-    Arrive { bytes: usize, msg: M },
-    Deliver { msg: M },
+    Arrive {
+        bytes: usize,
+        msg: M,
+    },
+    Deliver {
+        msg: M,
+    },
     Timer(u64),
 }
 struct Event<M> {
@@ -112,6 +117,9 @@ struct Machine<N> {
     up_free: Us,
     down_free: Us,
     cpu_free: Us,
+    /// When the last message to each other machine arrives: a line keeps
+    /// the order, as TCP and QUIC do.
+    last: BTreeMap<u32, Us>,
     usage: Usage,
 }
 struct Shard<N: Node> {
@@ -168,6 +176,7 @@ impl<N: Node> World<N> {
                     up_free: 0,
                     down_free: 0,
                     cpu_free: 0,
+                    last: BTreeMap::new(),
                     usage: Usage::default(),
                 });
             }
@@ -337,6 +346,12 @@ impl<N: Node> World<N> {
                     continue;
                 }
                 let at = m.up_free + delay(&m.line, other, bytes, &mut m.rng);
+                let last = m.last.entry(to).or_default();
+                let at = at.max(*last + 1);
+                *last = at;
+                if m.last.len() > 4_096 {
+                    m.last.retain(|_, t| *t > e.at);
+                }
                 m.number += 1;
                 let shard = to as usize / self.size;
                 if out.len() <= shard {

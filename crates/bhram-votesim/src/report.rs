@@ -19,7 +19,7 @@ pub const GIVEN: [&str; 11] = [
     "Packets reach all members through about ten neighbours each. The real node may do it differently.",
     "Up to 1,000 members every payee asks every member for his vote. Above that he asks one counter for each group, throws dice and opens a sample. The engine has no sampling: the simulator throws the dice, the engine checks each opened vote and the record.",
     "The second packer of a payment waits 0.4 s for the first one, so that it does not travel twice.",
-    "Payees do not send their whole count to members afterwards (rule P4), because it is up to 3 MB for each payment.",
+    "After a restart a member has his log and the slips again from his disk, and nothing else.",
     "Private payments: only their size (293 KB) and checking time are simulated, no proofs are made. The time for making the proof on the payer's phone is not in the numbers.",
     "Computing times are assumptions for an ordinary home computer and a middle phone.",
     "All members have the same bond, except where the list changes. Silent members are known to be silent by their closed lines.",
@@ -80,6 +80,11 @@ pub struct Outcome {
     pub records: u64,
     /// Rivals that the chain saw with a quorum each.
     pub broken: u64,
+    /// Votes that came as changes of a vote the counter did not have, so
+    /// that it asked for the whole one.
+    pub wholes: u64,
+    /// Votes that members and counters refused.
+    pub bad_votes: u64,
     /// Reports that no block could take.
     pub left_out: u64,
     /// Peak memory of the simulator, all members together.
@@ -223,6 +228,8 @@ pub fn json(p: &Plan, o: &Outcome) -> String {
         ("messages_dropped", o.dropped.to_string()),
         ("records", o.records.to_string()),
         ("rivals_both_with_quorum", o.broken.to_string()),
+        ("votes_asked_whole", o.wholes.to_string()),
+        ("votes_refused", o.bad_votes.to_string()),
         ("reports_left_out", o.left_out.to_string()),
         ("simulator_memory_bytes", o.memory.to_string()),
         ("simulator_wall_ms", o.wall_ms.to_string()),
@@ -298,7 +305,10 @@ mod tests {
     #[test]
     fn percentiles_and_quotes() {
         let t = Times::new((1..=200).rev().collect());
-        assert_eq!((t.at(50), t.at(99), t.at(100)), (Some(100), Some(198), Some(200)));
+        assert_eq!(
+            (t.at(50), t.at(99), t.at(100)),
+            (Some(100), Some(198), Some(200))
+        );
         assert_eq!(Times::default().at(50), None);
         assert_eq!(quote("a\"b\\\n"), "\"a\\\"b\\\\\\u000a\"");
     }

@@ -1,7 +1,7 @@
 //! Small worlds, seconds each. The large ones are run by hand:
 //! `cargo run --release -p bhram-votesim -- run all`.
 
-use bhram_votesim::plan::Plan;
+use bhram_votesim::plan::{Plan, Trick};
 use bhram_votesim::report::json;
 use bhram_votesim::world::run;
 
@@ -18,7 +18,11 @@ fn small(members: usize) -> Plan {
 fn calm() {
     let o = run(&small(7), 2);
     assert_eq!((o.honest, o.honest_open), (50, 0));
-    assert!(o.to_final.at(50) < Some(1_500_000), "{:?}", o.to_final.at(50));
+    assert!(
+        o.to_final.at(50) < Some(1_500_000),
+        "{:?}",
+        o.to_final.at(50)
+    );
 }
 
 /// The number of cores changes nothing but the time it takes.
@@ -103,4 +107,55 @@ fn sampled() {
         2,
     );
     assert_eq!(o.honest_open, 0);
+}
+
+/// Liars attack the short form of the votes: changes of votes that never
+/// were, wrong bits, names without slips. Honest payments go on.
+#[test]
+fn tricks_with_votes() {
+    for trick in [Trick::FalseBase, Trick::WrongBits, Trick::NoSlips] {
+        let o = run(
+            &Plan {
+                sampled: true,
+                group: 10,
+                lying: 33,
+                trick,
+                doubles: 2.0,
+                epoch_ms: 5_000,
+                block_ms: 500,
+                ..small(40)
+            },
+            2,
+        );
+        assert_eq!(
+            (o.honest_open, o.doubles_both, o.broken),
+            (0, 0, 0),
+            "{trick:?}"
+        );
+        assert!(o.records >= 2, "{trick:?}: {} records", o.records);
+        match trick {
+            Trick::FalseBase => assert!(o.wholes > 0),
+            Trick::WrongBits => assert!(o.bad_votes > 0),
+            _ => assert!(o.left_out > 0),
+        }
+    }
+}
+
+/// Members, packers and counters stop in the middle and go on.
+#[test]
+fn restarts() {
+    let o = run(
+        &Plan {
+            sampled: true,
+            group: 10,
+            restarts: 10,
+            epoch_ms: 5_000,
+            block_ms: 500,
+            seconds: 20,
+            ..small(40)
+        },
+        2,
+    );
+    assert_eq!((o.honest_open, o.left_out, o.broken), (0, 0, 0));
+    assert!(o.wholes > 0);
 }

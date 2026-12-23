@@ -889,6 +889,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-votesim"
+version = "0.2.0"
+dependencies = [
+ "bhram-core",
+ "bhram-vote",
+]
+
+[[package]]
 name = "bhram-wallet"
 version = "0.2.0"
 dependencies = [

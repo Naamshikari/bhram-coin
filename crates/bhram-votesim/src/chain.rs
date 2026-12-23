@@ -8,8 +8,9 @@ use crate::world::{vote_key, Load, Msg, Setup, BOND};
 use bhram_core::{Encode, OwnerCommit};
 use bhram_vote::list::{Change, Member as Seat};
 use bhram_vote::records::{CloseError, Judged, Orders, Records, Report};
+use bhram_vote::sim::verify_unsigned;
 use bhram_vote::streams::Streams;
-use bhram_vote::types::{PaymentId, Slip};
+use bhram_vote::types::{NoteKey, PaymentId, Slip};
 use bhram_vote::vote::TrueVote;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,6 +28,8 @@ pub struct Chain {
     /// For each epoch, the reports by member.
     reports: BTreeMap<u64, BTreeMap<OwnerCommit, Arc<TrueVote>>>,
     closing: bool,
+    /// Tries to make this record that lacked something.
+    tries: u32,
     /// Bond and key number of each member.
     bonds: Vec<OwnerCommit>,
     keys: Vec<u32>,
@@ -58,6 +61,7 @@ impl Chain {
             slips: BTreeMap::new(),
             reports: BTreeMap::new(),
             closing: false,
+            tries: 0,
             free,
             away: Vec::new(),
             new_keys: Vec::new(),
@@ -93,8 +97,14 @@ impl Chain {
                 }
             }
             Msg::Report(v) => {
+                let Ok(v) = verify_unsigned(v, None).map(Arc::new) else {
+                    return;
+                };
                 let e = v.vote().epoch;
-                self.reports.entry(e).or_default().insert(v.vote().member, v);
+                self.reports
+                    .entry(e)
+                    .or_default()
+                    .insert(v.vote().member, v);
                 self.close_soon(cx);
             }
             Msg::NewKey(machine, c) => self.new_keys.push((machine, *c)),
@@ -135,7 +145,15 @@ impl Chain {
                     self.left_out += 1;
                     reports.retain(|r| r.member() != member);
                 }
+                // Named by a report, and nobody can get it: after a while
+                // the block goes without these reports.
+                Err(CloseError::Missing(id)) if self.tries >= 5 => {
+                    let before = reports.len();
+                    reports.retain(|r| !r.echoed().contains(&id));
+                    self.left_out += (before - reports.len()) as u64;
+                }
                 Err(CloseError::NoQuorum | CloseError::Missing(_)) => {
+                    self.tries += 1;
                     // Something is still on its way.
                     self.undo(&orders.changes);
                     self.closing = true;
@@ -149,6 +167,7 @@ impl Chain {
         let mut next = Records::clone(&self.records);
         let record = next.apply(closing).expect("planned on these records");
         self.made += 1;
+        self.tries = 0;
         self.broken += record.broken.len() as u64;
         self.new_keys.clear();
         self.records = Arc::new(next);
@@ -156,14 +175,21 @@ impl Chain {
         self.gossip.forget(e as u32 + 1);
         let records = &self.records;
         self.slips.retain(|id, _| !records.is_spent_by(id));
-        // A phone needs the marks of its own notes with their paths.
-        self.publish(cx, bytes, 2_000);
+        // A phone gets the proof for its own note, and the signatures under
+        // the block, which are assumed.
+        let proof = self.records.prove(e, &NoteKey::default());
+        let phone = 2_000 + proof.map_or(0, |p| p.to_bytes().len());
+        self.publish(cx, bytes, phone);
         self.close_soon(cx);
     }
     fn publish(&self, cx: &mut Cx<'_, Msg>, member: usize, phone: usize) {
         for i in 0..cx.machines() {
             if i != cx.me {
-                let bytes = if i < self.setup.members() { member } else { phone };
+                let bytes = if i < self.setup.members() {
+                    member
+                } else {
+                    phone
+                };
                 cx.send(i, bytes, Msg::Records(Arc::clone(&self.records)));
             }
         }
@@ -173,16 +199,20 @@ impl Chain {
         let mut streams = Streams::new(epoch);
         for slot in 0..self.setup.packers.len() {
             let mut number = 0;
+            let mut before = None;
             while let Some(b) = self.gossip.get(&crate::gossip::Key {
                 epoch: epoch as u32,
                 slot: slot as u8,
                 number,
             }) {
-                let v = &b.load.vote;
-                if let Some(h) = v.head(&v.vote().member) {
-                    let _ = streams.learn(v, h, &b.load.packets);
-                }
                 number += 1;
+                let Ok(v) = verify_unsigned(b.load.vote.clone(), before.as_ref()) else {
+                    continue;
+                };
+                if let Some(h) = v.head(&v.vote().member) {
+                    let _ = streams.learn(&v, h, &b.load.packets);
+                }
+                before = Some(v);
             }
         }
         streams

@@ -2,6 +2,19 @@
 
 use crate::net::{Cut, SEC};
 
+/// What lying members do besides keeping two books.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trick {
+    None,
+    /// Votes sent as changes since a vote that never was.
+    FalseBase,
+    /// Bits that do not fit the signed root, and the two books in turn
+    /// to the same counter, which takes back what was said.
+    WrongBits,
+    /// As packers: names of payments whose slips nobody ever gets.
+    NoSlips,
+}
+
 /// Everything that decides a run. The same plan gives the same result,
 /// on any computer and any number of cores.
 #[derive(Debug, Clone)]
@@ -47,6 +60,10 @@ pub struct Plan {
     pub cut: Option<Cut>,
     /// Members whose disk is set back to an old copy, one after another.
     pub restores: usize,
+    /// Members that stop for two seconds and go on with the same disk and
+    /// an empty memory.
+    pub restarts: usize,
+    pub trick: Trick,
     /// Members that leave, join or change weight in every epoch.
     pub changes: usize,
 }
@@ -83,6 +100,8 @@ impl Plan {
             slow: 0,
             cut: None,
             restores: 0,
+            restarts: 0,
+            trick: Trick::None,
             changes: 0,
         }
     }
@@ -201,6 +220,47 @@ pub fn all() -> Vec<Plan> {
             }
             .epochs(20_000, 150)
             .titled("A tenth of the members put back an old disk"),
+        );
+    }
+    for n in [100, 1_000] {
+        for (trick, name, title) in [
+            (
+                Trick::FalseBase,
+                "falsebase",
+                "A third sends changes of votes that never were",
+            ),
+            (
+                Trick::WrongBits,
+                "wrongbits",
+                "A third sends wrong bits and takes votes back",
+            ),
+            (
+                Trick::NoSlips,
+                "noslips",
+                "A third packs payments that nobody can get",
+            ),
+        ] {
+            out.push(
+                Plan {
+                    lying: 33,
+                    trick,
+                    doubles: 2.0,
+                    sampled: true,
+                    vote_ms: 200,
+                    ..Plan::calm(&format!("{name}-{n}"), n)
+                }
+                .titled(title),
+            );
+        }
+        out.push(
+            Plan {
+                restarts: n / 5,
+                sampled: true,
+                vote_ms: 200,
+                ..Plan::calm(&format!("restarts-{n}"), n)
+            }
+            .epochs(20_000, 60)
+            .titled("A fifth of the members restarts"),
         );
     }
     out.push(
