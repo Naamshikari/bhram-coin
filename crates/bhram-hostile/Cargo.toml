@@ -1,0 +1,12 @@
+[package]
+name = "bhram-hostile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Test tool only: damages valid bytes and watches whoever reads them (no panic, bounded memory and time, one encoding)"
+
+# No dependencies, so that every crate can use it in its tests. It has one
+# `unsafe impl`, the allocator that counts; no product crate links this.
+[dependencies]
