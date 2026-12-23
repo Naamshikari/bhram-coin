@@ -513,7 +513,8 @@ impl BaseAir<F> for TapHalf {
 }
 impl Circuit for TapHalf {
     /// A short table: less work before the queries and four queries more
-    /// make it twice as fast and no weaker (docs/TAP-PROOF.md, (4)).
+    /// make it twice as fast. By the bound of 2020 it is no weaker than the
+    /// first half; by unique decoding alone it is (PRIVATE-SPEC.md, 12.4).
     const PARAMS: Params = Params {
         tag: "pool-tap-half-v2",
         log_rows: tap::LOG_ROWS,

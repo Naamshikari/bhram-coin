@@ -681,10 +681,11 @@ The same arithmetic as in PRIVATE-POOL.md, Strength, for the smaller table and t
 |---|---|---|---|
 | bound of 2020 (BCIKS20, Theorem 8.3, m = 3): batching / each fold / queries | 106.4 / 107.2 / 102.0 | 106.4 / 107.2 / 102.0 | 114.5 / 115.2 / 103.1 |
 | **the same, together** | **101.8** | **101.8** | **103.1** |
+| the same with the best m | 101.9 (m = 4) | 101.9 (m = 4) | 106.2 (m = 5) |
 | up to the Johnson bound, by Plonky3's calculator | 109 | 109 | 111 |
 | unique decoding only: `queries * log2(2 / (1 + 1/32)) + work` | 54.4 | 54.4 | **50.2** |
 
-By the bound the pool relies on, B is a little stronger than A. **By unique decoding alone B is 4.2 bits weaker** than A and than the old proof: four queries more (3.8 bits) do not make up for 8 bits less work. Neither figure of that line is a claim of security for any of the three proofs; it is what would be left if the bound of 2020 were wrong. The two halves of one payment together: 101.3 bits, 50.1 by unique decoding.
+The standard for these notes is at least 100 bits by the bound of 2020, and A and B both meet it. By that bound B is a little stronger than A. **By unique decoding alone B is 4.2 bits weaker** than A and than the old proof: four queries more (3.8 bits) do not make up for 8 bits less work. Neither figure of that line is a claim of security for any of the three proofs; it is what would be left if the bound of 2020 were wrong. The two halves of one payment together: 101.3 bits (m = 3), 50.1 by unique decoding. A second, independent count (VERIFY2-QUESTIONS.md, Strength, branch `verify-selfname`) finds the same terms; it gives the weakest single term at the best m, 103.8 for A and 107.4 for B, where this table adds the failures of all terms.
 
 ### 12.5 Trace for paid checking
 

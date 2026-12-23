@@ -439,9 +439,7 @@ fn slips_and_circuit_hash_alike() {
 #[cfg(not(debug_assertions))] // The library checks the trace itself in debug builds.
 mod proofs {
     use super::*;
-    use bhram_private::proof::{
-        prove_circuit, security, security_2020, Params, Proof, Reason,
-    };
+    use bhram_private::proof::{prove_circuit, security, security_2020, Params, Proof, Reason};
     use serde_json::{json, Value};
     use std::path::PathBuf;
     use std::sync::OnceLock;
