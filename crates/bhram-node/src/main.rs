@@ -314,7 +314,19 @@ struct Card {
     owner: String,
 }
 
+/// The node's keys are in this memory: no copy of it on the disk after a crash, and
+/// on Linux none that another program of the same person asks for.
+#[cfg(unix)]
+fn keep_memory_here() {
+    use rustix::process::{setrlimit, Resource, Rlimit};
+    let _ = setrlimit(Resource::Core, Rlimit { current: Some(0), maximum: Some(0) });
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+}
+
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    keep_memory_here();
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
