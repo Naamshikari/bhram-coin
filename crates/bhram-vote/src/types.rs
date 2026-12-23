@@ -27,9 +27,9 @@ pub const PAYMENT_EPOCHS: u64 = DAY_MS / EPOCH_MS;
 
 pub const MAX_NOTES: usize = 64;
 pub const MAX_OUTPUTS: usize = 64;
-/// Members in one list. [`bhram_core::params::MAX_VALIDATORS`] is lower
-/// today; votes are counted one by one up to here.
-pub const MAX_MEMBERS: usize = 1_000;
+/// Members in one list. Votes are counted one by one; the counting by
+/// dice for large lists is not part of this crate yet.
+pub const MAX_MEMBERS: usize = 10_000;
 
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
