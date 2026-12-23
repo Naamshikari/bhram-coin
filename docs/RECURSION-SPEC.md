@@ -19,12 +19,15 @@ Labels: integers little-endian; `||` concatenation.
 
 ## 3. Trees and transcript
 
-- `leaf(salt, words) = BLAKE3(0x00 || salt (32 bytes) || words, 8 bytes each)`; `node(l, r) = BLAKE3(0x01 || l || r)`. Plain BLAKE3, 32-byte output.
+All hashing is plain BLAKE3 (32-byte output) of whole 64-bit words (8 bytes LE each), at most 128 words (one chunk) per call, so that a circuit runs it as a chain of compressions.
+
+- `leaf(salt, column) = BLAKE3(salt (4 words) || column)`; `node(l, r) = BLAKE3(l || r)`. A node hashes exactly 8 words; columns never have 4 words, so a leaf never does.
 - An opening of a tree of depth D at distinct ascending indices I comes with siblings. Checking goes level by level from the leaves: walk the present nodes in ascending order; if the node's sibling is the next present node, pair them; otherwise take the next unused sibling digest. Parents go up as the next level's present nodes. Every sibling must be used exactly once, and the last node must equal the root.
-- Transcript: a running BLAKE3 hash (plain, unkeyed). `absorb(label, bytes)` = update with `label (1 byte) || len (u64) || bytes`. Start: `absorb('D', domain)`, `absorb('S', statement)`.
-- A challenge reads n bytes from the extendable output of the hash so far and then `absorb('C', those n bytes)`. An element of F takes 24 bytes (three words). An index below 2^b takes 8 bytes as a u64, masked to its low b bits.
-- Grinding by g bits: the nonce is valid if the first 8 bytes of `BLAKE3(state so far || 'W' || nonce u64)` (a copy of the running hash, updated with these 9 bytes) read as a u64 have at least g trailing zero bits. Then `absorb('W', nonce)`. A prover takes the smallest such nonce; a verifier accepts any valid one.
-- Elements of F are absorbed as their words; a vector of them as one absorb of all words.
+- `pad(bytes)` = one word with the byte length, then the bytes zero-padded to whole words. The transcript starts with the state `s = BLAKE3(pad(domain) || pad(statement))` (4 words).
+- `tag(label, n) = label | n << 8`. Absorbing n words: `s = BLAKE3(s || tag(label, n) || words)`; more than 123 words go in consecutive pieces of 123 (the last shorter), each absorbed so; zero words is one absorb with n = 0.
+- Squeeze: `s = BLAKE3(s || tag('C', 0))`. A challenge in F is `(s0, s1, s2)` of a fresh squeeze. Indices: one squeeze gives four, s0 to s3 in order, each masked to its low bits; an absorb or a challenge in F discards the unused ones.
+- Grinding by g bits: a nonce is valid if word 0 of `BLAKE3(s || tag('W', 1) || nonce)` has at least g trailing zero bits; then absorb `('W', [nonce])`. A prover takes the smallest; a verifier accepts any valid one.
+- A digest or root is absorbed as its 4 words; elements of F as their 3 words each, a vector of them in one absorb.
 
 ## 4. Commitment and linear claims (draft)
 
@@ -38,7 +41,7 @@ Proof of `<W, T> = claim`:
 1. Level 0 table: row i holds `T[i 2^{m_0} + j]`. Each row is encoded at rate 2^-r_0; column x holds the rows' values at x (one word each); its leaf has a 32-byte salt. Absorb the root `('R', root)`.
 2. For each level l:
    1. kappa_l sum rounds (absorb `('r', e0 || e2)`, then th).
-   2. If l is not the last: the folded row f is cut into 2^{kappa_{l+1}} rows; each is encoded per word of F (component e of row i is K row 3i + e), committed, and the root absorbed `('R', root)`. If l is last: absorb `('f', f)` (the row in the clear).
+   2. (Shapes allow columns of at most 124 words, never 4.) If l is not the last: the folded row f is cut into 2^{kappa_{l+1}} rows; each is encoded per word of F (component e of row i is K row 3i + e), committed, and the root absorbed `('R', root)`. If l is last: absorb `('f', f)` (the row in the clear).
    3. Grind g_l bits.
    4. t_l indices below 2^{m_l + r_l} (duplicates allowed). Open the distinct ones, ascending.
    5. For each query x, in query order, the folded column `V = sum_i eq(th, i) U_i(x)`, with eq over this level's challenges (the first fixed the top bit of i).

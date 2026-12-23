@@ -7,10 +7,13 @@ use crate::merkle::Digest;
 use crate::pcs::{self, Shape, Term};
 use crate::transcript::Transcript;
 
-/// 2^log_blocks blocks of 256 words; the glue acts on the same 2^(log_blocks + 8) words. Word 0 is the
-/// constant 1 and words 1..=public are public (they lie in block 0's free words, so public <= 7).
+/// A table of 2^log_len words. Its first 2^log_blocks blocks of 256 words are the *hash region*, where
+/// every block satisfies the triple; the rest holds words that only the glue uses. The glue acts on the
+/// whole table. Word 0 is the constant 1 and words 1..=public are public (they lie in block 0's free
+/// words, so public <= 7).
 pub struct Circuit<'a> {
     pub log_blocks: u32,
+    pub log_len: u32,
     pub triple: &'a Triple,
     pub glue: Glue,
 }
@@ -34,15 +37,21 @@ pub enum Refused {
 
 impl Circuit<'_> {
     fn log_len(&self) -> u32 {
-        self.log_blocks + 8
+        self.log_len
+    }
+    fn hash_words(&self) -> usize {
+        1 << (self.log_blocks + 8)
     }
     fn fits(&self, shape: &Shape) -> bool {
-        shape.log_len == self.log_len() && self.glue.log_len == self.log_len() && self.glue.public <= 7
+        shape.log_len == self.log_len
+            && self.glue.log_len == self.log_len
+            && self.log_blocks + 8 <= self.log_len
+            && self.glue.public <= 7
     }
     pub fn satisfied(&self, z: &[K]) -> bool {
-        z.len() == 1 << self.log_len()
+        z.len() == 1 << self.log_len
             && self.glue.satisfied(z)
-            && z.chunks(256).all(|b| self.triple.holds(&b.iter().map(|k| k.0).collect::<Vec<_>>()))
+            && z[..self.hash_words()].chunks(256).all(|b| self.triple.holds(&b.iter().map(|k| k.0).collect::<Vec<_>>()))
     }
 }
 
@@ -64,6 +73,10 @@ fn combine(
     let mut terms = front::public_terms_of(m, publics.len(), mu);
     for mut t in bits.terms {
         t.coef = t.coef * lambda;
+        // zero outside the hash region: the variables above it must be 0
+        while t.factors.len() < m as usize {
+            t.factors.push((F::ONE, F::ONE));
+        }
         terms.push(t);
     }
     (value, terms)
@@ -77,7 +90,7 @@ pub fn prove(c: &Circuit, shape: &Shape, z: Vec<K>, t: &mut Transcript, seed: &D
     t.absorb(b'R', &root);
     let (zero, opened, rho) = front::zero_prove(&c.glue, &z, t);
     let alpha = t.challenge_f();
-    let (bp, bc) = bits::prove(c.triple, &z, t);
+    let (bp, bc) = bits::prove(c.triple, &z[..c.hash_words()], t);
     let mu = t.challenge_f();
     let lambda = t.challenge_f();
     let lin = opened[0] + alpha * opened[1] + alpha * alpha * opened[2];
@@ -163,7 +176,7 @@ mod tests {
     fn two_chained_compressions_are_proved_and_lies_are_refused() {
         let msg: [u32; 16] = std::array::from_fn(|i| 0x1111_1111u32.wrapping_mul(i as u32 + 3));
         let (z, glue) = chain(msg);
-        let c = Circuit { log_blocks: 2, triple: block::triple(), glue };
+        let c = Circuit { log_blocks: 2, log_len: 10, triple: block::triple(), glue };
         assert!(c.satisfied(&z));
         let pubs = [z[1]];
         let p = prove(&c, &shape(), z.clone(), &mut Transcript::new("chain", b""), &[3; 32]);
@@ -181,11 +194,11 @@ mod tests {
     fn a_wrong_witness_is_not_satisfied() {
         let msg = [7u32; 16];
         let (mut z, glue) = chain(msg);
-        let c = Circuit { log_blocks: 2, triple: block::triple(), glue };
+        let c = Circuit { log_blocks: 2, log_len: 10, triple: block::triple(), glue };
         z[256 + 100].0 ^= 1;
         assert!(!c.satisfied(&z));
         let (mut z, glue) = chain(msg);
-        let c = Circuit { log_blocks: 2, triple: block::triple(), glue };
+        let c = Circuit { log_blocks: 2, log_len: 10, triple: block::triple(), glue };
         z[1].0 ^= 1;
         assert!(!c.satisfied(&z));
     }

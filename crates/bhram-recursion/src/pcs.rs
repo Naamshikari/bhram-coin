@@ -42,6 +42,11 @@ impl Shape {
             && self.levels.iter().all(|v| v.kappa >= 1 && v.log_inv_rate >= 1 && v.queries >= 1 && v.grind < 64)
             && self.levels.iter().map(|v| v.kappa).sum::<u32>() <= self.log_len
             && (0..self.levels.len()).all(|l| self.left(l) + self.levels[l].log_inv_rate <= 40)
+            // a column with its salt fits one chunk of BLAKE3 (128 words), and never has 4 words
+            && (0..self.levels.len()).all(|l| {
+                let w = (if l == 0 { 1 } else { 3 }) << self.levels[l].kappa;
+                w + 4 <= 128 && w != 4
+            })
     }
     /// log2 of the error of every round, by unique decoding (docs/RECURSION-SPEC.md, section 6).
     pub fn rounds(&self) -> Vec<(String, f64)> {

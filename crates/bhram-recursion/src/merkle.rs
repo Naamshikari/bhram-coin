@@ -1,14 +1,14 @@
 //! Merkle trees over the columns of an encoded table, with BLAKE3.
 //!
-//! Plain BLAKE3 calls with a one-byte domain at the front, so that a leaf can never pass for a node
-//! (rule from the note's hash-modes page: fixed keys or plain calls, never data in the key):
-//! leaf = BLAKE3(0x00 || salt (32 bytes) || the column's words, 8 bytes LE each), node = BLAKE3(0x01 || l || r).
+//! Plain BLAKE3 calls on whole words, so that circuits can run them by compressions: leaf =
+//! BLAKE3(salt (32 bytes) || the column's words, 8 bytes LE each), node = BLAKE3(l || r). A node hashes 64
+//! bytes and a leaf never does, since columns never have 4 words ([`crate::pcs::Shape::valid`]).
 //! The salt hides an unopened column; it is part of the opening.
 pub type Digest = [u8; 32];
 
 pub fn leaf(salt: &Digest, column: &[u64]) -> Digest {
+    assert!(column.len() != 4);
     let mut h = blake3::Hasher::new();
-    h.update(&[0]);
     h.update(salt);
     for w in column {
         h.update(&w.to_le_bytes());
@@ -18,7 +18,6 @@ pub fn leaf(salt: &Digest, column: &[u64]) -> Digest {
 
 pub fn node(l: &Digest, r: &Digest) -> Digest {
     let mut h = blake3::Hasher::new();
-    h.update(&[1]);
     h.update(l);
     h.update(r);
     *h.finalize().as_bytes()
@@ -102,7 +101,7 @@ mod tests {
 
     #[test]
     fn openings_verify_and_damage_is_refused() {
-        let leaves: Vec<Digest> = (0..64u64).map(|i| leaf(&[i as u8; 32], &[i, i * 3])).collect();
+        let leaves: Vec<Digest> = (0..64u64).map(|i| leaf(&[i as u8; 32], &[i, i * 3, 1, 2, 3])).collect();
         let t = Tree::new(leaves.clone());
         for at in [vec![0], vec![5, 6, 7], vec![1, 2, 40, 63], (0..64).collect()] {
             let sib = t.open(&at);
@@ -124,7 +123,7 @@ mod tests {
         }
         assert!(!verify(&t.root(), 6, &[(64, leaves[0])], &[]));
         assert!(!verify(&t.root(), 6, &[(3, leaves[3]), (3, leaves[3])], &t.open(&[3])));
-        // a node is never a leaf: their domains differ
-        assert_ne!(leaf(&[0; 32], &[]), node(&[0; 32], &[0; 32]));
+        // a node hashes 64 bytes, a leaf never
+        assert_ne!(leaf(&[0; 32], &[0; 3]), node(&[0; 32], &[0; 32]));
     }
 }

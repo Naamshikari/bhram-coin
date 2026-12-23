@@ -17,6 +17,7 @@ pub mod circuit;
 pub mod fast;
 pub mod field;
 pub mod front;
+pub mod gadget;
 pub mod merkle;
 pub mod pcs;
 pub mod transcript;
