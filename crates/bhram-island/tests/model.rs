@@ -19,10 +19,10 @@
 //! is counted through the claims.
 use stateright::{Checker, HasDiscoveries, Model, Property};
 
-/// The note is worth 6 units, so that shares of 2 and 3 are whole.
+/// The note is worth 6 units.
 const VALUE: u8 = 6;
 const BOND: u8 = 5 * VALUE;
-const PENALTY: u8 = 4 * VALUE;
+const PENALTY: u8 = VALUE;
 const SPENDS: usize = 3;
 
 #[derive(Clone, Debug)]
@@ -177,6 +177,7 @@ impl Island {
             pot -= PENALTY;
         }
         if !losers.is_empty() {
+            // `Params::share` of up to five payees is the whole note.
             let share = (pot / losers.len() as u8).min(VALUE);
             for s in &losers {
                 st.paid[*s] += share;
@@ -441,20 +442,15 @@ impl Model for Island {
             Property::always("the honest payer is never fined", |m: &Self, s: &State| {
                 !m.0.honest_payer || s.fines == 0
             }),
-            Property::always("two payments: both payees whole", |_: &Self, s: &State| {
+            Property::always("every payee is whole", |_: &Self, s: &State| {
                 let all = s.claims | s.certified.map_or(0, |c| 1 << c);
-                !s.closed
-                    || all.count_ones() != 2
-                    || (0..SPENDS).all(|i| all >> i & 1 == 0 || s.paid[i] == VALUE)
+                !s.closed || (0..SPENDS).all(|i| all >> i & 1 == 0 || s.paid[i] == VALUE)
             }),
-            // Found by the checker: a cheat who fetches the note back with
-            // a certificate leaves two shops to share one part of the bond.
-            Property::always("three payments: at least half", |_: &Self, s: &State| {
-                let all = s.claims | s.certified.map_or(0, |c| 1 << c);
-                !s.closed || (0..SPENDS).all(|i| all >> i & 1 == 0 || 2 * s.paid[i] >= VALUE)
-            }),
-            Property::sometimes("three payments: somebody loses", |_: &Self, s: &State| {
-                s.closed && s.claims == 3 && s.certified == Some(2) && s.paid[0] < VALUE
+            // The case the checker found with a penalty of four notes: a cheat
+            // fetches the note back with a certificate, and two shops had to
+            // share one part of the bond.
+            Property::sometimes("three payments: all whole", |_: &Self, s: &State| {
+                s.closed && s.claims == 3 && s.certified == Some(2) && s.paid == [VALUE; SPENDS]
             }),
             Property::always(
                 "a copy never pays with one's own friend",

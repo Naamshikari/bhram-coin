@@ -746,3 +746,92 @@ fn the_flagged_wallet_gets_no_compensation() {
     assert_eq!(w.balance(&a.owner) + w.balance(&second.id()), 0);
     assert_eq!(w.host.insurance, bhr(150).micro() - share);
 }
+
+/// Before 22 Dec 2026 a cheat could pay with any number of notes, let the
+/// emergency lock come before his payees were online, and have every value
+/// and every bond back: goods for nothing. Now the payees are paid.
+#[test]
+fn the_lock_takes_nothing_from_a_payee() {
+    let mut w = world();
+    let a = ready(&mut w, 1, false, 125 * 4);
+    w.fund(&a.owner, bhr(25 * 4));
+    let shop = ready(&mut w, 2, false, 1);
+    w.wait(7 * DAY);
+    let mut shown = Vec::new();
+    for i in 0..4 {
+        let n = w.issue(&a, LotKind::Note, bhr(25), i).unwrap();
+        let start = chain_of(&n, &[], &[]);
+        let now = w.host.time_ms;
+        shown.push((n.id, steal_sign(&a, &start, &n, &n, i, shop.id(), i, now), n));
+    }
+    w.host.locked = true;
+    w.wait(20 * HOUR);
+    for (id, hop, n) in &shown[..3] {
+        let at = chain_of(n, std::slice::from_ref(hop), &[]);
+        let signed = claim_sign(&shop, &at, id);
+        assert!(w.redeem(id, std::slice::from_ref(hop), Some(signed)).is_err());
+        w.redeem(id, std::slice::from_ref(hop), None).unwrap();
+    }
+    w.wait(2 * DAY);
+    // To the wallet of the shop's phone, whose backup key counts.
+    assert_eq!(w.balance(&shop.owner), bhr(75).micro());
+    // The one that nobody showed in its time, and the bonds, are back.
+    assert_eq!(free(&w, &a), bhr(500 + 25).micro());
+    assert!(!w.flagged(&a.owner));
+}
+
+/// Two receivers of one note under the lock. A proof of a copy counts no
+/// more, but the issuer does not get his money back either: `k` copies cost
+/// him note and bond as before, only that they wait for the next release.
+#[test]
+fn copies_shown_under_the_lock_bring_the_issuer_nothing() {
+    for before in [false, true] {
+        let mut w = world();
+        let a = ready(&mut w, 1, true, 300);
+        w.fund(&a.owner, bhr(100));
+        let (b, c) = (Phone::new(2, false), Phone::new(3, false));
+        w.wait(7 * DAY);
+        let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+        let now = w.host.time_ms;
+        let start = chain_of(&n, &[], &[]);
+        let x = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+        let y = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
+        w.host.locked = !before;
+        w.redeem(&n.id, std::slice::from_ref(&x), None).unwrap();
+        w.host.locked = true;
+        w.redeem(&n.id, std::slice::from_ref(&y), None).unwrap();
+        let known = w.redeem(&n.id, std::slice::from_ref(&y), None);
+        assert_eq!(known, Err(Error::Rule("nothing new")));
+        w.wait(5 * DAY);
+        // Who was shown before the lock is sure and is paid.
+        let sure = if before { bhr(100).micro() } else { 0 };
+        assert_eq!((w.balance(&b.id()), w.balance(&c.id())), (sure, 0));
+        assert_eq!(free(&w, &a), 0, "neither value nor bond is back");
+        assert_eq!(w.host.bucket, bhr(400).micro() - sure);
+        assert!(!w.flagged(&a.owner), "no sentence on signatures that may be forged");
+        assert!(module::lot_state(&w.host, &n.id).unwrap().unwrap().doubt);
+    }
+}
+
+/// Paid before the lock, a second receiver appears after it: the bond stays.
+#[test]
+fn a_second_receiver_under_the_lock_holds_the_bond() {
+    let mut w = world();
+    let a = ready(&mut w, 1, true, 300);
+    w.fund(&a.owner, bhr(100));
+    let (b, c) = (Phone::new(2, false), Phone::new(3, false));
+    w.wait(7 * DAY);
+    let n = w.issue(&a, LotKind::Note, bhr(100), 1).unwrap();
+    let now = w.host.time_ms;
+    let start = chain_of(&n, &[], &[]);
+    let x = steal_sign(&a, &start, &n, &n, 1, b.id(), 1, now);
+    let y = steal_sign(&a, &start, &n, &n, 1, c.id(), 2, now);
+    let at = chain_of(&n, std::slice::from_ref(&x), &[]);
+    w.redeem(&n.id, &[x], Some(claim_sign(&b, &at, &n.id))).unwrap();
+    w.wait(7 * HOUR);
+    assert_eq!(w.balance(&b.owner), bhr(100).micro());
+    w.host.locked = true;
+    w.redeem(&n.id, &[y], None).unwrap();
+    w.wait(5 * DAY);
+    assert_eq!((free(&w, &a), w.host.bucket), (0, bhr(300).micro()));
+}

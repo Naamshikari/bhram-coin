@@ -52,7 +52,8 @@ params! {
     fresh_ms,
 
     // --- same as bhram-offline ---
-    /// Part of the bond never paid to anybody who says he was harmed.
+    /// Part of the bond never paid to anybody who says he was harmed, in
+    /// notes. The rest is the harmed people's, see [`Params::share`].
     penalty_ratio,
     min_note,
     /// Insurance takes fines up to this balance; the rest is burned.
@@ -60,7 +61,9 @@ params! {
 
     // --- proposals ---
     min_keeper_bond,
-    /// The island cap is at most this many times one keeper's bond.
+    /// The island cap is at most this many times one keeper's bond. Two
+    /// finals for one note take three cheating keepers, so three bonds are
+    /// lost; what they can gain by it is at most the cap.
     cap_ratio,
     /// Longest time to pay (t1).
     max_spend_ms,
@@ -82,17 +85,25 @@ impl Params {
         bonded_ms: 30 * MINUTE,
         wallet_age_ms: 7 * DAY,
         fresh_ms: 24 * HOUR,
-        penalty_ratio: 4,
+        penalty_ratio: 1,
         min_note: MICRO_PER_BHRAM,
         insurance_cap: 100_000 * MICRO_PER_BHRAM,
         min_keeper_bond: 100 * MICRO_PER_BHRAM,
-        cap_ratio: 3,
+        cap_ratio: 2,
         max_spend_ms: 7 * DAY,
         claim_ms: 3 * DAY,
         evidence_ms: 7 * DAY,
         max_fee_ppm: 5_000,
-        keeper_penalty_permille: 500,
+        // The other two thirds of three bonds are the whole cap.
+        keeper_penalty_permille: 333,
     };
+    /// What each of `claims` payees of one note gets at most, the one with
+    /// the certificate counted. The rule and its reason are those of
+    /// `bhram_offline::Params::share`: names of the payer's own among the
+    /// payees never turn a loss into a gain.
+    pub fn share(&self, value: u64, claims: u64) -> u64 {
+        value / claims.saturating_sub(self.bond_ratio).saturating_add(1)
+    }
     /// Longest life of a note, from locking to closing.
     pub fn max_life_ms(&self) -> u64 {
         self.max_spend_ms.saturating_add(self.claim_ms)

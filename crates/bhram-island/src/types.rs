@@ -65,6 +65,10 @@ pub struct Lock {
     pub owner: OwnerCommit,
     /// Key that pays it, once.
     pub spend_key: OwnerCommit,
+    /// Hash of a secret that every payment shows. Under the emergency lock
+    /// it stands for the signature: whoever breaks signatures still does
+    /// not know it before the note is paid.
+    pub seal: Hash32,
     pub value: Amount,
     /// Zero: this note has no fallback.
     pub bond: Amount,
@@ -76,7 +80,7 @@ pub struct Lock {
     /// t2: the payee must be online before.
     pub claim_until_ms: u64,
 }
-codec!(Lock, 512, { id, island, roster, owner, spend_key, value, bond, locked_ms,
+codec!(Lock, 512, { id, island, roster, owner, spend_key, seal, value, bond, locked_ms,
     bonded_until_ms, spend_until_ms, claim_until_ms });
 
 /// Seven keepers. A replacement makes a new roster; old notes keep theirs.
@@ -147,10 +151,16 @@ impl Request {
 pub struct Spend {
     pub lock: Hash32,
     pub challenge: Hash32,
+    /// The secret under [`Lock::seal`].
+    pub opening: Hash32,
     pub keys: PublicKeys,
     pub sig: HybridSig,
 }
-codec!(Spend, 64 + PublicKeys::MAX_BYTES + HybridSig::WALLET_BYTES, { lock, challenge, keys, sig });
+codec!(Spend, 96 + PublicKeys::MAX_BYTES + HybridSig::WALLET_BYTES, { lock, challenge, opening, keys, sig });
+/// What goes on chain for a secret.
+pub fn seal_of(opening: &Hash32) -> Hash32 {
+    Hash32(tagged_hash("island/seal", &[&opening.0]))
+}
 impl Spend {
     fn digest(genesis: &GenesisHash, lock: &Hash32, challenge: &Hash32) -> [u8; 32] {
         tagged_hash("island/spend", &[&genesis.0, &lock.0, &challenge.0])
@@ -161,10 +171,12 @@ impl Spend {
         genesis: &GenesisHash,
         lock: Hash32,
         challenge: Hash32,
+        opening: Hash32,
     ) -> Result<Self> {
         Ok(Self {
             lock,
             challenge,
+            opening,
             keys: key.keys().clone(),
             sig: key.sign_digest(&Self::digest(genesis, &lock, &challenge))?,
         })
@@ -176,6 +188,10 @@ impl Spend {
             "signed by someone else",
         )?;
         ensure(self.keys.role() == KeyRole::Wallet, "not a wallet key")?;
+        ensure(
+            seal_of(&self.opening) == lock.seal,
+            "the secret of the note is wrong",
+        )?;
         let d = Self::digest(genesis, &self.lock, &self.challenge);
         ensure(
             check.check(&self.keys, &d, &self.sig),
@@ -197,14 +213,16 @@ pub fn is_keeper(keys: &PublicKeys) -> bool {
 pub struct ShortSpend {
     pub lock: Hash32,
     pub challenge: Hash32,
+    pub opening: Hash32,
     pub sig: HybridSig,
 }
-codec!(ShortSpend, 64 + HybridSig::WALLET_BYTES, { lock, challenge, sig });
+codec!(ShortSpend, 96 + HybridSig::WALLET_BYTES, { lock, challenge, opening, sig });
 impl From<&Spend> for ShortSpend {
     fn from(s: &Spend) -> Self {
         Self {
             lock: s.lock,
             challenge: s.challenge,
+            opening: s.opening,
             sig: s.sig.clone(),
         }
     }
@@ -216,6 +234,7 @@ impl ShortSpend {
         Spend {
             lock: self.lock,
             challenge: self.challenge,
+            opening: self.opening,
             keys,
             sig: self.sig,
         }

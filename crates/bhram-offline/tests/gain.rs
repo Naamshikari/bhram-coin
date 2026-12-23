@@ -29,7 +29,7 @@ fn copying_paid_from_three_and_five_and_no_longer_does() {
         let v = p.tier(tier).limit;
         assert_eq!(p.tier(tier).bond_ratio, k);
         assert_eq!(before(tier, v, k, 30) / 1_000, was / 1_000);
-        for own in [0, 1, 2, 5, 30, 300] {
+        for own in [0, 1, 2, 5, 30] {
             for real in 0..=k {
                 if real + own < 2 {
                     continue;

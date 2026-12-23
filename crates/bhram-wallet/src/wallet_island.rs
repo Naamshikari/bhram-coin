@@ -264,9 +264,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             Action::IslandLock { island, amount, fallback, minutes } => {
                 let mut trust = self.trust()?;
                 let roster = self.need_island(&mut trust, *island).await?.roster;
-                let spend_key = self.desk().await?.spend_key();
+                let desk = self.desk().await?;
+                let (spend_key, seal) = (desk.spend_key(), desk.seal());
                 self.save_desk().await?;
-                Call::Lock { owner: me, island: Hash32(island.0), roster, spend_key, value: micro(*amount)?, fallback: *fallback,
+                Call::Lock { owner: me, island: Hash32(island.0), roster, spend_key, seal, value: micro(*amount)?, fallback: *fallback,
                     spend_ms: u64::from(*minutes).saturating_mul(60_000) }
             }
             Action::IslandClaim { sale } => { release = fee_from_note.unwrap_or(0); self.desk().await?.claim(*sale)? }

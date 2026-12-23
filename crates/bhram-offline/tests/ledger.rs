@@ -127,12 +127,14 @@ fn sum_of(c: &Chain, who: &OwnerCommit) -> u64 {
     notes.iter().map(|n| n.value.micro()).sum()
 }
 
-/// Under the emergency lock no hop can be settled, because anybody might
-/// have forged it. When the note's time is over, value and bond go back to
-/// the offline account of the wallet that made it. From there anybody can
-/// send them home, and nowhere else; at home the backup key spends them.
+/// Under the emergency lock a payee needs no signature and no fee: he shows
+/// where the note went, and the rung in the hop stands for it. He is paid.
+/// The bond goes back to the offline account of the wallet that made the
+/// note. From there anybody can send it home, and nowhere else; at home the
+/// backup key spends it. Before 22 Dec 2026 the value went home too, and the
+/// payee had nothing.
 #[test]
-fn the_emergency_lock_stops_claims_and_the_value_goes_home() {
+fn the_emergency_lock_pays_who_was_paid_and_the_bond_goes_home() {
     let at_ms = T0 + 170 * HOUR;
     let Issued {
         mut c,
@@ -167,18 +169,39 @@ fn the_emergency_lock_stops_claims_and_the_value_goes_home() {
     };
     let claim = call(&c, &helper, &redeem, 0, 0, &[]);
     c.ledger.check_tx(&claim).unwrap();
+    let bare = |c: &Chain, x: &Call| {
+        let (kind, body) = (x.kind(), x.body());
+        c.signed(Payload::Module { kind, body }, vec![], vec![], 0, &[])
+    };
+    let show = bare(&c, &redeem);
+    assert!(c.ledger.check_tx(&show).is_err(), "free only under the lock");
     while c.ledger.time_ms() < at_ms {
         c.block(HOUR / 2, &[]);
     }
     assert!(c.ledger.locked());
     assert!(c.why(&claim).to_string().contains("only backup keys"));
+    // With a rung he was not given nobody can make a hop, whatever he
+    // signs with.
+    let mut guess = redeem.clone();
+    if let Call::Redeem { hops, .. } = &mut guess {
+        let mut hop = hops[0].hop.clone();
+        if let Target::Pay { receiver, rung, .. } = &mut hop.to {
+            *receiver = key(6, 3).commit();
+            rung[0] ^= 1;
+        }
+        hops[0] = SignedHop::sign_unchecked(&net, hop, &phone, None).unwrap();
+    }
+    assert!(c.why(&bare(&c, &guess)).to_string().contains("moving number"));
+    c.block(2_000, std::slice::from_ref(&show));
+    assert!(c.why(&show).to_string().contains("nothing new"));
     for _ in 0..48 {
         c.block(HOUR, &[]);
     }
-    assert_eq!(sum_of(&c, &shop.commit()), 0);
+    let paid = bhram(25).micro();
+    assert_eq!(sum_of(&c, &shop.commit()), paid);
     let (_, store) = c.ledger.module(ModuleId::Offline).unwrap();
     let account = module::account_from(store.get(&module::account_key(&me)).unwrap()).unwrap();
-    assert_eq!(account.free, bhram(125 + 25));
+    assert_eq!(account.free, bhram(125));
     let all = account.free.micro();
     // Signed with keys that may be forged: refused.
     let out = Call::Withdraw {
