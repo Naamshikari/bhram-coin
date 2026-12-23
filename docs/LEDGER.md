@@ -36,11 +36,12 @@ breaks this is refused whole.
 - **Price of what stays**: the smallest fee is 0.001 BHRAM. A transaction
   that leaves more bytes of notes than it removes, beyond 146 (two plain
   notes), pays 0.00001 BHRAM for each further byte (`bhram_core::notes_fee`).
-  Paying one or two people costs the smallest fee; 50 people at once 0.035; a
-  budget with 16 payees about 0.006. Filling every node with 100 GB costs at
-  least 685,000 BHRAM, more than half of them burned or put into the insurance,
-  and about 5,000 TB of blocks. Joining notes is never charged extra. Programs
-  pay the same price for the notes they make beyond four.
+  Paying one or two people costs the smallest fee; 50 people at once 0.036; a
+  budget with 16 payees about 0.006. Filling every node with 100 GB costs
+  685,000 BHRAM by payments and about 250,000 by program runs (calculated),
+  more than half of it burned or put into the insurance. Joining notes is never
+  charged extra. Programs pay the same price for the notes they make beyond
+  four. What the other modules store is priced by their own rules, not by this.
 - **The test faucet** gives 10 claims a block and 1 % of the supply cap in
   the life of a network.
 - **Fees**: 50 % burned, 10 % insurance, 40 % to the validators that signed.
