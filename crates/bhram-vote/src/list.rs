@@ -173,9 +173,7 @@ impl MemberList {
         weight.saturating_mul(3) > self.total
     }
     pub fn root(&self) -> Hash32 {
-        let mut bytes = Vec::new();
-        put_list(&mut bytes, &self.members);
-        Hash32(tagged_hash("vote-members", &[&bytes]))
+        Hash32(tagged_hash("vote-members", &[&self.to_bytes()]))
     }
     /// The list after `changes`. `used` holds every vote key ever seen
     /// and grows by the new ones.
@@ -222,6 +220,23 @@ impl MemberList {
             }
         }
         Self::new(members)
+    }
+}
+
+impl Encode for MemberList {
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_list(out, &self.members);
+    }
+}
+impl Decode for MemberList {
+    const MAX_BYTES: usize = 4 + MAX_MEMBERS * Member::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        let members: Vec<Member> = r.list(MAX_MEMBERS, "members")?;
+        let list = Self::new(members.clone()).map_err(|_| CoreError::Invalid("member list"))?;
+        if list.members != members {
+            return Err(CoreError::Invalid("order"));
+        }
+        Ok(list)
     }
 }
 

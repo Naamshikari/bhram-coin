@@ -1,5 +1,6 @@
 //! What is voted on: note numbers, versions, payments, slips.
 
+use crate::codec;
 use alloc::{collections::BTreeSet, vec::Vec};
 use bhram_core::encoding::put_list;
 use bhram_core::{CoreError, Decode, Encode, Hash32, NoteId, OwnerCommit, Reader, TxHash};
@@ -27,13 +28,40 @@ pub struct Times {
     /// histories are kept.
     pub max_life_epochs: u64,
 }
+impl Encode for Times {
+    fn encode(&self, out: &mut Vec<u8>) {
+        for v in [
+            self.epoch_ms,
+            self.day_ms,
+            self.week_ms,
+            self.week_records,
+            self.life_epochs,
+            self.max_life_epochs,
+        ] {
+            v.encode(out);
+        }
+    }
+}
+impl Decode for Times {
+    const MAX_BYTES: usize = 48;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            epoch_ms: r.u64()?,
+            day_ms: r.u64()?,
+            week_ms: r.u64()?,
+            week_records: r.u64()?,
+            life_epochs: r.u64()?,
+            max_life_epochs: r.u64()?,
+        })
+    }
+}
 impl Default for Times {
     fn default() -> Self {
         Self {
             epoch_ms: 10 * 60 * 1_000,
             day_ms: 24 * 60 * 60 * 1_000,
             week_ms: 7 * 24 * 60 * 60 * 1_000,
-            week_records: 3,
+            week_records: 900,
             life_epochs: 24 * 6,
             max_life_epochs: 7 * 24 * 6,
         }
@@ -197,6 +225,8 @@ pub enum SlipError {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Slip {
     id: PaymentId,
+    owner: OwnerCommit,
+    by_backup: bool,
     payment: Payment,
 }
 impl Slip {
@@ -205,23 +235,34 @@ impl Slip {
     /// every input exists or is an output of a named parent; inputs =
     /// outputs + fee. `owners` holds the owner of each spent note in
     /// order. A private payment gives the same value for each: its
-    /// circuit has forced one owner.
+    /// circuit has forced one owner. `by_backup` says that the backup
+    /// key signed instead of the everyday key, see [`Bars`].
     pub fn checked(
         id: PaymentId,
         payment: Payment,
         owners: &[OwnerCommit],
+        by_backup: bool,
     ) -> Result<Self, SlipError> {
         payment.check_shape().map_err(|_| SlipError::Shape)?;
         if owners.len() != payment.spends.len() {
             return Err(SlipError::Owners);
         }
-        if owners.iter().collect::<BTreeSet<_>>().len() > 1 {
+        let owner = *owners.first().ok_or(SlipError::Owners)?;
+        if owners.iter().any(|o| *o != owner) {
             return Err(SlipError::TwoOwners);
         }
-        Ok(Self { id, payment })
+        Ok(Self {
+            id,
+            owner,
+            by_backup,
+            payment,
+        })
     }
     pub fn id(&self) -> PaymentId {
         self.id
+    }
+    pub fn owner(&self) -> OwnerCommit {
+        self.owner
     }
     pub fn payment(&self) -> &Payment {
         &self.payment
@@ -236,15 +277,50 @@ impl Slip {
 impl Encode for Slip {
     fn encode(&self, out: &mut Vec<u8>) {
         self.id.encode(out);
+        self.owner.encode(out);
+        out.push(u8::from(self.by_backup));
         self.payment.encode(out);
     }
 }
 impl Decode for Slip {
-    const MAX_BYTES: usize = 32 + Payment::MAX_BYTES;
+    const MAX_BYTES: usize = 65 + Payment::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             id: Decode::decode(r)?,
+            owner: Decode::decode(r)?,
+            by_backup: r.bool()?,
             payment: Decode::decode(r)?,
+        })
+    }
+}
+
+/// Who may not pay with the everyday key, as a record says it. It only
+/// ever forbids, so it cannot make two rivals final.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Bars {
+    /// Owners whose wallet is being recovered. What waits for them
+    /// counts as run out.
+    pub owners: BTreeSet<OwnerCommit>,
+    /// The emergency lock: nobody pays except with the backup key.
+    pub all: bool,
+}
+impl Bars {
+    pub fn permits(&self, slip: &Slip) -> bool {
+        slip.by_backup || !(self.all || self.owners.contains(&slip.owner))
+    }
+}
+impl Encode for Bars {
+    fn encode(&self, out: &mut Vec<u8>) {
+        codec::put_set(out, &self.owners);
+        out.push(u8::from(self.all));
+    }
+}
+impl Decode for Bars {
+    const MAX_BYTES: usize = usize::MAX;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            owners: codec::set(r)?,
+            all: r.bool()?,
         })
     }
 }
@@ -296,8 +372,27 @@ impl Encode for Mark {
             }
             State::Held(set) => {
                 out.push(2);
-                put_list(out, &set.iter().copied().collect::<Vec<_>>());
+                codec::put_set(out, set);
             }
         }
+    }
+}
+impl Decode for Mark {
+    const MAX_BYTES: usize = usize::MAX;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        let version = r.u32()?;
+        let state = match r.u8()? {
+            0 => State::Nothing,
+            1 => State::Spent(Decode::decode(r)?),
+            2 => {
+                let set = codec::set(r)?;
+                if set.is_empty() {
+                    return Err(CoreError::Invalid("mark"));
+                }
+                State::Held(set)
+            }
+            _ => return Err(CoreError::Invalid("mark")),
+        };
+        Ok(Self { version, state })
     }
 }

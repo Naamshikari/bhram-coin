@@ -47,6 +47,14 @@ impl Tree {
             level = level.saturating_add(1);
         }
     }
+    /// Back to the first `count` leaves.
+    pub fn truncate(&mut self, count: usize) {
+        let mut width = count;
+        for row in &mut self.levels {
+            row.truncate(width);
+            width /= 2;
+        }
+    }
     /// Node `at` of `level` in the tree over the first `count` leaves.
     fn at(&self, level: usize, at: usize, count: usize) -> Option<[u8; 32]> {
         let shift = u32::try_from(level).ok()?;
@@ -126,5 +134,14 @@ mod tests {
             assert_eq!(tree.path(n, n), None);
         }
         assert_eq!(tree.root("t", 71), None);
+        for n in (0..70).rev() {
+            tree.truncate(n);
+            let mut fresh = Tree::default();
+            leaves[..n].iter().for_each(|l| fresh.push(l));
+            assert_eq!(tree.root("t", n), fresh.root("t", n));
+            tree.push(&leaves[n]);
+            assert_eq!(tree.root("t", n + 1), Some(merkle_root("t", &leaves[..=n])));
+            tree.truncate(n);
+        }
     }
 }

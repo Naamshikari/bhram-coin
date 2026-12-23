@@ -2,7 +2,7 @@
 
 use crate::tree::Tree;
 use crate::types::{Epoch, PaymentId, MAX_MEMBERS};
-use alloc::{sync::Arc, vec::Vec};
+use alloc::vec::Vec;
 use bhram_core::encoding::{put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root, merkle_root_from_path};
@@ -41,7 +41,9 @@ fn size(n: usize) -> bhram_core::Result<u32> {
 /// The next payments a member (the packer) hands to all others. A stream
 /// is one packer's packets of one epoch, numbered from 0. An epoch has its own
 /// streams: whoever wants an unfinished payment in the next one packs it
-/// again.
+/// again. A packet has
+/// no signature of its own: the packer's next vote names the root of his
+/// stream, see [`crate::streams::Streams::extend`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Packet {
     pub epoch: Epoch,
@@ -60,9 +62,6 @@ impl Packet {
     pub fn leaf(&self) -> [u8; 32] {
         let ids = merkle_root(IDS, &leaves(&self.ids));
         Self::leaf_of(self.epoch, &self.packer, self.number, &ids)
-    }
-    fn digest(&self, genesis: &GenesisHash) -> [u8; 32] {
-        tagged_hash("vote-packet-sign", &[&genesis.0, &self.leaf()])
     }
 }
 impl Encode for Packet {
@@ -221,53 +220,6 @@ fn verify(
         return Err(CoreError::BadSignature);
     }
     keys.verify(purpose, digest, sig)
-}
-
-/// A packet with its packer's signature.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct SignedPacket {
-    pub packet: Packet,
-    pub sig: HybridSig,
-}
-impl SignedPacket {
-    pub fn sign(packet: Packet, genesis: &GenesisHash, key: &KeyPair) -> bhram_core::Result<Self> {
-        let sig = sign(key, &packet.packer, SigPurpose::Packet, &packet.digest(genesis))?;
-        Ok(Self { packet, sig })
-    }
-    pub fn verify(self, genesis: &GenesisHash, keys: &PublicKeys) -> bhram_core::Result<TruePacket> {
-        verify(
-            keys,
-            &self.packet.packer,
-            SigPurpose::Packet,
-            &self.packet.digest(genesis),
-            &self.sig,
-        )?;
-        Ok(TruePacket(Arc::new(self.packet)))
-    }
-}
-impl Encode for SignedPacket {
-    fn encode(&self, out: &mut Vec<u8>) {
-        self.packet.encode(out);
-        self.sig.encode(out);
-    }
-}
-impl Decode for SignedPacket {
-    const MAX_BYTES: usize = Packet::MAX_BYTES + HybridSig::MAX_BYTES;
-    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
-        Ok(Self {
-            packet: Decode::decode(r)?,
-            sig: Decode::decode(r)?,
-        })
-    }
-}
-/// A packet whose signature was checked. There is no other way to make
-/// one outside this crate.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct TruePacket(Arc<Packet>);
-impl TruePacket {
-    pub fn packet(&self) -> &Arc<Packet> {
-        &self.0
-    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
