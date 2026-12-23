@@ -1,0 +1,5 @@
+name = "voteproof"
+defaultTargets = ["VoteProof"]
+
+[[lean_lib]]
+name = "VoteProof"
