@@ -21,10 +21,13 @@ const SPEND: Dims = Dims {
     max_bytes: MAX_PROOF_BYTES,
     n: 11,
     cols: SPEND_WIDTH,
-    rounds: 3,
+    log_blowup: 5,
+    folds: &[3, 3, 3],
     final_len: 8,
     queries: 36,
     query_work: 20,
+    batch_work: 14,
+    fold_work: 8,
     seeds: [SPEND_STARK, SPEND_PCS, SPEND_FRI],
 };
 
@@ -33,10 +36,13 @@ const TAP: Dims = Dims {
     max_bytes: 153_600,
     n: 7,
     cols: TAP_WIDTH,
-    rounds: 2,
+    log_blowup: 5,
+    folds: &[3, 3],
     final_len: 4,
     queries: 40,
     query_work: 12,
+    batch_work: 14,
+    fold_work: 8,
     seeds: [TAP_STARK, TAP_PCS, TAP_FRI],
 };
 

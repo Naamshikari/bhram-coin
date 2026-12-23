@@ -2,6 +2,7 @@
 //! of the process is its own.
 #![cfg(target_os = "linux")]
 
+use bhram_verify2::selfname::{verify_selfname, SelfnameStatement};
 use bhram_verify2::{verify_spend, verify_tap};
 
 fn peak_kb() -> u64 {
@@ -24,6 +25,7 @@ fn leb(mut n: usize) -> Vec<u8> {
 #[test]
 fn hostile_lists_take_little_memory() {
     let z = [[0u8; 32]; 2];
+    let sn = SelfnameStatement { r: z[0], bond_root: z[0], tag: z[0], epoch: 0, context: z[0] };
     // Fields 1 to 9 as short as they can be.
     let mut head = Vec::new();
     for _ in 0..2 {
@@ -34,13 +36,14 @@ fn hostile_lists_take_little_memory() {
     let before = peak_kb();
     // Field 10, lists in lists in lists: what costs most per byte.
     for item in [&[0u8][..], &[1, 0], &[1, 1, 0], &[2, 1, 0, 1, 0]] {
-        for limit in [174_080usize, 153_600] {
+        for limit in [174_080usize, 153_600, 209_920] {
             let n = (limit - head.len() - 3) / item.len();
             let mut b = head.clone();
             b.extend(leb(n));
             b.extend(item.repeat(n));
             assert!(verify_spend(&z[0], &z, &z, &b).is_err());
             assert!(verify_tap(&z, &z, 0, 0, &z[0], &b).is_err());
+            assert!(verify_selfname(&sn, &b).is_err());
         }
     }
     // Huge stated lengths.
@@ -49,6 +52,7 @@ fn hostile_lists_take_little_memory() {
         b.resize(150_000, 1);
         assert!(verify_spend(&z[0], &z, &z, &b).is_err());
         assert!(verify_tap(&z, &z, 0, 0, &z[0], &b).is_err());
+        assert!(verify_selfname(&sn, &b).is_err());
     }
     let grown = peak_kb() - before;
     eprintln!("peak grew by {grown} kB");

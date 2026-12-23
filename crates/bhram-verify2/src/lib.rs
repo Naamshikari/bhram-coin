@@ -13,6 +13,7 @@ pub mod halves;
 pub mod hashes;
 pub mod merkle;
 pub mod proof;
+pub mod selfname;
 pub mod transcript;
 
 use field::{g, E, F};
@@ -73,10 +74,13 @@ const PAYMENT: Dims = Dims {
     max_bytes: MAX_PROOF_BYTES,
     n: 11,
     cols: air::WIDTH,
-    rounds: 3,
+    log_blowup: 5,
+    folds: &[3, 3, 3],
     final_len: 8,
     queries: 36,
     query_work: 20,
+    batch_work: 14,
+    fold_work: 8,
     seeds: [SEED_STARK, SEED_PCS, SEED_FRI],
 };
 
@@ -170,15 +174,15 @@ pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constra
     for v in claimed {
         t.absorb_e(*v);
     }
-    if !t.work(p.batch_witness, 14) {
+    if !t.work(p.batch_witness, dims.batch_work) {
         return Err(Reason::Grinding);
     }
     let gamma = t.challenge_e();
     t.absorb_seed(&seed(seed_fri));
-    let mut betas = Vec::with_capacity(dims.rounds);
+    let mut betas = Vec::with_capacity(dims.folds.len());
     for (root, w) in p.fold_roots.iter().zip(p.fold_witnesses.iter()) {
         t.absorb(root);
-        if !t.work(*w, 8) {
+        if !t.work(*w, dims.fold_work) {
             return Err(Reason::Grinding);
         }
         betas.push(t.challenge_e());
@@ -189,7 +193,7 @@ pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constra
     if !t.work(p.query_witness, dims.query_work) {
         return Err(Reason::Grinding);
     }
-    let queries: Vec<usize> = (0..dims.queries).map(|_| t.bits(dims.n + 6) as usize).collect();
+    let queries: Vec<usize> = (0..dims.queries).map(|_| t.bits(dims.bits()) as usize).collect();
 
     // 7.4 Input trees: mask, trace, quotient.
     let roots = [p.mask_root, p.trace_root, p.quotient_root];
@@ -204,7 +208,7 @@ pub(crate) fn check(dims: &Dims, pubv: &[F], bytes: &[u8], constraints: &Constra
             }
             leaves.push((*q, b));
         }
-        merkle::check(root, dims.n + 6, &leaves, &tree.hashes, Reason::InputTree)?;
+        merkle::check(root, dims.bits(), &leaves, &tree.hashes, Reason::InputTree)?;
     }
 
     // 7.5 Low degree.

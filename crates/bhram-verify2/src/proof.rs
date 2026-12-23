@@ -229,13 +229,26 @@ pub struct Dims {
     /// log2 of the rows; the stated height is one more.
     pub n: u32,
     pub cols: usize,
-    pub rounds: usize,
+    /// log2 of the blowup: the points are 2^(n + 1 + log_blowup).
+    pub log_blowup: u32,
+    /// Per fold round, log2 of how many values it folds into one.
+    pub folds: &'static [u32],
     pub final_len: usize,
     pub queries: usize,
     /// Bits of work before the queries.
     pub query_work: u32,
+    /// Bits of work before gamma, and before each beta.
+    pub batch_work: u32,
+    pub fold_work: u32,
     /// Constant seeds STARK, PCS, FRI, in hex.
     pub seeds: [&'static str; 3],
+}
+
+impl Dims {
+    /// Bits of a query index, and the depth of the input trees.
+    pub fn bits(&self) -> u32 {
+        self.n + 1 + self.log_blowup
+    }
 }
 
 /// One opened leaf of an input tree: per matrix its row and its salt.
@@ -251,8 +264,8 @@ pub struct InputTree {
 }
 
 pub struct FoldRound {
-    /// Per query 7 siblings and the salt.
-    pub siblings: Vec<[E; 7]>,
+    /// Per query 2^e - 1 siblings and the salt.
+    pub siblings: Vec<Vec<E>>,
     pub salts: Vec<[F; 5]>,
     pub hashes: Vec<Digest>,
 }
@@ -365,7 +378,7 @@ pub fn shape(raw: &Raw, dims: &Dims) -> R<Proof> {
         })
         .collect::<R<Vec<_>>>()?;
 
-    if raw.fold_roots.len() != dims.rounds || raw.fold_witnesses.len() != dims.rounds {
+    if raw.fold_roots.len() != dims.folds.len() || raw.fold_witnesses.len() != dims.folds.len() {
         return Err(Reason::Shape);
     }
     let fold_roots = raw.fold_roots.iter().map(|r| one(r)).collect::<R<Vec<_>>>()?;
@@ -405,19 +418,19 @@ pub fn shape(raw: &Raw, dims: &Dims) -> R<Proof> {
         });
     }
 
-    // 15: per query 7 siblings, and 1 salt of 5.
-    if raw.fold_openings.len() != dims.rounds {
+    // 15: per query 2^e - 1 siblings, and 1 salt of 5.
+    if raw.fold_openings.len() != dims.folds.len() {
         return Err(Reason::Shape);
     }
     let mut folds = Vec::new();
-    for f in raw.fold_openings.iter() {
+    for (f, e) in raw.fold_openings.iter().zip(dims.folds) {
         if f.siblings.len() != dims.queries || f.salts.len() != dims.queries {
             return Err(Reason::Shape);
         }
         let siblings = f
             .siblings
             .iter()
-            .map(|s| arr::<E, 7>(s))
+            .map(|s| if s.len() + 1 == 1 << e { Ok(s.clone()) } else { Err(Reason::Shape) })
             .collect::<R<Vec<_>>>()?;
         let salts = f
             .salts

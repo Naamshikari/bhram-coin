@@ -1,5 +1,6 @@
-//! Low degree (section 7.5): the batch combination at each query, three
-//! folds by 8, the final polynomial, then the fold trees.
+//! Low degree (section 7.5): the batch combination at each query, the
+//! folds (by 8, or by 4 in the last round of a self-naming proof), the
+//! final polynomial, then the fold trees.
 
 use crate::field::{g, rev, E, F, SHIFT};
 use crate::merkle;
@@ -19,17 +20,17 @@ struct Opening<'a> {
     claimed: E,
 }
 
-/// The value at `beta` of the polynomial of degree < 8 through
+/// The value at `beta` of the polynomial of degree < points.len() through
 /// (points[j], y[j]), by Lagrange's formula.
-pub fn interpolate_at(points: &[F; 8], y: &[E; 8], beta: E) -> E {
+pub fn interpolate_at(points: &[F], y: &[E], beta: E) -> E {
     let mut acc = E::ZERO;
-    for j in 0..8 {
-        let mut term = y[j];
-        for kk in 0..8 {
+    for (j, (pj, yj)) in points.iter().zip(y).enumerate() {
+        let mut term = *yj;
+        for (kk, pk) in points.iter().enumerate() {
             if kk != j {
-                let num = beta.sub_f(points[kk]);
+                let num = beta.sub_f(*pk);
                 // Distinct points of a subgroup coset: never zero.
-                let den = points[j].sub(points[kk]).inv();
+                let den = pj.sub(*pk).inv();
                 term = term.mul(num).mul_f(den);
             }
         }
@@ -77,9 +78,9 @@ pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
     }
 
     // Leaves of the fold trees, per round: (index, bytes).
-    let mut fold_leaves: Vec<Vec<(usize, Vec<u8>)>> = vec![Vec::new(); dims.rounds];
+    let mut fold_leaves: Vec<Vec<(usize, Vec<u8>)>> = vec![Vec::new(); dims.folds.len()];
 
-    let bits = dims.n + 6;
+    let bits = dims.bits();
     for (qn, &q) in ch.queries.iter().enumerate() {
         let x = F::new(SHIFT).mul(g(bits).pow(rev(q, bits) as u64));
         let mut f = E::ZERO;
@@ -103,22 +104,27 @@ pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
         }
 
         let mut i = q;
-        for (r, (round, beta)) in p.folds.iter().zip(ch.betas.iter()).enumerate() {
-            let h = dims.n + 3 - 3 * r as u32;
+        let mut h = bits;
+        for (r, ((round, beta), e)) in p.folds.iter().zip(ch.betas.iter()).zip(dims.folds).enumerate() {
+            let (e, n) = (*e, 1usize << e);
+            h -= e;
             let sib = round.siblings.get(qn).ok_or(Reason::Shape)?;
             let salt = round.salts.get(qn).ok_or(Reason::Shape)?;
-            let place = i % 8;
-            let mut y = [E::ZERO; 8];
+            let place = i % n;
+            let mut y = vec![E::ZERO; n];
             let mut s = sib.iter();
             for (j, yj) in y.iter_mut().enumerate() {
                 *yj = if j == place { f } else { *s.next().ok_or(Reason::Shape)? };
             }
-            i /= 8;
-            let base = g(h + 3).pow(rev(i, h) as u64);
-            let points: [F; 8] = core::array::from_fn(|j| base.mul(g(3).pow(rev(j, 3) as u64)));
+            if s.next().is_some() {
+                return Err(Reason::Shape);
+            }
+            i /= n;
+            let base = g(h + e).pow(rev(i, h) as u64);
+            let points: Vec<F> = (0..n).map(|j| base.mul(g(e).pow(rev(j, e) as u64))).collect();
             f = interpolate_at(&points, &y, *beta);
 
-            let mut bytes = Vec::with_capacity(180);
+            let mut bytes = Vec::with_capacity(20 * n + 20);
             for yj in &y {
                 bytes.extend_from_slice(&yj.to_bytes());
             }
@@ -129,7 +135,7 @@ pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
                 list.push((i, bytes));
             }
         }
-        // i < 2^(n + 6 - 3 rounds) now.
+        // i is below 2^h now.
         let xf = g(bits).pow(rev(i, bits) as u64);
         let mut fin = E::ZERO;
         for c in p.final_poly.iter().rev() {
@@ -140,9 +146,11 @@ pub fn check(dims: &Dims, p: &Proof, ch: &Challenges) -> Result<(), Reason> {
         }
     }
 
-    for (r, (round, leaves)) in p.folds.iter().zip(fold_leaves.iter()).enumerate() {
+    let mut h = bits;
+    for (r, ((round, leaves), e)) in p.folds.iter().zip(fold_leaves.iter()).zip(dims.folds).enumerate() {
+        h -= e;
         let root = p.fold_roots.get(r).ok_or(Reason::Shape)?;
-        merkle::check(root, dims.n + 3 - 3 * r as u32, leaves, &round.hashes, Reason::FoldTree)?;
+        merkle::check(root, h, leaves, &round.hashes, Reason::FoldTree)?;
     }
     Ok(())
 }

@@ -15,6 +15,13 @@ pub fn key2(x: &str) -> [u8; 32] {
     derived("v2", x)
 }
 
+/// The keys of the self-naming note (SELFNAME-SPEC 1): x = leaf, chain,
+/// bond, node, tag.
+pub fn selfname_key(x: &str) -> [u8; 32] {
+    let ctx = ["BHRAM2 ", NETWORK, " selfname v1 ", x].concat();
+    blake3::derive_key(&ctx, &[])
+}
+
 fn derived(version: &str, x: &str) -> [u8; 32] {
     let ctx = ["BHRAM2 ", NETWORK, " private pool ", version, " ", x].concat();
     blake3::derive_key(&ctx, &[])
