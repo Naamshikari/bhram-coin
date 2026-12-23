@@ -140,6 +140,8 @@ pub enum Status {
 /// stand in round four billion, and following them there in one go would
 /// stop this node and fill its disk.
 const STEPS: u32 = 32;
+/// As many `Here`s of one validator go to the log in that time: each is a
+/// signature of some kilobytes. An honest one says it again if it stays.
 const STEPS_MS: u64 = 10_000;
 
 type Step = (u64, u32, VoteKind);
@@ -207,6 +209,8 @@ pub struct Engine<A, S, W> {
     traces: BTreeMap<OwnerCommit, Trace>,
     /// The latest round each validator said it does not vote in.
     silent: BTreeMap<OwnerCommit, u32>,
+    /// `Here`s logged of each validator: since when, and how many.
+    heres: BTreeMap<OwnerCommit, (u64, u32)>,
     round_since: u64,
     here_at: u64,
     /// When we last began to count the rounds left by `pace`, and how many.
@@ -263,6 +267,7 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
             last_votes: BTreeMap::new(),
             traces: BTreeMap::new(),
             silent: BTreeMap::new(),
+            heres: BTreeMap::new(),
             round_since: now.mono_ms,
             here_at: now.mono_ms,
             steps: (now.mono_ms, 0),
@@ -552,6 +557,8 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
         self.proposals_seen.clear();
         self.traces.clear();
         self.silent.clear();
+        // Not started anew at every height, or fast blocks would undo it.
+        self.heres.retain(|w, _| self.set.get(w).is_some());
         if let Some(p) = &mut self.probing {
             p.moved = self.now.mono_ms;
         }
@@ -844,9 +851,21 @@ impl<A: App, S: Signer, W: WalStore> Engine<A, S, W> {
 
     fn on_here(&mut self, h: Here) -> Res {
         let known = self.silent.get(&h.validator) >= Some(&h.round);
-        if known || h.validator == self.me || !self.genuine_trace(&Trace::Here(h.clone())) {
+        let now = self.now.mono_ms;
+        let (since, n) = self
+            .heres
+            .get(&h.validator)
+            .copied()
+            .filter(|(since, _)| now < since.saturating_add(STEPS_MS))
+            .unwrap_or((now, 0));
+        if known
+            || n >= STEPS
+            || h.validator == self.me
+            || !self.genuine_trace(&Trace::Here(h.clone()))
+        {
             return Ok(());
         }
+        self.heres.insert(h.validator, (since, n + 1));
         self.wal.append(&tagged(7, &h)).map_err(io)?;
         self.trace(Trace::Here(h));
         Ok(())

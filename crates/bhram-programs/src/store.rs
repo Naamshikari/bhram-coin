@@ -200,7 +200,9 @@ pub fn note_id(owner: &OwnerCommit, tx: &[u8; 32], n: u32) -> Hash32 {
 // ---- reading, for nodes and wallets ----
 
 fn group(store: &Store, g: Hash32) -> impl Iterator<Item = (&Hash32, &[u8])> {
-    let from = grouped(g, Hash32::ZERO);
+    group_from(store, g, grouped(g, Hash32::ZERO))
+}
+fn group_from(store: &Store, g: Hash32, from: Hash32) -> impl Iterator<Item = (&Hash32, &[u8])> {
     let inside = move |k: &Hash32| k.0.iter().zip(&g.0).take(12).all(|(a, b)| a == b);
     store.from(&from).take_while(move |(k, _)| inside(k))
 }
@@ -217,12 +219,24 @@ pub fn contract(store: &Store, id: &Hash32) -> Option<Contract> {
 pub fn asset(store: &Store, id: &Hash32) -> Option<AssetRecord> {
     store.read(&asset_key(id)).ok().flatten()
 }
-/// Unspent asset notes of an owner, with their ids.
+/// Unspent asset notes of an owner, with their ids, in their order.
 pub fn notes_of(store: &Store, owner: &OwnerCommit) -> Vec<(Hash32, AssetNote)> {
-    group(store, notes_group(owner))
+    notes_after(store, owner, None).collect()
+}
+/// The same, one by one, those after the given id. For pages: anybody can
+/// send notes to an address, so it may have very many.
+pub fn notes_after<'a>(
+    store: &'a Store,
+    owner: &OwnerCommit,
+    after: Option<Hash32>,
+) -> impl Iterator<Item = (Hash32, AssetNote)> + 'a {
+    let (owner, g) = (*owner, notes_group(owner));
+    let start = grouped(g, Hash32::ZERO);
+    let from = after.map_or(start, |a| a.max(start));
+    group_from(store, g, from)
+        .filter(move |(k, _)| after.is_none_or(|a| **k > a))
         .filter_map(|(k, b)| Some((*k, AssetNote::from_bytes(b).ok()?)))
-        .filter(|(_, n)| n.owner == *owner)
-        .collect()
+        .filter(move |(_, n)| n.owner == owner)
 }
 /// Map entries of an instance.
 pub fn entries(store: &Store, instance: &Hash32) -> Vec<MapEntry> {

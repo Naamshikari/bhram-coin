@@ -13,7 +13,9 @@ language 1;
 // * A lost owner key: the guard sends to recovery.
 //
 // The recovery address signs at creation, so a mistyped one is noticed.
-// Keep its key somewhere else than the other two.
+// Keep its key somewhere else than the other two. The owner does not
+// sign, so put money only into a safe whose three keys you know: a safe
+// that a stranger started in your name pays the stranger.
 contract Safe {
   const WAIT: Int = 24 hours;
 

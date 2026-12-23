@@ -805,7 +805,6 @@ name = "bhram-script"
 version = "0.2.0"
 dependencies = [
  "bhram-core",
- "proptest",
 ]
 
 [[package]]
