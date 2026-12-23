@@ -12,7 +12,7 @@ use crate::state::{check_modules, Ledger, Totals};
 use crate::table::Table;
 use crate::validators::ValidatorSet;
 use bhram_core::encoding::{put_length, put_list};
-use bhram_core::{BlockHeader, Decode, Encode, GenesisHash, Hash32, OwnerCommit, Reader};
+use bhram_core::{BlockHeader, Decode, Encode, GenesisHash, Hash32, Reader};
 use bhram_vote::records::Records;
 use rpds::RedBlackTreeMapSync as Map;
 use std::collections::BTreeMap;
