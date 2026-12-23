@@ -1703,7 +1703,8 @@ fn a_restored_wallet_waits_before_it_pays_again() {
     act(&mut old, &d, Action::Faucet { amount: 100 * B });
     act(&mut old, &d, Action::PrivateIn { amount: 30 * B });
     act(&mut old, &d, send(&shop, 7 * B));
-    act(&mut old, &d, Action::PrivateSend { to: private_address(&old), amount: 3 * B, note: None });
+    let private = private_address(&old);
+    act(&mut old, &d, Action::PrivateSend { to: private.clone(), amount: 3 * B, note: None });
     act(&mut old, &d, Action::PrivateOut { amount: 5 * B, to: Some(shop.clone()) });
     let p = block_on(old.prepare(send(&shop, 20 * B))).unwrap();
     d.0.borrow_mut().refuse = true;
@@ -1718,7 +1719,6 @@ fn a_restored_wallet_waits_before_it_pays_again() {
     let w = new.info().unwrap().restore_wait.unwrap();
     assert!(w.left_ms.unwrap() <= DAY && w.left_ms.unwrap() > DAY - 60_000 && w.why.contains("in 24 hours"), "{w:?}");
     let refused = |w: &mut W, a: Action| matches!(block_on(w.prepare(a)), Err(WalletError::RestoredWait(_)));
-    let private = private_address(&old);
     let waits = [send(&shop, 20 * B), Action::PrivateSend { to: private.clone(), amount: B, note: None }, Action::PrivateOut { amount: B, to: Some(shop.clone()) }];
     for a in &waits { assert!(refused(&mut new, a.clone()), "{a:?}"); }
     // Money of its own may move.

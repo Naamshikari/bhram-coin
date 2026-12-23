@@ -306,6 +306,10 @@ fn two_devices_with_the_same_words() {
     let i = block_on(b.restore(PW, Secret::from_words(&words).unwrap())).unwrap();
     assert!(i.address == me && i.backed_up && !a.info().unwrap().backed_up);
     block_on(b.sync()).unwrap();
+    assert!(matches!(block_on(b.prepare(send("acarol", 50))), Err(WalletError::RestoredWait(_))));
+    w.now.set(w.now.get() + 86_400_001);
+    w.ledger.borrow_mut().mine();
+    for x in [&mut a, &mut b] { block_on(x.sync()).unwrap(); }
     let pa = block_on(a.prepare(send("abob", 30))).unwrap();
     let pb = block_on(b.prepare(send("acarol", 50))).unwrap();
     let xa = block_on(a.confirm(&pa.draft)).unwrap();
