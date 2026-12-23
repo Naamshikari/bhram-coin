@@ -129,7 +129,7 @@ For both merges: `d = node(d_0, d_1)`, layer = x times the children's, h = state
 
 Circuits 2 and 3 share one system, circuit 1 has its own. `cols` and `rows` are the largest m and log_c of the two, at least 14.
 
-**Parameters.** Leaf: m = 15, one level (6, 5, 128, 22), log_c = 13, Q = 8, store = 2. Merge: m = 22, levels (6, 12, 128, 22), (4, 8, 128, 22), (3, 5, 128, 22), log_c = 19, Q = 8, store = 4.
+**Parameters.** Leaf: m = 15, one level (6, 5, 133, 17), log_c = 13, Q = 8, store = 2. Merge: m = 22, levels (6, 12, 133, 17), (4, 8, 133, 17), (3, 5, 133, 17), log_c = 19, Q = 8, store = 4.
 
 ## 11. Record and last check
 

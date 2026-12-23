@@ -10,7 +10,7 @@ use crate::field::{F, K};
 use crate::pcs::Shape;
 use crate::transcript::{tag, MAX_PIECE};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refused {
     /// The stream does not have the length of the system's proofs.
     Length,

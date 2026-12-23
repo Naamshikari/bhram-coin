@@ -374,7 +374,7 @@ struct Bits {
 }
 
 /// Section 6. `z` is the table; the hash region ends at `base`.
-fn bits(o: &mut Out, tr: &Triple, z: &[K], base: usize) -> Bits {
+fn bits(o: &mut Out, clock: &Clock, tr: &Triple, z: &[K], base: usize) -> Bits {
     let nv = z.len().trailing_zeros() as usize;
     let r = o.challenges(nv);
     let blocks: Vec<&[K]> = z.chunks(256).collect();
@@ -390,6 +390,7 @@ fn bits(o: &mut Out, tr: &Triple, z: &[K], base: usize) -> Bits {
         }
         out
     });
+    clock.at("  sides");
     let skip = Skip::new();
     let (rlo, rhi) = r.split_at(8);
     let (elo, mut ehi) = (eq_vector(rlo), eq_vector(rhi));
@@ -402,6 +403,7 @@ fn bits(o: &mut Out, tr: &Triple, z: &[K], base: usize) -> Bits {
     }
     let pts: Vec<K> = (64..127).map(omega).collect();
     let quotient = interpolate(&pts, &at[..63]);
+    clock.at("  skip");
     o.send(b'q', &quotient);
     let zz = o.t.challenge_f();
     let s6 = (0..6).fold(zz, |s, _| s.square() + s);
@@ -422,10 +424,12 @@ fn bits(o: &mut Out, tr: &Triple, z: &[K], base: usize) -> Bits {
         });
     }
     drop(sides);
+    clock.at("  three vectors");
     let mut e = eq_vector(&r);
     e[base..].fill(F::ZERO);
     let [a, b, c] = abc;
     let (y, opened) = cubic_rounds(o, e, vec![a, b], c);
+    clock.at("  rounds");
     o.send(b'o', &opened);
     let alpha = o.t.challenge_f();
     let (ylo, yhi) = y.split_at(8);
@@ -525,7 +529,7 @@ impl Kernel for AddScaled<'_> {
 }
 
 /// Section 4 from step 2, for the claim <w, z>: the point in bit order.
-fn open(o: &mut Out, sys: &System, mut com: Committed, z: &[K], mut w: Vec<F>, seed: &[u64; 4]) -> Vec<F> {
+fn open(o: &mut Out, clock: &Clock, sys: &System, mut com: Committed, z: &[K], mut w: Vec<F>, seed: &[u64; 4]) -> Vec<F> {
     let mut f: Vec<F> = z.iter().map(|k| F::from_k(*k)).collect();
     let mut pt = vec![];
     let shape = &sys.shape;
@@ -540,7 +544,9 @@ fn open(o: &mut Out, sys: &System, mut com: Committed, z: &[K], mut w: Vec<F>, s
         } else {
             o.send(b'f', &f);
         }
+        clock.at("  level folded, next committed");
         let nonce = o.t.grind(v.grind);
+        clock.at("  ground");
         o.words.push(nonce);
         o.t.take_nonce(nonce);
         let at: Vec<usize> = (0..v.queries).map(|j| (j << v.strata) + o.t.index(v.strata) as usize).collect();
@@ -599,7 +605,7 @@ pub fn prove(sys: &System, tr: &Triple, glue: &[Entry], id: u64, z: &[K], seed: 
     let alpha = o.t.challenge_f();
     clock.at("glue");
 
-    let b = bits(&mut o, tr, z, base);
+    let b = bits(&mut o, &clock, tr, z, base);
     let mu = o.t.challenge_f();
     let lambda = o.t.challenge_f();
     clock.at("bits");
@@ -621,7 +627,7 @@ pub fn prove(sys: &System, tr: &Triple, glue: &[Entry], id: u64, z: &[K], seed: 
     let p: Vec<F> = b.l.iter().chain(&b.y[8..]).copied().collect();
     add_bit_weights(&mut w, &p, b.v, lambda);
     clock.at("weights");
-    let x = open(&mut o, sys, com, z, w, seed);
+    let x = open(&mut o, &clock, sys, com, z, w, seed);
     clock.at("opened");
     o.put(&[mle(&gamma, &x)]);
     debug_assert_eq!(o.words.len(), sys.proof_words());
@@ -662,12 +668,12 @@ fn column_sums(e: &[Entry], n: usize, coef: impl Fn(&Entry) -> (F, F)) -> Vec<F>
     v
 }
 
-/// (m, row) sums of k * col weight: calls `f` with each.
-struct Rows<'a, G: FnMut(&Entry, F)>(&'a [Entry], &'a [F], G);
-impl<G: FnMut(&Entry, F)> Kernel for Rows<'_, G> {
+/// sums[place] += (sum over a matrix's row of k * column weight) * weight, with (place, weight) from the third.
+struct Rows<'a, G: Fn(&Entry) -> (usize, F)>(&'a [Entry], &'a [F], G, &'a mut [F]);
+impl<G: Fn(&Entry) -> (usize, F)> Kernel for Rows<'_, G> {
     type Out = ();
     #[inline(always)]
-    fn run<A: Arith>(mut self, a: A) {
+    fn run<A: Arith>(self, a: A) {
         for r in self.0.chunk_by(|a, b| (a.m, a.row) == (b.m, b.row)) {
             let mut s = Wide::default();
             let mut ones = F::ZERO;
@@ -675,7 +681,8 @@ impl<G: FnMut(&Entry, F)> Kernel for Rows<'_, G> {
                 let w = self.1[e.col as usize];
                 if e.k == K::ONE { ones += w } else { s.add(a.wide_k(w, e.k)) }
             }
-            (self.2)(&r[0], ones + s.get());
+            let (at, w) = (self.2)(&r[0]);
+            self.3[at] += a.f(ones + s.get(), w);
         }
     }
 }
@@ -712,7 +719,7 @@ pub fn prove_fold(table: &Table, states: &[&[K; 4]], claims: &[Claim<Native>]) -
     let mut sums: Vec<Vec<F>> = par(parts.iter().collect(), |p: &Part| {
         let mut s = vec![F::ZERO; small];
         for id in 0..table.circuits() {
-            with(Rows(table.circuit(id), &p.col, |e: &Entry, x: F| s[id << M_BITS | e.m as usize] += x * p.row[e.row as usize]));
+            with(Rows(table.circuit(id), &p.col, |e: &Entry| (id << M_BITS | e.m as usize, p.row[e.row as usize]), &mut s));
         }
         s
     });
@@ -744,13 +751,15 @@ pub fn prove_fold(table: &Table, states: &[&[K; 4]], claims: &[Claim<Native>]) -
     let mut sums: Vec<Vec<F>> = par(parts.iter().collect(), |p: &Part| {
         let mut s = vec![F::ZERO; 1 << d.rows];
         for id in 0..table.circuits() {
-            with(Rows(table.circuit(id), &p.col, |e: &Entry, x: F| s[e.row as usize] += x * mid_eq[id << M_BITS | e.m as usize]));
+            with(Rows(table.circuit(id), &p.col, |e: &Entry| (e.row as usize, mid_eq[id << M_BITS | e.m as usize]), &mut s));
         }
         s
     });
     for p in &mut parts {
         let c = p.mid[0];
-        p.row.iter_mut().for_each(|x| *x = *x * c);
+        let row = std::mem::take(&mut p.row);
+        p.row = vec![F::ZERO; row.len()];
+        with(Scale(&row, c, &mut p.row));
     }
     let mut rows = vec![];
     for _ in 0..d.rows {

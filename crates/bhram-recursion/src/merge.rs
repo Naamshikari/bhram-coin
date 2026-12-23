@@ -6,12 +6,12 @@
 //! by x, so no proof can stand below itself.
 use crate::block;
 use crate::field::K;
-use crate::gadget::{Builder, Circuit, Size};
+use crate::gadget::{Builder, Circuit, Lc, Size};
 use crate::pcs::{Level, Shape};
 use crate::payment::{self, Statement, Witness};
 use crate::prover;
 use crate::table::Table;
-use crate::verify::{fold, id_factors, statement, verify, Acc, Backend, Claim, Dims, Factor, Native, Refused, System, ID_BITS, PUBLIC};
+use crate::verify::{fold, id_factors, statement, verify, Acc, Backend, Claim, Dims, Factor, Native, Refused, Side, System, ID_BITS, PUBLIC};
 
 pub const LEAF: u64 = 1;
 pub const MERGE_LEAVES: u64 = 2;
@@ -27,10 +27,18 @@ pub struct Params {
 impl Params {
     /// At least 128 bits in each round by unique decoding ([`Shape::bits`]).
     pub fn standard() -> Params {
-        let v = |kappa, strata| Level { kappa, strata, queries: 128, grind: 22 };
+        let v = |kappa, strata| Level { kappa, strata, queries: 133, grind: 17 };
         Params {
             leaf: System { shape: Shape { log_len: 15, levels: vec![v(6, 5)] }, log_c: 13, pairs: 8, store: 2 },
             merge: System { shape: Shape { log_len: 22, levels: vec![v(6, 12), v(4, 8), v(3, 5)] }, log_c: 19, pairs: 8, store: 4 },
+        }
+    }
+    /// Sizes of the same form with next to no security: for tests of the circuits.
+    pub fn weak() -> Params {
+        let v = |kappa, strata| Level { kappa, strata, queries: 6, grind: 3 };
+        Params {
+            leaf: System { shape: Shape { log_len: 15, levels: vec![v(6, 8)] }, log_c: 13, pairs: 8, store: 2 },
+            merge: System { shape: Shape { log_len: 19, levels: vec![v(6, 12), v(4, 8)] }, log_c: 17, pairs: 8, store: 2 },
         }
     }
     pub fn dims(&self) -> Dims {
@@ -116,10 +124,26 @@ fn child_words(r: &Record, merges: bool, out: &mut Vec<u64>) {
     out.extend(&r.proof);
 }
 
-/// A merge's circuit with its witness, not yet laid out.
-fn merge_builder(p: &Params, mut c: Circuit, merges: bool) -> Result<(Builder, K, [K; 4], Vec<u64>), Refused> {
-    let ch = children(&mut c, p, merges)?;
-    let (layer, d, acc) = close(&mut c, p, &ch)?;
+/// A claim of a circuit with its values.
+fn values(b: &Builder, c: &Claim<Circuit>) -> Claim<Native<'static>> {
+    let e = |x: &[Lc; 3]| [0, 1, 2].map(|i| b.eval(&x[i]));
+    let side = |s: &Side<Circuit>| Side { low: s.low.as_ref().map(|l| l.iter().map(e).collect()), eq: s.eq.iter().map(e).collect() };
+    let factors = |f: &[Factor<Circuit>]| {
+        f.iter()
+            .map(|f| match f {
+                Factor::Eq(x) => Factor::Eq(e(x)),
+                Factor::Power(x) => Factor::Power(e(x)),
+            })
+            .collect()
+    };
+    Claim { col: side(&c.col), row: side(&c.row), m: factors(&c.m), id: factors(&c.id), value: e(&c.value) }
+}
+
+/// A merge's circuit with its witness, not yet laid out: the layer, the digest and the accumulator too.
+type Merge = (Builder, K, [K; 4], Vec<u64>);
+
+fn close_merge(p: &Params, mut c: Circuit, ch: &Pending<Circuit>, merges: bool) -> Result<Merge, Refused> {
+    let (layer, d, acc) = close(&mut c, p, ch)?;
     c.done()?;
     let id = c.k(K(if merges { MERGE_MERGES } else { MERGE_LEAVES }));
     let h = statement(&mut c, &id, &layer, &d, Some(&acc));
@@ -148,21 +172,6 @@ pub struct Prover {
 }
 
 impl Prover {
-    /// The words of a merge's witness: both children, then the fold's proof.
-    fn stream(params: &Params, table: &Table, kids: [&Record; 2]) -> Result<Vec<u64>, Refused> {
-        let merges = kids[0].id != LEAF;
-        if (kids[1].id != LEAF) != merges || kids[0].layer != kids[1].layer {
-            return Err(Refused::Circuit);
-        }
-        let mut s = if merges { vec![layer_word(kids[0].layer).0] } else { vec![] };
-        kids.iter().for_each(|k| child_words(k, merges, &mut s));
-        let mut n = Native::new(&s);
-        let c = children(&mut n, params, merges)?;
-        n.done()?;
-        let f = prover::prove_fold(table, &c.states.iter().collect::<Vec<_>>(), &c.claims);
-        s.extend(f);
-        Ok(s)
-    }
     /// Lays out and proves.
     fn finish(&self, id: u64, b: Builder, rest: (u32, [K; 4], Vec<u64>), seed: &[u64; 4]) -> Result<Record, Refused> {
         let sys = self.params.system(id);
@@ -179,7 +188,9 @@ impl Prover {
         let (s, w) = payment::example(1);
         let mut all = vec![(LEAF, leaf_builder(&s, &w))];
         for id in [MERGE_LEAVES, MERGE_MERGES] {
-            all.push((id, merge_builder(&params, Circuit::blank(), id == MERGE_MERGES)?.0));
+            let mut c = Circuit::lenient(&[]);
+            let ch = children(&mut c, &params, id == MERGE_MERGES)?;
+            all.push((id, close_merge(&params, c, &ch, id == MERGE_MERGES)?.0));
         }
         let sizes = all.iter().map(|(id, b)| (*id, b.size())).collect();
         let entries = all.into_iter().map(|(id, b)| Some(b.finish(params.system(id))?.entries)).collect::<Option<Vec<_>>>();
@@ -190,17 +201,36 @@ impl Prover {
     pub fn leaf(&self, s: &Statement, w: &Witness, seed: &[u64; 4]) -> Result<Record, Refused> {
         self.finish(LEAF, leaf_builder(s, w), (0, s.digest(), vec![]), seed)
     }
+    /// The circuit that merges two proofs of the same layer, with its witness, as a record without a proof.
+    /// If `lenient`, children that do not pass are taken too: what a lying prover has.
+    pub fn witness(&self, kids: [&Record; 2], lenient: bool) -> Result<(Builder, Record), Refused> {
+        let merges = kids[0].id != LEAF;
+        if !lenient && ((kids[1].id != LEAF) != merges || kids[0].layer != kids[1].layer) {
+            return Err(Refused::Circuit);
+        }
+        let clock = prover::Clock::new();
+        let mut s = if merges { vec![layer_word(kids[0].layer).0] } else { vec![] };
+        kids.iter().for_each(|k| child_words(k, merges, &mut s));
+        let mut c = if lenient { Circuit::lenient(&s) } else { Circuit::new(&s) };
+        let ch = children(&mut c, &self.params, merges)?;
+        clock.at("children checked");
+        let claims: Vec<_> = ch.claims.iter().map(|x| values(&c.b, x)).collect();
+        let states: Vec<[K; 4]> = ch.states.iter().map(|x| [0, 1, 2, 3].map(|i| c.b.eval(&x[i]))).collect();
+        c.then(&prover::prove_fold(&self.table, &states.iter().collect::<Vec<_>>(), &claims));
+        clock.at("claims folded");
+        let (b, layer, d, acc) = close_merge(&self.params, c, &ch, merges)?;
+        clock.at("witness");
+        debug_assert!(lenient || layer == layer_word(kids[0].layer + 1));
+        let id = if merges { MERGE_MERGES } else { MERGE_LEAVES };
+        Ok((b, Record { id, layer: kids[0].layer + 1, d, acc, proof: vec![] }))
+    }
+    /// The proof for what [`Self::witness`] gave.
+    pub fn prove(&self, (b, r): (Builder, Record), seed: &[u64; 4]) -> Result<Record, Refused> {
+        self.finish(r.id, b, (r.layer, r.d, r.acc), seed)
+    }
     /// Merges two proofs of the same layer; refuses children that do not pass.
     pub fn merge(&self, kids: [&Record; 2], seed: &[u64; 4]) -> Result<Record, Refused> {
-        let merges = kids[0].id != LEAF;
-        let clock = prover::Clock::new();
-        let s = Self::stream(&self.params, &self.table, kids)?;
-        clock.at("children checked, claims folded");
-        let (b, layer, d, acc) = merge_builder(&self.params, Circuit::new(&s), merges)?;
-        debug_assert_eq!(layer, layer_word(kids[0].layer + 1));
-        clock.at("witness");
-        let id = if merges { MERGE_MERGES } else { MERGE_LEAVES };
-        self.finish(id, b, (kids[0].layer + 1, d, acc), seed)
+        self.prove(self.witness(kids, false)?, seed)
     }
 }
 

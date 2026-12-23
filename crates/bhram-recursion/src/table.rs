@@ -16,6 +16,8 @@ pub struct Entry {
 pub struct Table {
     pub dims: Dims,
     circuits: Vec<Vec<Entry>>,
+    /// For each circuit the columns that have an entry, ascending, and for each entry its place in them.
+    columns: Vec<(Vec<u32>, Vec<u32>)>,
 }
 
 /// prod over the variables, bit b of the index at p[b].
@@ -81,7 +83,17 @@ impl Table {
         for c in &mut all {
             c.sort_unstable();
         }
-        Ok(Table { dims, circuits: all })
+        let columns = all
+            .iter()
+            .map(|c| {
+                let mut cols: Vec<u32> = c.iter().map(|e| e.col).collect();
+                cols.sort_unstable();
+                cols.dedup();
+                let at = c.iter().map(|e| cols.partition_point(|x| *x < e.col) as u32).collect();
+                (cols, at)
+            })
+            .collect();
+        Ok(Table { dims, circuits: all, columns })
     }
     pub fn circuit(&self, id: usize) -> &[Entry] {
         self.circuits.get(id).map_or(&[], |c| c)
@@ -97,13 +109,27 @@ impl Table {
             if id[i] == F::ZERO {
                 continue;
             }
+            let (cols, at) = &self.columns[i];
+            let weights: Vec<F> = cols.iter().map(|c| col.at(*c as usize)).collect();
+            // one product for each row of a matrix, one for each stretch of rows with the same high bits
+            let bits = row.low.len().trailing_zeros();
             let mut sum = F::ZERO;
-            for r in entries.chunk_by(|a, b| (a.m, a.row) == (b.m, b.row)) {
-                let inner = r.iter().fold(F::ZERO, |s, e| {
-                    let w = col.at(e.col as usize);
-                    s + if e.k == K::ONE { w } else { w.scale(e.k) }
-                });
-                sum += inner * row.at(r[0].row as usize) * m[r[0].m as usize];
+            let mut from = 0;
+            for stretch in entries.chunk_by(|a, b| (a.m, a.row >> bits) == (b.m, b.row >> bits)) {
+                let Some(high) = row.high.get((stretch[0].row >> bits) as usize) else {
+                    from += stretch.len();
+                    continue;
+                };
+                let mut part = F::ZERO;
+                for r in stretch.chunk_by(|a, b| a.row == b.row) {
+                    let inner = r.iter().zip(&at[from..]).fold(F::ZERO, |s, (e, c)| {
+                        let w = weights[*c as usize];
+                        s + if e.k == K::ONE { w } else { w.scale(e.k) }
+                    });
+                    from += r.len();
+                    part += inner * row.low[r[0].row as usize & (row.low.len() - 1)];
+                }
+                sum += part * *high * m[stretch[0].m as usize];
             }
             out += sum * id[i];
         }

@@ -1,7 +1,7 @@
 //! Proofs of a small circuit: accepted natively and as a circuit; damage and lies refused.
 use bhram_recursion::block;
 use bhram_recursion::field::K;
-use bhram_recursion::gadget::{add, constant, lc, scale, Built, Builder, Circuit, Lc};
+use bhram_recursion::gadget::{Group, Var, add, constant, lc, scale, Built, Builder, Circuit, Lc};
 use bhram_recursion::pcs::{Level, Shape};
 use bhram_recursion::prover::{prove, prove_fold, satisfied};
 use bhram_recursion::table::{Entry, Table};
@@ -160,7 +160,7 @@ fn the_verifier_as_a_circuit_agrees_and_does_not_depend_on_values() {
     }
     assert!(entries[0] == entries[1], "the circuit depends on the proof");
     // built from nothing it is the same
-    let mut c = Circuit::blank();
+    let mut c = Circuit::lenient(&[]);
     let f = id_factors(&mut c, 1);
     let h: [Lc; 4] = std::array::from_fn(|_| lc(c.b.alloc(K(0))));
     verify(&mut c, &s, &constant(K(1)), f, &h).unwrap();
@@ -200,5 +200,109 @@ fn claims_are_folded_into_one() {
         let words: &'static [u64] = prove_fold(&t, &states, &left.claims).leak();
         assert!(run(words, &left.claims).is_err());
         left.claims[i].value[1] += K(1);
+    }
+}
+
+/// Each group of constraints of the verifier's circuit is needed: a lie for each that no other group notices.
+/// (`Point` has none: no one finds a transcript whose challenge is one of 64 points in 2^192.)
+#[test]
+fn each_group_of_the_verifiers_constraints_is_needed() {
+    let s = sys();
+    let (b, p) = built(6);
+    let t = table(b.entries.clone());
+    let h = |c: &mut Circuit, p: &[u64]| -> [Lc; 4] { std::array::from_fn(|i| lc(c.b.alloc(K(p[i])))) };
+    let circuit = |proof: &[u64], sys: &System| {
+        let mut c = Circuit::lenient(proof);
+        let f = id_factors(&mut c, 1);
+        let h = h(&mut c, &p);
+        let left = verify(&mut c, sys, &constant(K(1)), f, &h).unwrap();
+        c.done().unwrap();
+        (c, left)
+    };
+    let of = |proof: &[u64], sys: &System| circuit(proof, sys).0.b.violated().into_iter().collect::<Vec<_>>();
+    let good = prove(&s, block::triple(), &b.entries, 1, &b.z, &SEED);
+    assert_eq!(of(&good, &s), []);
+    let with = |at: usize, bit: u32| {
+        let mut z = b.z.clone();
+        z[at].0 ^= 1 << bit;
+        prove(&s, block::triple(), &b.entries, 1, &z, &SEED)
+    };
+    // provers that open truly what they committed: a glue word, a carry that no glue has
+    assert_eq!(of(&with(s.base() + 5, 3), &s), [Group::Check(Refused::Glue)]);
+    assert_eq!(of(&with(30, 9), &s), [Group::Check(Refused::Bits)]);
+    // a prover without the work
+    let mut idle = s.clone();
+    idle.shape.levels.iter_mut().for_each(|l| l.grind = 0);
+    let lazy = prove(&idle, block::triple(), &b.entries, 1, &b.z, &SEED);
+    assert_eq!(of(&lazy, &idle), []);
+    assert_eq!(of(&lazy, &s), [Group::Check(Refused::Grinding)]);
+    // another salt in the last level
+    let tail = 6 * s.shape.left(1) as usize + 3;
+    let mut d = good.clone();
+    let l = &s.shape.levels[1];
+    assert!(l.queries == 9 && l.depth() - l.strata == 4);
+    let end = d.len() - tail - 4 * 3 - (l.queries - 1) * (4 + s.shape.width(1) + 16);
+    d[end - 16 - s.shape.width(1) - 4] ^= 1;
+    assert_eq!(of(&d, &s), [Group::Check(Refused::Tree)]);
+    // the last round changed, and the matrices' value given truly for the new point
+    let mut d = good.clone();
+    let n = d.len();
+    d[n - 9] ^= 1;
+    let left = circuit(&d, &s).1;
+    let mut nat = Native::new(&good);
+    let f = id_factors(&mut nat, 1);
+    let mut claims = verify(&mut nat, &s, &K(1), f, &[0, 1, 2, 3].map(|i| K(p[i]))).unwrap().claims;
+    let c = circuit(&d, &s).0;
+    claims[0].col.eq = left.claims[0].col.eq.iter().map(|x| [0, 1, 2].map(|i| c.b.eval(&x[i]))).collect();
+    let g = t.value(&claims[0]);
+    (0..3).for_each(|i| d[n - 3 + i] = g.0[i].0);
+    assert_eq!(of(&d, &s), [Group::Check(Refused::Table)]);
+
+    // words that a prover of the outer circuit may choose. A word that is not a bit: two high bits of an
+    // index, which nothing else has, with the same sum
+    let (mut c, _) = circuit(&good, &s);
+    let bits = c.b.bits_with_no_other_use();
+    assert!(!bits.is_empty());
+    let (lo, hi) = bits[0];
+    let (x, y) = (c.b.value(lo), c.b.value(hi));
+    c.b.set(lo, x + K(2));
+    c.b.set(hi, y + K(1));
+    assert_eq!(c.b.violated().into_iter().collect::<Vec<_>>(), [Group::Bit]);
+    // the last hash with another counter
+    let (mut c, left) = circuit(&good, &s);
+    let u = c.b.size().blocks as u32 - 1;
+    let w: [u64; 256] = std::array::from_fn(|j| c.b.value(Var::Hash(u, j as u8)).0);
+    let half = |w: u64| [w as u32, (w >> 32) as u32];
+    let cv: Vec<u32> = w[8..12].iter().flat_map(|w| half(*w)).collect();
+    let [len, flags] = half(w[21]);
+    let new = block::fill_swapped(w[..8].try_into().unwrap(), false, cv.try_into().unwrap(), 1, len, flags & 0x7fff_ffff);
+    assert_ne!(new[248..], w[248..]);
+    (0..=255u8).for_each(|j| c.b.set(Var::Hash(u, j), K(new[j as usize])));
+    assert!(c.b.violated().contains(&Group::Wire));
+    assert_eq!(left.state.len(), 4);
+    // a value: G's place in the last check is the only one of the last product
+    let (mut c, _) = circuit(&good, &s);
+    let v = c.b.last_product();
+    let k = c.b.value(v);
+    c.b.set(v, k + K(1));
+    assert!(c.b.violated().contains(&Group::Value));
+
+    // the fold: its last value
+    let state = [K(5); 4];
+    let words = prove_fold(&t, &[&state], &claims[1..]);
+    for bad in [false, true] {
+        let mut w = words.clone();
+        if bad {
+            *w.last_mut().unwrap() ^= 1;
+        }
+        let mut c = Circuit::lenient(&good);
+        c.then(&w);
+        let f = id_factors(&mut c, 1);
+        let h = h(&mut c, &p);
+        let left = verify(&mut c, &s, &constant(K(1)), f, &h).unwrap();
+        let st = state.map(constant);
+        fold(&mut c, t.dims, &[&st], &left.claims[1..]).unwrap();
+        c.done().unwrap();
+        assert_eq!(c.b.violated().into_iter().collect::<Vec<_>>(), if bad { vec![Group::Check(Refused::Fold)] } else { vec![] });
     }
 }

@@ -12,4 +12,5 @@ rust-version.workspace = true
 unsafe_code = "deny"
 
 [dependencies]
-blake3 = { version = "=1.8.9", default-features = false }
+# std only for finding the processor's vector instructions at run time: provers hash a lot
+blake3 = { version = "=1.8.9", default-features = false, features = ["std"] }

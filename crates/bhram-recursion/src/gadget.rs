@@ -56,12 +56,29 @@ fn known(a: &Lc) -> Option<K> {
 /// A constraint: the sum of the products equals the combination.
 type Row = (Vec<(Lc, Lc)>, Lc);
 
+/// What a constraint is there for. Tests show for each group a lie that no other group notices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    /// The words around a hash block: chaining value, message, counter, length, flags, constants.
+    Wire,
+    /// A word is 0 or 1.
+    Bit,
+    /// A new word is a sum of products, a sum of bits, a quotient.
+    Value,
+    /// A refusal of the verifier.
+    Check(Refused),
+    Public,
+}
+
 #[derive(Default)]
 pub struct Builder {
     blocks: Vec<[u64; 256]>,
     free: Vec<(u64, Option<(u32, u8)>)>,
     publics: Vec<u64>,
     rows: Vec<Row>,
+    /// For each constraint its group.
+    groups: Vec<Group>,
+    group: Option<Group>,
 }
 
 /// A circuit's matrices and a witness.
@@ -101,11 +118,59 @@ impl Builder {
     fn products(&self, p: &[(Lc, Lc)]) -> K {
         p.iter().fold(K::ZERO, |s, (a, b)| s + self.eval(a) * self.eval(b))
     }
+    fn push(&mut self, r: Row) {
+        self.rows.push(r);
+        self.groups.push(self.group.unwrap_or(Group::Value));
+    }
+    /// Runs f with its constraints in group g, but for those that have one of their own.
+    fn within<T>(&mut self, g: Group, f: impl FnOnce(&mut Self) -> T) -> T {
+        let old = self.group.replace(g);
+        let x = f(self);
+        self.group = old;
+        x
+    }
+    /// The groups of the constraints that the values do not satisfy.
+    pub fn violated(&self) -> std::collections::BTreeSet<Group> {
+        let bad = |r: &Row| self.products(&r.0) != self.eval(&r.1);
+        self.rows.iter().zip(&self.groups).filter(|(r, _)| bad(r)).map(|(_, g)| *g).collect()
+    }
+    /// Gives a word another value: for tests.
+    pub fn set(&mut self, v: Var, k: K) {
+        match v {
+            Var::One => {}
+            Var::Public(i) => self.publics[i as usize] = k.0,
+            Var::Hash(u, j) => self.blocks[u as usize][j as usize] = k.0,
+            Var::Free(i) => self.free[i as usize].0 = k.0,
+        }
+    }
+    fn uses(&self) -> std::collections::HashMap<Var, usize> {
+        let mut n = std::collections::HashMap::new();
+        for (p, c) in &self.rows {
+            p.iter().flat_map(|(a, b)| [a, b]).chain([c]).flatten().for_each(|x| *n.entry(x.0).or_insert(0) += 1);
+        }
+        n
+    }
+    /// Neighbouring bits, lower first, that only their own constraint and one sum have: for tests.
+    pub fn bits_with_no_other_use(&self) -> Vec<(Var, Var)> {
+        let n = self.uses();
+        let bits: Vec<Var> = self.rows.iter().zip(&self.groups).filter(|(_, g)| **g == Group::Bit).map(|(r, _)| r.1[0].0).collect();
+        // three times in its own constraint and once in the sum
+        let lone = |v: &Var| n[v] == 4;
+        bits.windows(2)
+            .filter(|w| lone(&w[0]) && lone(&w[1]) && matches!((w[0], w[1]), (Var::Free(a), Var::Free(b)) if b == a + 1))
+            .map(|w| (w[0], w[1]))
+            .collect()
+    }
+    /// The last word that a sum of products defines: for tests.
+    pub fn last_product(&self) -> Var {
+        let r = self.rows.iter().zip(&self.groups).rev().find(|(r, g)| **g == Group::Value && !r.0.is_empty());
+        r.expect("a product").0 .1.iter().map(|x| x.0).max().expect("a new word")
+    }
     /// The next public word.
     pub fn public(&mut self, a: &Lc) {
         self.publics.push(self.eval(a).0);
         let p = lc(Var::Public(self.publics.len() as u8 - 1));
-        self.equal(&p, a);
+        self.within(Group::Public, |b| b.equal(&p, a));
     }
     pub fn alloc(&mut self, v: K) -> Var {
         self.free.push((v.0, None));
@@ -113,7 +178,7 @@ impl Builder {
     }
     pub fn zero(&mut self, a: Lc) {
         if !a.is_empty() {
-            self.rows.push((vec![], a));
+            self.push((vec![], a));
         }
     }
     pub fn equal(&mut self, a: &Lc, b: &Lc) {
@@ -141,10 +206,10 @@ impl Builder {
         }
         while let Some(p) = chunks.next() {
             if chunks.peek().is_none() {
-                self.rows.push((p.to_vec(), std::mem::take(&mut rest)));
+                self.push((p.to_vec(), std::mem::take(&mut rest)));
             } else {
                 let part = lc(self.alloc(self.products(p)));
-                self.rows.push((p.to_vec(), part.clone()));
+                self.push((p.to_vec(), part.clone()));
                 rest = add(&rest, &part);
             }
         }
@@ -162,7 +227,7 @@ impl Builder {
     /// A word that is 0 or 1.
     pub fn bit(&mut self, v: bool) -> Var {
         let x = self.alloc(K(v as u64));
-        self.rows.push((vec![(lc(x), lc(x))], lc(x)));
+        self.within(Group::Bit, |b| b.push((vec![(lc(x), lc(x))], lc(x))));
         x
     }
     /// A compression whose message is `pre`, its halves exchanged if `swap`, which must be 0 or 1, is 1.
@@ -174,6 +239,7 @@ impl Builder {
         let u = self.blocks.len() as u32;
         self.blocks.push(block::fill_swapped(pv, s, cvv.try_into().unwrap(), t, len, flags));
         let at = |j: usize| lc(Var::Hash(u, j as u8));
+        let old = self.group.replace(Group::Wire);
         for k in 0..4 {
             self.equal(&at(CV + k), &cv[k]);
         }
@@ -197,6 +263,7 @@ impl Builder {
         for k in 0..2 {
             self.equal(&at(IVW + k), &constant(IVS[k]));
         }
+        self.group = old;
         std::array::from_fn(|k| at(OUT + k))
     }
     /// The plain BLAKE3 hash of at most 128 words (one chunk).
@@ -285,28 +352,36 @@ impl Builder {
 }
 
 /// The verifier's backend that builds a circuit, reading the witness's proofs from a stream.
-pub struct Circuit<'a> {
+pub struct Circuit {
     pub b: Builder,
-    stream: &'a [u64],
+    stream: Vec<u64>,
+    at: usize,
     bits: HashSet<Var>,
-    /// Only the matrices are wanted: every word read is 0 and nothing is refused.
-    blank: bool,
+    /// Refuse as soon as a check fails.
+    strict: bool,
 }
 
-impl<'a> Circuit<'a> {
-    pub fn new(stream: &'a [u64]) -> Self {
-        Circuit { b: Builder::new(), stream, bits: HashSet::new(), blank: false }
+impl Circuit {
+    pub fn new(stream: &[u64]) -> Self {
+        Circuit { b: Builder::new(), stream: stream.to_vec(), at: 0, bits: HashSet::new(), strict: true }
     }
-    /// For the matrices alone, which do not depend on what is read.
-    pub fn blank() -> Self {
-        Circuit { blank: true, ..Circuit::new(&[]) }
+    /// Refuses nothing, and reads 0 after the stream's end. With an empty stream this gives the matrices, which
+    /// do not depend on what is read; with a false proof, what a lying prover would have.
+    pub fn lenient(stream: &[u64]) -> Self {
+        let mut c = Circuit::new(stream);
+        c.strict = false;
+        c
+    }
+    /// More words to read, after those before.
+    pub fn then(&mut self, stream: &[u64]) {
+        self.stream.extend(stream);
     }
     pub fn done(&self) -> Result<(), Refused> {
-        if self.stream.is_empty() { Ok(()) } else { Err(Refused::Length) }
+        if self.at == self.stream.len() { Ok(()) } else { Err(Refused::Length) }
     }
 }
 
-impl Backend for Circuit<'_> {
+impl Backend for Circuit {
     type W = Lc;
     fn k(&mut self, c: K) -> Lc {
         constant(c)
@@ -315,26 +390,29 @@ impl Backend for Circuit<'_> {
         norm(terms.iter().flat_map(|(w, c)| w.iter().map(move |&(v, k)| (v, if *c == K::ONE { k } else { k * *c }))).collect())
     }
     fn read(&mut self) -> Result<Lc, Refused> {
-        if self.blank {
-            return Ok(lc(self.b.alloc(K::ZERO)));
-        }
-        let (x, rest) = self.stream.split_first().ok_or(Refused::Length)?;
-        self.stream = rest;
-        Ok(lc(self.b.alloc(K(*x))))
+        let x = match self.stream.get(self.at) {
+            Some(x) => {
+                self.at += 1;
+                *x
+            }
+            None if self.strict => return Err(Refused::Length),
+            None => 0,
+        };
+        Ok(lc(self.b.alloc(K(x))))
     }
     fn dot(&mut self, pairs: &[(Lc, Lc)]) -> Lc {
         self.b.dot(pairs)
     }
     fn check(&mut self, pairs: &[(Lc, Lc)], c: &Lc, why: Refused) -> Result<(), Refused> {
-        if !self.blank && self.b.products(pairs) != self.b.eval(c) {
+        if self.strict && self.b.products(pairs) != self.b.eval(c) {
             return Err(why);
         }
-        self.b.sum_is(pairs, c);
+        self.b.within(Group::Check(why), |b| b.sum_is(pairs, c));
         Ok(())
     }
     fn bits(&mut self, w: &Lc, from: u32, why: Refused) -> Result<Vec<Lc>, Refused> {
         let v = self.b.eval(w).0;
-        if !self.blank && from > 0 && v.trailing_zeros() < from {
+        if self.strict && from > 0 && v.trailing_zeros() < from {
             return Err(why);
         }
         let mut all = w.clone();
@@ -345,14 +423,15 @@ impl Backend for Circuit<'_> {
             all.push((x, K(1 << i)));
             out.push(lc(x));
         }
-        self.b.zero(norm(all));
+        let g = if from > 0 { Group::Check(why) } else { Group::Value };
+        self.b.within(g, |b| b.zero(norm(all)));
         Ok(out)
     }
     fn quotients(&mut self, n: &[Lc; 3], d: &[[Lc; 3]], why: Refused) -> Result<Vec<[Lc; 3]>, Refused> {
         let value = |b: &Builder, x: &[Lc; 3]| F([b.eval(&x[0]), b.eval(&x[1]), b.eval(&x[2])]);
         let nv = value(&self.b, n);
-        let blank = self.blank;
-        let inverse = |x: F| x.inv().or(blank.then_some(F::ZERO)).ok_or(why);
+        let lenient = !self.strict;
+        let inverse = |x: F| x.inv().or(lenient.then_some(F::ZERO)).ok_or(why);
         // n has an inverse, so it is not 0
         let inv = inverse(nv)?;
         let inv = inv.0.map(|k| lc(self.b.alloc(k)));

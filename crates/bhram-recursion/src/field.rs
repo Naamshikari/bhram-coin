@@ -135,12 +135,15 @@ impl Mul for F {
     type Output = F;
     fn mul(self, o: F) -> F {
         let (a, b) = (self.0, o.0);
-        let mut c = [K::ZERO; 5];
-        for i in 0..3 {
-            for j in 0..3 {
-                c[i + j] += a[i] * b[j];
-            }
-        }
+        // Karatsuba: the products of sums give the mixed terms
+        let p = [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
+        let c = [
+            p[0],
+            (a[0] + a[1]) * (b[0] + b[1]) + p[0] + p[1],
+            (a[0] + a[2]) * (b[0] + b[2]) + p[0] + p[1] + p[2],
+            (a[1] + a[2]) * (b[1] + b[2]) + p[1] + p[2],
+            p[2],
+        ];
         // y^3 = y + 1, y^4 = y^2 + y
         F([c[0] + c[3], c[1] + c[3] + c[4], c[2] + c[4]])
     }
@@ -208,6 +211,13 @@ mod tests {
             let b = F([K(c[3]), K(c[4]), K(c[5])]);
             let d = F([K(c[6]), K(c[7]), K(c[8])]);
             assert_eq!(a * b, b * a);
+            let mut c = [K::ZERO; 5];
+            for i in 0..3 {
+                for j in 0..3 {
+                    c[i + j] += a.0[i] * b.0[j];
+                }
+            }
+            assert_eq!(a * b, F([c[0] + c[3], c[1] + c[3] + c[4], c[2] + c[4]]));
             assert_eq!((a * b) * d, a * (b * d));
             assert_eq!(a * (b + d), a * b + a * d);
             assert_eq!(a * a.inv().unwrap(), F::ONE);
