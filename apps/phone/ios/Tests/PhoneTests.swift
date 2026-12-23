@@ -90,7 +90,7 @@ final class PhoneTests: XCTestCase {
         try act(a, .offlineMake(amount: 20 * coin)); wait("fresh") { (b.shown.offline?.freshUntilMs ?? 0) > nowMs() && a.shown.offline?.notes.first?.role == .ready }
         for (m, n) in [(a, an), (b, bn)] { m.quiet = true; n.address = nil }
         let links = [BadLink.pair(.nfc, 240, 50), .pair(.bluetooth, 1724, 60), .pair(.wifi, 8192, 100), .pair(.qr, pictureBytes(), 40)]
-        let taker = Exchange(try Talk.ask(wallet: b.wallet, micro: 20 * coin, rangingToken: Data()), links.map(\.0), nil), giver = Exchange(Talk.pay(wallet: a.wallet, rangingToken: Data()), links.map(\.1), nil)
+        let taker = Exchange(try Talk.ask(wallet: b.wallet, micro: 20 * coin, rangingToken: Data()), links.map { $0.0 }, nil), giver = Exchange(Talk.pay(wallet: a.wallet, rangingToken: Data()), links.map { $0.1 }, nil)
         taker.start(); giver.start()
         wait("met") { taker.shown.stage == .compare && giver.shown.stage == .compare && taker.shown.distance != nil && giver.shown.distance != nil }
         XCTAssertEqual(taker.shown.meeting?.number, giver.shown.meeting?.number); XCTAssertEqual(taker.shown.distance, .notChecked)

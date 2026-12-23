@@ -78,8 +78,8 @@ struct LimitsView: View {
             let q = try w.readRequest(text: t); if q.private { throw Told("A limit needs a public address.") }
             let payees = try o.split { $0.isWhitespace || $0 == "," }.map { try w.readRequest(text: String($0)).to }
             var last: UInt64?; if !e.isEmpty { guard let d = UInt64(e), (1...3650).contains(d) else { throw Told("Choose 1 to 3650 days.") }; last = nowMs() + d * day }
-            let (each, all) = (try parseAmount(text: l), try parseAmount(text: s)); if each > all { throw Told("The limit is larger than what you set aside.") }
-            return (Budget(to: q.to, limit: each, periodMs: p, revocable: true, expiresAtMs: last, payees: payees), all)
+            let (share, all) = (try parseAmount(text: l), try parseAmount(text: s)); if share > all { throw Told("The limit is larger than what you set aside.") }
+            return (Budget(to: q.to, limit: share, periodMs: p, revocable: true, expiresAtMs: last, payees: payees), all)
         }) { r in
             switch r {
             case .failure(let e): problem = words(e)
@@ -274,7 +274,7 @@ struct Choice<T: Hashable>: View {
     init(_ label: String, _ all: [(T, String)], _ value: Binding<T>) { self.label = label; self.all = all; _value = value }
     var body: some View { VStack(alignment: .leading, spacing: 0) {
         Text(label).font(mona(14, 500, 100, .footnote)).foregroundStyle(C.soft)
-        ForEach(all, id: \.0) { v, t in Button { value = v } label: { HStack(spacing: 12) { ZStack { Circle().stroke(v == value ? C.gold : C.strong, lineWidth: 1.5); if v == value { Circle().fill(C.gold).padding(5) } }.frame(width: 18, height: 18); Text(t).font(mona(16)).foregroundStyle(v == value ? C.bone : C.soft); Spacer(minLength: 0) }.frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityAddTraits(v == value ? .isSelected : []) }
+        ForEach(all.indices, id: \.self) { i in let (v, t) = all[i]; Button { value = v } label: { HStack(spacing: 12) { ZStack { Circle().stroke(v == value ? C.gold : C.strong, lineWidth: 1.5); if v == value { Circle().fill(C.gold).padding(5) } }.frame(width: 18, height: 18); Text(t).font(mona(16)).foregroundStyle(v == value ? C.bone : C.soft); Spacer(minLength: 0) }.frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityAddTraits(v == value ? .isSelected : []) }
     }.padding(.vertical, 6) }
 }
 struct Tick: View { let t: String; @Binding var on: Bool; init(_ t: String, _ on: Binding<Bool>) { self.t = t; _on = on }
