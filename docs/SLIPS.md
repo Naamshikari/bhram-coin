@@ -90,7 +90,7 @@ Against PRIVATE-SPEC.md section 1, with the two halves of TAP-PROOF.md:
 3. `v_i = 0`, or `cm_i` is a leaf under the root;
 4. `C_i = BK(K_tap, b_i, v_i, s_i 24 fresh random bytes)`.
 
-**Statement, one text for everybody.** Agreed with branch `fold` as kind 2 of the section "Statement" that it writes into PRIVATE-SPEC.md: root 32, tree 4, `t_0`, `t_1`, `cm'_0`, `cm'_1` 32 each, value in 8 (always 0), value out 8 (the fee), context 32 = `tagged("pool-context", payment id)`; 212 bytes. Its digest is `BK(K_statement, those bytes)` with "private pool v2 statement". `Payment::statement` makes it.
+**Statement, one text for everybody.** Proposed to branch `fold` (22 Dec, answer open) as kind 2 of the section "Statement" that it writes into PRIVATE-SPEC.md: root 32, tree 4, `t_0`, `t_1`, `cm'_0`, `cm'_1` 32 each, value in 8 (always 0), value out 8 (the fee), context 32 = `tagged("pool-context", payment id)`; 212 bytes. Its digest is `BK(K_statement, those bytes)` with "private pool v2 statement". `Payment::statement` makes it.
 
 **B** (public: `C_0, C_1`, the new commitments, the fee; context: payment id):
 5. the same `C_i` from `b_i, v_i, s_i`;
