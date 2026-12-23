@@ -28,7 +28,7 @@ function warning(n: Numbers, steady: boolean, swing: boolean): Node[] {
     if (o.swing === "0") return n.outcomes.some((x) => x.percent < 0 && x.percent > p && x.swing === "0") ? "" : `From a fall of ${-p}% on nothing is left for you. `;
     return `After a fall of ${-p}% you have ${amount(o.swing)} BHRAM, worth ${amount(o.swingWorth)} ${n.currency}. `;
   };
-  const fall = `one BHRAM costs at least ${amount(n.safePrice)} ${n.currency}, a fall of ${percent(n.safeFallBps)}`;
+  const fall = `one BHRAM costs at least ${amount(n.safePrice)} ${n.currency}, a fall of ${percent(n.safeFallBps)} from the start`;
   return [
     h("p", { class: "lead" }, steady ? `You keep the value of ${amount(n.owed)} ${n.currency} as long as ${fall}.`
       : swing ? `You take every rise and every fall. The other side is whole as long as ${fall}; below that you have lost everything you put in.`

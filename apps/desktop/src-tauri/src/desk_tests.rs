@@ -248,3 +248,13 @@ fn a_budget_is_checked_before_it_is_made() {
     assert_eq!((p.amount, p.total.0), (Micro(5_000_000), 5_000_000 + p.fee.0));
     assert!(d.prepare(&Act::StopBudget { id: "00".repeat(32) }).is_err());
 }
+
+/// The switch of the balance swap: off, the window cannot even ask for it.
+#[test]
+fn the_balance_swap_is_only_where_it_was_switched_on() {
+    let on = cfg!(feature = "swap");
+    for ask in [r#"{"do":"swap","act":{"do":"rules"}}"#, r#"{"do":"swap","act":{"do":"offer","swap":"00","price":"1.6","minutes":60}}"#] {
+        assert_eq!(serde_json::from_str::<Act>(ask).is_ok(), on, "{ask}");
+    }
+    assert_eq!(bhram_lang::TEMPLATES.iter().any(|t| t.0 == "swap"), on);
+}

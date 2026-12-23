@@ -94,6 +94,16 @@ jobs:
           # Findings stop the run on one system; elsewhere they are shown.
           cargo clippy --locked --all-targets -- ${{ runner.os == 'Linux' && '-D warnings' || '' }}
           cargo test --locked
+      # Off in every build people get, and still kept in order (docs/SWAP.md).
+      - name: The balance swap, switched on
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          cargo test --locked -p bhram-lang --features swap --test swap --test examples
+          cargo test --locked -p bhram-wallet --features swap swap
+          cd apps/desktop
+          BHRAM_SWAP=1 npm run build
+          (cd src-tauri && cargo test --locked --features swap swap)
+          npm run build
       - name: Known weaknesses in what we use
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |

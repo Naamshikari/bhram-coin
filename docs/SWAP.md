@@ -2,9 +2,11 @@
 
 Two people lock BHRAM together. The **steady side** (Ann) keeps the value of her part in a currency. The **swing side** (Bob) takes the rises and the falls. No coin is made, nobody issues anything, and nobody promises a price.
 
-**Verdict: do not put it in the app now.** The arithmetic works and the contract is written. What is missing cannot be programmed: a real market price for BHRAM, people who want the swing side, and a lawyer's word that ordinary people may use it. Section 9 has the reasons and the conditions for asking again.
+**Verdict: built, and switched off.** The arithmetic works. What is missing cannot be programmed: a real market price for BHRAM, people who want the swing side, and a lawyer's word that ordinary people may use it. The owner decided on 22 December 2026: it is in the code, off, and is opened when section 9 is true.
 
-Where things are: contract `crates/bhram-lang/tests/apart/swap.bhs` (not among the templates, so no app offers it); tests `crates/bhram-lang/tests/swap.rs`; price model `docs/research/swap_model.py`. What was run and what was not: section 10.
+**The one switch:** `node packaging/build.ts --swap`. It builds the app with the feature `swap` and the window with `BHRAM_SWAP=1`; the app's build script refuses a mix of the two. Without it the contract is not among the templates, the wallet and the app have no code for it, and the window has not one word of it (`apps/desktop/tests/swap.test.ts` reads the built window). There is no setting in the app that turns it on. What a switch cannot do: BHRAM Script is open to everyone, so anybody can publish the same contract as a file of their own, and the general Contracts screen would show it like any other.
+
+Where things are: contract `crates/bhram-lang/examples/swap.bhs`, tests `crates/bhram-lang/tests/swap.rs`; wallet `crates/bhram-wallet/src/swap.rs` and `wallet_swap.rs`; app `desk_swap.rs` and `ui/src/screens/swap.ts`; price model `docs/research/swap_model.py`. What was run and what was not: section 10.
 
 Marks: [S] a source was read, [K] from memory and not checked, [D] derived here, [M] model data, not market data.
 
@@ -13,7 +15,7 @@ Marks: [S] a source was read, [K] from memory and not checked, [D] derived here,
 | Word | Meaning |
 |---|---|
 | `x`, `y` | BHRAM that Ann and Bob lock. The pot is `x + y` |
-| `P0` | the start price, signed by both |
+| `P0` | the start price: one side writes it, the other agrees by joining |
 | `owed` | `x * P0`: what Ann keeps, in millionths of the currency |
 | `P1` | the price at the end |
 
@@ -27,11 +29,13 @@ safe price = owed / pot        safe fall = 1 - safe price / price now
 
 > "You keep 200 dollars as long as BHRAM falls less than 33.3 % from today's price. If it falls further you get all 150 BHRAM, and they are worth less than 200 dollars. Nobody owes you the difference."
 
-At the start the safe fall is `y / (x + y)`. This is a limit of arithmetic, not of this design: the pot is worth `pot * P1`, and nobody can take more out of it than is in it [D].
+At the start the safe fall is `y / (x + y)`. The contract wants `y >= x`, so it is at least 50 %, and nobody can bet with more than twice their coins. (The 33.3 % above is the example of a margin of 50, which the contract refuses.) This is a limit of arithmetic, not of this design: the pot is worth `pot * P1`, and nobody can take more out of it than is in it [D].
 
 | Action | Who | What |
 |---|---|---|
-| `create` | both sign | locks `x`, `y`, the fee and the tips; fixes `P0`, the end (over 1 hour, at most 90 days) and 3 or 5 price sources |
+| `create` | one side | writes all terms, names the other side and puts its own coins in; fixes the currency, `P0`, the end (at most 30 days) and 3 or 5 price sources |
+| `join` | the other side | agrees to every term by bringing exactly its coins, within a day at most. A price that waits is a gift to whoever may take it (section 4), so the app proposes one hour |
+| `cancel` | the first side; anyone once the time to join is over | all of it goes back |
 | `add` | anyone | more margin, so a wider safe fall |
 | `offer` | Bob | "until 15:00 you may take value out at this price", at most a day ahead |
 | `spend` | Ann | pays a shop, or herself, from her value at exactly Bob's offered price |
@@ -47,6 +51,8 @@ At the start the safe fall is `y / (x + y)`. This is a limit of arithmetic, not 
 **What it cannot promise:** that a price is true; that a sale at that price is possible; that a side finds a new partner afterwards.
 
 ## 2. The numbers
+
+The contract refuses a margin below the stake. The columns for margin 50 show why.
 
 Ann locks 100 BHRAM at 2.00, so 200 are owed. Exact arithmetic, before fees. In brackets: what Bob won or lost on his own money.
 
@@ -150,7 +156,7 @@ This is not legal advice; it is what a lawyer must be asked **before anybody out
 
 - **USA.** The CFTC held bZeroX's founders liable for a protocol, without an operator in the usual sense, that gave ordinary people leveraged positions outside a registered market, and it also went after the DAO that followed [S: [CFTC 8590-22](https://cftc.gov/PressRoom/PressReleases/8590-22)]. Swaps with people who are not "eligible contract participants" belong on a registered exchange [K].
 - **United Kingdom.** The ban on crypto derivatives for ordinary customers stays in place [S: [FCA, updated Feb 2026](https://www.fca.org.uk/news/press-releases/fca-opens-retail-access-crypto-etns)].
-- **European Union.** ESMA said in February 2026 that leveraged crypto contracts under other names probably fall under the national rules for contracts for difference: leverage limits, risk warning, close-out, no loss beyond the stake [S: [summary](https://www.regulationtomorrow.com/2026/02/esma-reminds-firms-of-their-obligations-under-cfd-product-intervention-measures-amid-rising-offerings-of-perpetual-futures/)]. The limit for crypto is 2:1 [K]; margin below 1 would break it.
+- **European Union.** ESMA said in February 2026 that leveraged crypto contracts under other names probably fall under the national rules for contracts for difference: leverage limits, risk warning, close-out, no loss beyond the stake [S: [summary](https://www.regulationtomorrow.com/2026/02/esma-reminds-firms-of-their-obligations-under-cfd-product-intervention-measures-amid-rising-offerings-of-perpetual-futures/)]. The limit for crypto is 2:1 [K]; margin below 1 would break it, and the contract refuses that.
 - **Canada, British Columbia,** where the project is run: derivatives are supervised by the [BCSC](https://www.bcsc.bc.ca/industry/derivatives). The exact definition and exemptions were not found in this search. **This is the first question, not the last.**
 - **India** and other countries of likely users: not looked at.
 
@@ -160,19 +166,19 @@ Rules whatever the answer: never the words "stablecoin", "guaranteed", "risk-fre
 
 ## 9. The verdict
 
-**Not now.** In order of weight:
+**Not open now.** In order of weight:
 
 1. **There is no price.** Nothing here has a market. A swap on a coin without one is settled by opinion, and with a thin market it pays whoever pushes it (section 4).
 2. **It fails when it is needed.** The margin is the same coin, so it shrinks in the same crash. Only short terms and three coins of margin make it dependable, and then Bob has little reason to come.
 3. **The law.** In several large markets ordinary people may not be offered this at all, and founders have been held liable.
 4. **It does not solve W8 alone.** Ann's value is public (contracts are public today), cannot be paid offline, and to pay a shop she needs a partner whose wallet is awake.
-5. **It invites the wrong use.** The same contract with a small margin is a gambling machine at 5-fold and more. People who should not touch it would.
+5. **It invites the wrong use.** With a small margin it would be a gambling machine at 5-fold and more, so the contract stops at twofold. Twofold on a falling coin still ruins people.
 
 In favour, honestly: it is the only shape found that gives steadiness without an issuer, a promise or an admin; losses stay inside one contract; and it costs the core nothing, being an ordinary contract that anybody can write. That last point also means that not shipping it does not prevent it.
 
 **What helps people now, without a derivative:** prices written in the currency, and BHRAM counted at the moment of the tap, bought or sold for as short a time as possible. That carries the swing for minutes, not weeks, and gives most shops what they ask for. It needs a price too, but a wrong one costs one purchase, and both people see it.
 
-**Ask again when all of these are true:**
+**It is opened when all of these are true:**
 1. BHRAM has traded for a year in at least three separate markets, and moving the hourly average by 5 % costs more than the largest pot allowed.
 2. A lawyer has answered section 8 in writing for each country in the build.
 3. On the test network, strangers (not the team) took the swing side at margin 1 or more for 100 swaps, and more than half renewed after a fall.
@@ -180,7 +186,7 @@ In favour, honestly: it is the only shape found that gives steadiness without an
 5. Real prices, not the model, give "not whole" below 1 % a year at the smallest margin allowed.
 6. Somebody outside has reviewed the contract.
 
-If it is built then: margin at least 1, terms of at most 30 days, `leave_early` run by the wallet, sources that sign once for everybody.
+Margin of at least 1 and at most 30 days are in the contract. Still to build before it opens: `leave_early` started by the wallet itself when the price comes near the safe price (the app knows no price today, so a person has to press it), and sources that sign once for everybody.
 
 ## 10. What was tested, what was not
 

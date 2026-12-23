@@ -61,7 +61,7 @@ test("a new swap shows what a fall costs before it can be offered", () => open("
   await fill("50");
   await p.getByText("at least as large as the coins").waitFor();
   await fill("100");
-  await p.getByText("You keep the value of 200 USD as long as one BHRAM costs at least 1 USD, a fall of 50%.").waitFor();
+  await p.getByText("You keep the value of 200 USD as long as one BHRAM costs at least 1 USD, a fall of 50% from the start.").waitFor();
   await p.getByText("After a fall of 80% you get all 200 BHRAM, and they are worth 80 of your 200 USD.").waitFor();
   await press(p, "Review");
   await p.getByText("Tick the box once you have read the numbers.").waitFor();
