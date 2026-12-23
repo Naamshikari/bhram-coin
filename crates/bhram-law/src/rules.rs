@@ -39,9 +39,14 @@ pub const TRIAL_MS: u64 = 30 * DAY_MS;
 /// After rules threw themselves out, support for the next normal change
 /// counts only from this much later. A repair may come sooner.
 pub const COOLING_MS: u64 = 30 * DAY_MS;
-/// Standing still: no block for this long. An idle network makes one a
-/// minute.
-pub const STALL_MS: u64 = 6 * 3600 * 1000;
+/// In that time, a block this long after its parent is a kernel block: no
+/// transactions, no module at work, so no new rule can keep it from being
+/// made. An idle network makes a block a minute.
+pub const KERNEL_GAP_MS: u64 = 10 * 60 * 1000;
+/// So many kernel blocks in a row, six hours at least, and the network goes
+/// back. Blocks are counted, not clocks: everybody does it at the same height,
+/// and with a third silent, which is no fault of the rules, nobody does.
+pub const KERNEL_BLOCKS: u32 = 36;
 
 /// More than two thirds, without rounding.
 pub fn enough(weight: u128, all: u128) -> bool {

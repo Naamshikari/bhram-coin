@@ -725,6 +725,7 @@ impl Ledger {
         &mut self,
         time_ms: u64,
         signers: &[OwnerCommit],
+        kernel: bool,
     ) -> Result<(Option<EpochSummary>, Vec<Note>)> {
         for s in signers {
             let id = self.key_owner.get(s).ok_or(Error::UnknownValidator)?;
@@ -757,14 +758,18 @@ impl Ledger {
             let summary = self.close_epoch()?;
             self.turn_rules()?;
             self.roll_meters();
-            let mut notes = self.modules_on_epoch()?;
-            notes.extend(self.pay_due()?);
-            notes.extend(self.modules_on_block()?);
+            let mut notes = self.pay_due()?;
+            if !kernel {
+                notes.extend(self.modules_on_epoch()?);
+                notes.extend(self.modules_on_block()?);
+            }
             return Ok((Some(summary), notes));
         }
         self.roll_meters();
         let mut notes = self.pay_due()?;
-        notes.extend(self.modules_on_block()?);
+        if !kernel {
+            notes.extend(self.modules_on_block()?);
+        }
         Ok((None, notes))
     }
 
@@ -802,10 +807,14 @@ impl Ledger {
         self.check_time(h.time_ms, block.txs.is_empty())?;
         self.check_parent(block, parent)?;
         let mut l = self.clone();
-        l.back_after_stall(h.time_ms)?;
+        let kernel = l.is_kernel_block(h.time_ms);
+        if kernel && !block.txs.is_empty() {
+            return Err(Error::Block("a kernel block carries nothing"));
+        }
+        l.count_kernel_block(kernel)?;
         l.mix_in(h.time_ms, &h.proposer, &h.reveal, &h.outside)?;
         let signers = block.parent_commit.as_ref().map(|c| c.signers.as_slice());
-        let (epoch, module_notes) = l.open_block(h.time_ms, signers.unwrap_or_default())?;
+        let (epoch, module_notes) = l.open_block(h.time_ms, signers.unwrap_or_default(), kernel)?;
         let mut txs = Vec::with_capacity(block.txs.len());
         for tx in &block.txs {
             txs.push(l.apply_tx(tx)?);
@@ -846,10 +855,12 @@ impl Ledger {
         let mut l = self.clone();
         let mut refused = Vec::new();
         self.check_time(time_ms, false)?;
-        l.back_after_stall(time_ms)?;
+        let kernel = l.is_kernel_block(time_ms);
+        l.count_kernel_block(kernel)?;
+        let candidates = if kernel { &[] } else { candidates };
         l.mix_in(time_ms, &proposer, &reveal, &outside)?;
         let signers = parent_commit.as_ref().map(|c| c.signers.as_slice());
-        l.open_block(time_ms, signers.unwrap_or_default())?;
+        l.open_block(time_ms, signers.unwrap_or_default(), kernel)?;
         let mut size = Block::body_bytes(&parent_commit, &[])
             .len()
             .saturating_add(BlockHeader::MAX_BYTES);

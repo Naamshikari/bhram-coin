@@ -53,8 +53,12 @@ A program without the new rules stops with `OtherRules` and changes nothing.
   records.
 - **In the first 30 days**, if a changed module fails at its own work or its
   records stop matching its bucket.
-- **In the first 30 days**, if there is no block for six hours: the next block,
-  whose time shows it, is under the old rules. Nobody has to decide anything.
+- **In the first 30 days**, after 36 kernel blocks in a row. A block ten minutes
+  or more after its parent must be a **kernel block**: no transactions, no module
+  at work, so new rules cannot keep it from being made. Everybody returns at the
+  same height. Blocks are counted and not clocks or epochs: by clocks some would
+  return while others still finish a slow block. If a third is silent there are
+  no such blocks and nothing returns; the rules are not the cause then.
 
 Nothing that was final is undone; only what comes next follows the old rules.
 A module whose old version cannot read the newer records stands still with its
@@ -102,9 +106,9 @@ module can still judge its own exits.
 | Attack | Answer |
 |---|---|
 | Vote with bonds bought for a day | 14 days of support, and more than two thirds of all weight |
-| Say ready and then stand still | six hours, then the old rules |
+| Say ready and then stand still | a third can stop any network; when it is back, blocks go on |
 | Stop the network on purpose to undo a good change | needs a third, who can stop it anyway; the change can be published anew with another text |
-| A leader writes a time six hours ahead to undo a change | the others compare it with their clocks and do not vote for it |
+| A leader writes a time ten minutes ahead to make a kernel block | the others compare it with their clocks and do not vote for it, and 36 in a row are needed |
 | Change written before a repair, carried out after it | it names the rule it replaces and no longer fits |
 | Break a module to get the short lane | the lane changes that module only |
 | Fill the eight places for proposals | one without votes makes room for a new one |
@@ -123,7 +127,7 @@ module can still judge its own exits.
   hashes or in the ledger's core needs a new program, installed by people.
 - **Limit the steps of a slow module.** Modules are native code today, and native
   code has no steps to count. What is limited: 300 units of proof work a block
-  (as the module states them), the block's size, and six hours without a block.
+  (as the module states them), the block's size, and 36 kernel blocks.
   A module that makes blocks slow but not impossible passes. A hard limit per
   transaction and block comes with modules written for the VM, which counts.
 - **Make a finder honest.** Claiming pays more than stealing only if

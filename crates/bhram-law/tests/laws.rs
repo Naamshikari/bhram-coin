@@ -4,6 +4,7 @@ use bhram_core::*;
 use bhram_law::exit::{Meter, DAY_MS};
 use bhram_law::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::result::Result;
 
 const T: u64 = 1_800_000_000_000;
 const B: u64 = 1_000_000;

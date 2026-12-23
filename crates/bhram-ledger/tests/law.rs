@@ -402,7 +402,9 @@ fn an_opened_trap_pays_the_finder_and_stops_the_module_at_once() {
     let tx = put(&c, &copycat, bhram(50));
     c.block(MIN_BLOCK_MS, &[tx]);
     // A network that stands still after it goes back, and to the stop too.
-    c.block(STALL_MS, &[]);
+    for _ in 0..KERNEL_BLOCKS {
+        c.block(KERNEL_GAP_MS, &[]);
+    }
     assert_eq!(c.ledger.stop_of(ME).unwrap().why, Why::Trap);
 }
 
@@ -505,7 +507,7 @@ fn rules_that_fail_throw_themselves_out() {
 }
 
 #[test]
-fn a_network_that_new_rules_stopped_goes_back_after_six_hours() {
+fn a_network_that_new_rules_stopped_goes_back_after_36_kernel_blocks() {
     let mut c = chain(chest(1, FINE), vec![chest(2, FINE)]);
     days(&mut c, 2);
     let author = key(6, 0);
@@ -519,13 +521,30 @@ fn a_network_that_new_rules_stopped_goes_back_after_six_hours() {
     while now(&c).version == 1 {
         days(&mut c, 1);
     }
-    // A pause that is no standstill changes nothing.
-    c.block(STALL_MS - 1, &[]);
+    // One long pause, or many short ones, are no fault of the rules.
+    c.block(DAY_MS, &[]);
+    for _ in 0..KERNEL_BLOCKS + 1 {
+        c.block(KERNEL_GAP_MS - 1, &[]);
+    }
+    // Nor do kernel blocks count that are not in a row.
+    for _ in 0..KERNEL_BLOCKS - 1 {
+        c.block(KERNEL_GAP_MS, &[]);
+    }
+    c.block(HEARTBEAT_MS, &[]);
     assert_eq!(now(&c).version, 2);
+    // A kernel block takes no transaction, so none can hold it up.
     let height = c.ledger.height();
-    c.block(STALL_MS, &[]);
+    let tx = c.pay(&author, &key(6, 1), 5);
+    for i in 0..KERNEL_BLOCKS {
+        assert_eq!(now(&c).version, 2, "{i}");
+        let (b, _) = c.build(KERNEL_GAP_MS, std::slice::from_ref(&tx));
+        let b = b.unwrap();
+        assert!(b.txs.is_empty());
+        c.push(b);
+    }
     assert_eq!(now(&c).version, 1);
-    assert_eq!(c.ledger.height(), height + 1, "nothing is undone");
+    let height_now = c.ledger.height();
+    assert_eq!(height_now, height + u64::from(KERNEL_BLOCKS), "nothing is undone");
     assert_eq!(c.ledger.rules().record.thrown, vec![hash]);
 }
 

@@ -2,7 +2,6 @@
 //! bonds: the starters' privilege, the rising minimum, the hand-over.
 mod common;
 use bhram_core::*;
-use bhram_ledger::emission::share;
 use bhram_ledger::params::*;
 use bhram_ledger::*;
 use common::*;

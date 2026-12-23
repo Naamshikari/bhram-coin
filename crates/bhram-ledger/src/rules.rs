@@ -11,7 +11,7 @@ use bhram_core::encoding::{put_length, put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, Note, NoteId, OwnerCommit};
 use bhram_core::{Reader, TrapClaim, TxHash};
-use bhram_law::rules::{enough, COOLING_MS, LAPSE_MS, RETRY_MS, STALL_MS, TRIAL_MS};
+use bhram_law::rules::{enough, COOLING_MS, LAPSE_MS, KERNEL_BLOCKS, KERNEL_GAP_MS, RETRY_MS, TRIAL_MS};
 use bhram_law::{Books, BucketBook, Change, ModuleRule, Records, Release, RuleChange};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -118,6 +118,8 @@ pub struct Trial {
     pub back: BTreeMap<u8, Option<ModuleRule>>,
     /// Stops that a repair ended. Going back brings them back.
     pub stops: BTreeMap<u8, Stop>,
+    /// Kernel blocks in a row up to now.
+    pub empty: u32,
 }
 impl Encode for Trial {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -133,16 +135,18 @@ impl Encode for Trial {
             o.push(*id);
             stop.encode(o);
         }
+        self.empty.encode(o);
     }
 }
 impl Decode for Trial {
-    const MAX_BYTES: usize = 48 + 8 * (3 + ModuleRule::MAX_BYTES + Stop::MAX_BYTES);
+    const MAX_BYTES: usize = 52 + 8 * (3 + ModuleRule::MAX_BYTES + Stop::MAX_BYTES);
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             change: Decode::decode(r)?,
             ends_ms: r.u64()?,
             back: map(r, 8, |r| r.option())?,
             stops: map(r, 8, Stop::decode)?,
+            empty: r.u32()?,
         })
     }
 }
@@ -747,6 +751,7 @@ impl Ledger {
             ends_ms: self.time_ms.saturating_add(TRIAL_MS),
             back,
             stops,
+            empty: 0,
         });
         Ok(())
     }
@@ -825,17 +830,29 @@ impl Ledger {
         self.throw_out(t.change);
         Ok(())
     }
-    /// No block for six hours soon after a change: this block, and all
-    /// after it, are under the rules before. The time in the block decides,
-    /// which every validator holds against its own clock before it votes.
-    pub(crate) fn back_after_stall(&mut self, time_ms: u64) -> Result<()> {
-        let stalled = time_ms >= self.time_ms.saturating_add(STALL_MS)
-            && self.rules.record.trial.as_ref().is_some_and(|t| self.time_ms < t.ends_ms);
-        if stalled {
-            self.go_back()
-        } else {
-            Ok(())
+    /// Soon after a change, is a block of this time a kernel block? Its time
+    /// decides, which every validator holds against its own clock before it
+    /// votes.
+    pub(crate) fn is_kernel_block(&self, time_ms: u64) -> bool {
+        time_ms >= self.time_ms.saturating_add(KERNEL_GAP_MS)
+            && self
+                .rules
+                .record
+                .trial
+                .as_ref()
+                .is_some_and(|t| self.time_ms < t.ends_ms)
+    }
+    /// Counts kernel blocks in a row. The last one of them is the first
+    /// block under the rules before.
+    pub(crate) fn count_kernel_block(&mut self, kernel: bool) -> Result<()> {
+        let Some(t) = &mut self.rules.record.trial else {
+            return Ok(());
+        };
+        t.empty = if kernel { t.empty.saturating_add(1) } else { 0 };
+        if t.empty >= KERNEL_BLOCKS {
+            self.go_back()?;
         }
+        Ok(())
     }
 
     // ---- the law ----

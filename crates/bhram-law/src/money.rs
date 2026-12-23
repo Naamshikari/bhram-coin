@@ -308,13 +308,19 @@ fn notes(c: &Change<'_>) -> Result<u64, Breach> {
 }
 
 /// Bonds and stakes shrink only by what their owners withdrew and what was
-/// burned for cheating, and grow only by what was put in or earned.
+/// burned for cheating, and grow only by what was put in or earned: new coins
+/// and, at an epoch's end, its fees.
 fn locked_up(c: &Change<'_>, burned: u64, minted: u64, withdrawn: u64) -> Checked {
     let put: u128 = c
         .txs
         .iter()
         .map(|t| u128::from(t.payload.absorbs().micro()))
         .sum();
+    let fees = if c.after.epoch == c.before.epoch {
+        0
+    } else {
+        u128::from(c.before.fees)
+    };
     let before = u128::from(c.before.bonded) + u128::from(c.before.staked) + put;
     let after = u128::from(c.after.bonded) + u128::from(c.after.staked) + u128::from(withdrawn);
     or(
@@ -322,7 +328,7 @@ fn locked_up(c: &Change<'_>, burned: u64, minted: u64, withdrawn: u64) -> Checke
         Breach::WithoutItsOwner("bonds or stakes"),
     )?;
     or(
-        after <= before + u128::from(minted),
+        after <= before + u128::from(minted) + fees,
         Breach::FromNothing("bonds or stakes"),
     )
 }
