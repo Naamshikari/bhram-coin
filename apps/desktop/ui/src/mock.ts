@@ -11,6 +11,7 @@ const OTHER = "bhr1p5c8vw3ek0ghzr7td2q9xnm4jl6ysuafy8kqe3xv0wt5hr2dz9mlc7nug4s";
 const SHOP = "bhr1m2ytd6kq0e7xw4gc9rz5hv8pn3sjulaf6wk2d0y4e8xq7mtzr5c3h9vnspg";
 const WORDS = ("abandon ability able about above absent absorb abstract absurd abuse access accident " +
   "account accuse achieve acid acoustic acquire across act action actor actress actual").split(" ");
+const NUMBER = "7C1E 90AB 44D2 F3E8 0B6A 5519 C7D0 2E8F";
 const now = Date.now(), min = 60_000;
 const pay = (p: Partial<Payment>): Payment => ({ id: crypto.randomUUID().replaceAll("-", "").repeat(2), kind: "sent",
   amount: "0", fee: "1000", other: OTHER, state: "final", timeMs: now, height: 48_000, reason: null, jointUntilMs: null, ...p });
@@ -100,7 +101,7 @@ const view: View = {
     { id: "z1", name: "Victoria market", balance: "120000000", reserve: "90000000000", issued: "61250000000", validators: 9, open: true },
     { id: "z2", name: "Campus", balance: "0", reserve: "10000000000", issued: "0", validators: 4, open: false }] : [],
   update: { configured: q.get("update") === "1", available: null, installing: false },
-  networkNumber: q.get("net") === "none" ? null : "7C1E 90AB 44D2 F3E8 0B6A 5519 C7D0 2E8F", official: null, faucet: true,
+  networkNumber: q.get("net") === "none" ? null : NUMBER, official: null, faucet: true,
 };
 let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", openWaiting: false, visitors: [], peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
   lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: (q.get("os") ?? "linux") as "linux" };
@@ -153,7 +154,6 @@ const track = (p: Payment): Payment => {
   push();
   return structuredClone(p);
 };
-const NUMBER = "7C1E 90AB 44D2 F3E8 0B6A 5519 C7D0 2E8F";
 const drafts = new Map<string, Payment>();
 /** In the shape of the wallet's own words, without their exactness. */
 const words = (title: string, to: string, n: bigint, fee: bigint, left: bigint): Says => {
@@ -184,7 +184,7 @@ const prepare = (a: Act): Preview => {
 };
 const open = (): null => { view.wallet.state = "open"; push(); return null; };
 
-const joined = (): null => { view.node.phase = "synced"; view.node.message = null; push(); return null; };
+const joined = (): null => { view.networkNumber = NUMBER; view.node.phase = "synced"; view.node.message = null; push(); return null; };
 const square = (): { size: number; dark: string } => {
     let dark = "", seed = 7;
     for (let y = 0; y < 41; y++) for (let x = 0; x < 41; x++) {

@@ -428,7 +428,11 @@ export interface UpdateView {
   installing: boolean;
 }
 
-export interface OtherWallet { name: string; address: string; atMs: number }
+export interface OtherWallet {
+  name: string;
+  address: string;
+  atMs: number;
+}
 /** A network that an invitation leads to, before anybody joins it. */
 export interface NetworkLook {
   number: string;
