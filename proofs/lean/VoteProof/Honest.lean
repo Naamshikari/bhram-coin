@@ -231,10 +231,10 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       · exact Or.inl ⟨a, v⟩
       · exact Or.inr ⟨c, a, r, v, w⟩
       · subst a1; subst a2; subst a3; exact w
-    have grow : ∀ m', s.cur m' ≤ (if m' = m then s.cur m + 1 else s.cur m') := by
+    have grow : ∀ m', s.cur m' ≤ bump s m m' := by
       intro m'; by_cases h : m' = m
-      · subst h; simp
-      · simp [h]
+      · subst h; simp [bump]
+      · simp [bump, h]
     exact {
       chain := i.chain.ext x i.madeNow rfl
       madeNow := i.madeNow
@@ -250,7 +250,7 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
         rcases hr with hr | ⟨rfl, rfl, rfl, rfl, rfl⟩
         · obtain ⟨a1, a2⟩ := i.repCur e m' c a r hb' hr
           exact ⟨Nat.lt_of_lt_of_le a1 (grow m'), a2⟩
-        · refine ⟨by simp, ht, fun q => ⟨fun h => i.voted hb' h, fun h => Or.inl h⟩,
+        · refine ⟨by simp [bump], ht, fun q => ⟨fun h => i.voted hb' h, fun h => Or.inl h⟩,
             fun q b h => (i.voteCur _ _ q b hb' h).2.1, fun j hj => ?_⟩
           have : j ≤ s.closed := by omega
           exact ⟨this, i.madeNow j this⟩
@@ -258,10 +258,10 @@ theorem inv_step {s t : State N} (i : Inv s) (st : Step s t) : Inv t := by
       next := fun e m' y z hb' v w => i.next e m' y z hb' (back _ _ _ hb' v) (back _ _ _ hb' w)
       acc := accx }
   | skip m hb =>
-    have grow : ∀ m', s.cur m' ≤ (if m' = m then s.cur m + 1 else s.cur m') := by
+    have grow : ∀ m', s.cur m' ≤ bump s m m' := by
       intro m'; by_cases h : m' = m
-      · subst h; simp
-      · simp [h]
+      · subst h; simp [bump]
+      · simp [bump, h]
     exact { i with
       chain := i.chain.ext x i.madeNow rfl
       voteCur := fun e m' q a hb' v => by

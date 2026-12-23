@@ -120,6 +120,9 @@ def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
 
 open Classical
 
+/-- Member `m` goes on to his next epoch. -/
+noncomputable def bump (s : State N) (m m' : N.Member) : Nat := if m' = m then s.cur m + 1 else s.cur m'
+
 /-- Every possible step. Honest members, payees and records keep the rules; crooked members do as they like. -/
 inductive Step : State N → State N → Prop
   /-- Time passes. -/
@@ -137,9 +140,9 @@ inductive Step : State N → State N → Prop
       Step s { s with
         report := fun e' m' c' t' r' => s.report e' m' c' t' r' ∨
           (e' = s.cur m ∧ m' = m ∧ c' = (fun p => Voted s (s.cur m) m p) ∧ t' = t ∧ r' = s.now)
-        cur := fun m' => if m' = m then s.cur m + 1 else s.cur m' }
+        cur := bump s m }
   /-- An honest member that was away goes on to a later epoch without a report. -/
-  | skip (s : State N) (m) : ¬ N.bad m → Step s { s with cur := fun m' => if m' = m then s.cur m + 1 else s.cur m' }
+  | skip (s : State N) (m) : ¬ N.bad m → Step s { s with cur := bump s m }
   /-- A crooked member signs any vote, for any epoch, with any time. -/
   | badVote (s : State N) (m e p t) : N.bad m →
       Step s { s with vote := fun e' m' p' t' => s.vote e' m' p' t' ∨ (e' = e ∧ m' = m ∧ p' = p ∧ t' = t) }
