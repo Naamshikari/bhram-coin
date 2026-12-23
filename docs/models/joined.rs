@@ -6,6 +6,8 @@
 //   rustc --edition 2021 -O -C target-cpu=native docs/models/joined.rs -o /tmp/joined
 //   joined rules          every case with 4 members, all rules on
 //   joined faults         the same with one rule broken at a time: each must be caught, with the shortest story
+//   joined disks          a lost disk, member silent for two epochs (or, the same for the others: gone and back with a new key)
+//   joined expiry         a payment with a last epoch that did not finish in time
 //   joined reach          that the good ends (a freed note paid again, and so on) really occur in the search
 //   joined weights 2      every table of weights 0..2 for three honest identities in three epochs
 //   joined seven          7 members, 2 crooked (large)
@@ -31,7 +33,7 @@ struct Mem { cur: u8, lost: u8, page: [u8; ME] } // page: payments echoed per ep
 #[derive(Clone, Copy, PartialEq, Eq, Default, Hash)]
 struct St { m: [Mem; MH], seal: [[Rec; MN]; ME], d: u8, ever: u8, acc: u8, old: u8 } // old: votes of epochs below this are more than a day old
 
-struct Pay { name: &'static str, notes: u8, ver: u8, parent: u8 } // parent: payment number + 1
+struct Pay { name: &'static str, notes: u8, ver: u8, parent: u8, until: u8 } // parent: payment number + 1; until: last epoch in which it may be echoed
 struct Case { label: String, e: usize, h: usize, w: [[u8; MH]; ME], bad: [u8; ME], notes: usize, pays: Vec<Pay>,
     swap: Option<(usize, usize)>, week: bool, live: Vec<usize>, total: [u32; ME] }
 
@@ -100,7 +102,7 @@ fn spent(c: &Case, r: &[Rec; MN], j: usize) -> bool { (0..c.notes).all(|n| c.pay
 // Is there a valid count for payment j in epoch e? (rules C1 and C3)
 fn valid(c: &Case, r: &Rules, s: &St, j: usize, e: usize, bad: bool) -> bool {
     let echo = |i: usize| s.m[i].page[e] >> j & 1 == 1;
-    if !quorum(c, e, weight(c, e, bad, echo)) { return false; }
+    if e > c.pays[j].until as usize || !quorum(c, e, weight(c, e, bad, echo)) { return false; }
     if !r.payee_looks { return true; }
     if record(s, e).is_some_and(|x| permits(c, &x, j)) { return true; }
     e > 0 && record(s, e - 1).is_some_and(|x| permits(c, &x, j)) && (!r.both_lists || quorum(c, e - 1, weight(c, e - 1, bad, echo)))
@@ -116,9 +118,10 @@ fn trusted(c: &Case, r: &Rules, s: &St, j: usize) -> bool {
     (s.old as usize..c.e).any(|e| valid(c, r, s, j, e, true))
 }
 // Notes tied by a quarrel: two payments on one note, and every note that hangs on one of those payments.
-fn quarrel(c: &Case, r: &Rules, x: &[Rec; MN]) -> u8 {
+// A payment that ran out unfinished counts as a quarrel too. `k` is the number of the record.
+fn quarrel(c: &Case, r: &Rules, x: &[Rec; MN], k: usize) -> u8 {
     let mut q = 0u8;
-    for n in 0..c.notes { if x[n].mask.count_ones() > 1 { q |= 1 << n; } }
+    for n in 0..c.notes { if x[n].mask.count_ones() > 1 || (0..c.pays.len()).any(|j| x[n].mask >> j & 1 == 1 && k >= c.pays[j].until as usize) { q |= 1 << n; } }
     if q == 0 || !r.together { return q; }
     loop { let old = q;
         for n in 0..c.notes { if q >> n & 1 == 1 { for j in 0..c.pays.len() { if x[n].mask >> j & 1 == 1 { q |= c.pays[j].notes; } } } }
@@ -127,9 +130,9 @@ fn quarrel(c: &Case, r: &Rules, x: &[Rec; MN]) -> u8 {
 // How many records in a row already show exactly this quarrel.
 fn standing(c: &Case, r: &Rules, s: &St) -> usize {
     let d = s.d as usize; if d == 0 { return 0; }
-    let q = quarrel(c, r, &s.seal[d - 1]); if q == 0 { return 0; }
+    let q = quarrel(c, r, &s.seal[d - 1], d - 1); if q == 0 { return 0; }
     let mut k = 1;
-    while k < d && quarrel(c, r, &s.seal[d - 1 - k]) == q && (0..c.notes).all(|n| q >> n & 1 == 0 || s.seal[d - 1 - k][n] == s.seal[d - 1][n]) { k += 1; }
+    while k < d && quarrel(c, r, &s.seal[d - 1 - k], d - 1 - k) == q && (0..c.notes).all(|n| q >> n & 1 == 0 || s.seal[d - 1 - k][n] == s.seal[d - 1][n]) { k += 1; }
     k
 }
 
@@ -175,7 +178,7 @@ fn can_echo(c: &Case, r: &Rules, s: &St, i: usize, j: usize, e: usize, firm: u8)
     if e >= c.e || !(c.w[e][i] > 0 || (r.leaver_helps && e > 0 && c.w[e - 1][i] > 0)) { return false; }
     let gone = |k: usize| me.lost > 0 && k + 1 <= me.lost as usize; // pages up to the loss are forgotten
     if let (Some(q), true) = (r.loss, me.lost > 0) { if e < me.lost as usize - 1 + q as usize { return false; } }
-    if me.page[e] >> j & 1 == 1 { return false; }
+    if me.page[e] >> j & 1 == 1 || e > c.pays[j].until as usize { return false; }
     let clash = |k: usize| !gone(k) && (0..c.pays.len()).any(|b| me.page[k] >> b & 1 == 1 && rivals(c, j, b));
     if clash(e) { return false; }
     let bound = r.book && e > 0 && clash(e - 1);
@@ -218,7 +221,7 @@ fn steps(c: &Case, r: &Rules, s: &St, out: &mut Vec<(St, [u8; 4])>) {
         for pick in 0u32..1 << ready.len() {
             let on = |i: usize| ready.iter().position(|&x| x == i).is_some_and(|b| pick >> b & 1 == 1);
             if !quorum(c, k, weight(c, k, true, on)) { continue; }
-            let u = (0..c.h).filter(|&i| on(i)).fold(0u8, |a, i| a | if s.m[i].lost as usize >= k + 1 { 0 } else { s.m[i].page[k] });
+            let u = (0..c.h).filter(|&i| on(i)).fold(0u8, |a, i| a | if s.m[i].lost as usize == k + 1 { 0 /* forgotten; what he reported before the loss stands */ } else { s.m[i].page[k] });
             if !unions.contains(&u) { unions.push(u); }
         }
         let prev = record(s, k).unwrap();
@@ -237,14 +240,15 @@ fn steps(c: &Case, r: &Rules, s: &St, out: &mut Vec<(St, [u8; 4])>) {
             if r.strike { for n in 0..c.notes { for j in 0..c.pays.len() { if x[n].mask >> j & 1 == 1 && (0..c.notes).any(|o| c.pays[j].notes >> o & 1 == 1 && x[o].spent > 0 && x[o].spent as usize != j + 1) { x[n].mask &= !(1 << j); } } } }
             if !made.contains(&x) { made.push(x); }
             if c.week && s.old > 0 && held >= 1 + r.late_clock as usize {
-                let q = quarrel(c, r, &x);
-                let same = q != 0 && q == quarrel(c, r, &prev) && (0..c.notes).all(|n| q >> n & 1 == 0 || x[n] == prev[n]);
+                let q = quarrel(c, r, &x, k);
+                let same = q != 0 && k > 0 && q == quarrel(c, r, &prev, k - 1) && (0..c.notes).all(|n| q >> n & 1 == 0 || x[n] == prev[n]);
                 let paid = (0..c.pays.len()).any(|j| s.acc >> j & 1 == 1 && c.pays[j].notes & q != 0 && c.pays[j].ver == 0);
                 if same && (!paid || !r.payee_shows) { let mut y = x; for n in 0..c.notes { if q >> n & 1 == 1 { y[n] = Rec { ver: 1, spent: 0, mask: 0 }; } } if !made.contains(&y) { made.push(y); } }
             }
         } } }
         for x in made { let mut t = *s; t.seal[k] = x; t.d += 1;
-            if t.old > 0 && (quarrel(c, r, &x) != 0 && quarrel(c, r, &x) != quarrel(c, r, &prev) || (0..c.notes).any(|n| quarrel(c, r, &x) >> n & 1 == 1 && x[n] != prev[n])) { t.old = 0; }
+            let (q, before) = (quarrel(c, r, &x, k), if k > 0 { quarrel(c, r, &prev, k - 1) } else { 0 });
+            if t.old > 0 && (q != 0 && q != before || (0..c.notes).any(|n| q >> n & 1 == 1 && x[n] != prev[n])) { t.old = 0; }
             out.push((t, [6, k as u8, 0, 0])); }
     }
     for (t, _) in out.iter_mut() { tidy(c, r, t); }
@@ -335,15 +339,16 @@ fn deep64(c: &Case, r: &Rules, limit: usize) -> Seen {
     Seen { states: seen.len(), story: None, whole: true }
 }
 
-fn pay(name: &'static str, notes: u8, ver: u8, parent: u8) -> Pay { Pay { name, notes, ver, parent } }
+fn pay(name: &'static str, notes: u8, ver: u8, parent: u8) -> Pay { Pay { name, notes, ver, parent, until: 9 } }
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Fork, Multi, Child, Honest, Chain, Joint, Pair }
+enum Kind { Fork, Multi, Child, Honest, Chain, Joint, Pair, Expire }
 fn case(kind: Kind, e: usize, lists: &[&[u8]], bad: &[u8]) -> Case {
     let h = lists[0].len(); let mut w = [[0; MH]; ME]; let mut b = [0; ME];
     for k in 0..e { let l = lists[k.min(lists.len() - 1)]; w[k][..h].copy_from_slice(l); b[k] = bad[k.min(bad.len() - 1)]; }
     let (notes, pays, swap, week, live) = match kind {
         Kind::Fork => (1, vec![pay("x", 1, 0, 0), pay("y", 1, 0, 0), pay("z(new)", 1, 1, 0)], Some((0, 1)), true, vec![]),
         Kind::Multi => (2, vec![pay("P(a+b)", 3, 0, 0), pay("Q(a)", 1, 0, 0), pay("R(b)", 2, 0, 0)], None, true, vec![]),
+        Kind::Expire => (1, vec![pay("x", 1, 0, 0), pay("z(new)", 1, 1, 0)], None, true, vec![]),
         Kind::Pair => (2, vec![pay("P(a+b)", 3, 0, 0), pay("Q(a)", 1, 0, 0)], None, true, vec![]),
         Kind::Child => (2, vec![pay("x", 1, 0, 0), pay("y", 1, 0, 0), pay("d(on x)", 2, 0, 1)], None, true, vec![]),
         Kind::Honest => (1, vec![pay("x", 1, 0, 0)], None, false, vec![0]),
@@ -351,8 +356,9 @@ fn case(kind: Kind, e: usize, lists: &[&[u8]], bad: &[u8]) -> Case {
         // Bob owns note b and signs once; the crook owns note a and signs a rival.
         Kind::Joint => (2, vec![pay("J(a+b)", 3, 0, 0), pay("Q(a)", 1, 0, 0)], None, false, vec![0]),
     };
+    let mut pays = pays; if kind == Kind::Expire { pays[0].until = e as u8 - 4; }
     let label = format!("{} | weights {} | crooked {}", match kind { Kind::Fork => "one note signed twice, freed after the week", Kind::Multi => "one owner, two notes, three payments", Kind::Child => "payment on a payment, first one signed twice",
-        Kind::Honest => "honest owner", Kind::Chain => "honest owner, payment on a payment", Kind::Joint => "two owners in one payment", Kind::Pair => "one owner, two notes, two payments, freed after the week" },
+        Kind::Honest => "honest owner", Kind::Chain => "honest owner, payment on a payment", Kind::Joint => "two owners in one payment", Kind::Expire => "payment ran out unfinished, freed after the week", Kind::Pair => "one owner, two notes, two payments, freed after the week" },
         (0..e).map(|k| w[k][..h].iter().map(|x| x.to_string()).collect::<String>()).collect::<Vec<_>>().join(","), b[..e].iter().map(|x| x.to_string()).collect::<String>());
     let week = week && e >= 4; // a note can be free again in record 2 at the earliest, so shorter runs need no week
     Case { label, e, h, w, bad: b, notes, pays, swap, week, live, total: std::array::from_fn(|k| w[k].iter().map(|&x| x as u32).sum::<u32>() + b[k] as u32) }
@@ -375,8 +381,6 @@ fn main() {
             // cases with a changing list that are too large here stand in "big"
             for (kind, e) in [(Kind::Honest, 4), (Kind::Fork, 3), (Kind::Child, 3), (Kind::Multi, 3), (Kind::Chain, 3), (Kind::Fork, 4), (Kind::Honest, 5), (Kind::Pair, 4)] {
                 for (l, b) in [(SAME, 1), (ONE, 1), (WAVE, 1), (TURN, 1)] { if (l == TURN && kind != Kind::Honest && (kind != Kind::Fork || e > 3)) || (l == ONE && ([Kind::Child, Kind::Multi, Kind::Pair].contains(&kind) || (kind == Kind::Fork && e > 3))) { continue; } let c = case(kind, e, l, &[b]); good &= tell("", &c, &deep(&c, &ALL, cap), false); } }
-            let r = Rules { loss: Some(2), ..ALL };
-            for l in [SAME, ONE] { let c = case(Kind::Fork, 4, l, &[1]); good &= tell("disk restored, silent for two epochs | ", &c, &deep(&c, &r, cap), false); }
         }
         "faults" => { let cap = num(2, 6_000_000);
             let list: Vec<(&str, Rules, Kind, usize, &[&[u8]], u8)> = vec![
@@ -402,6 +406,15 @@ fn main() {
             // Two rules are courtesy, not safety: the proof does not use them and leaving them out finds nothing.
             for (what, r) in [("not needed for safety: a member looks into the record", Rules { member_looks: false, ..ALL }), ("not needed for safety: a member's record is at most two epochs old", Rules { one_open: false, ..ALL })] {
                 for (l, e) in [(SAME, 3)] { let c = case(Kind::Fork, e, l, &[1]); good &= tell(&format!("{what} | "), &c, &deep(&c, &r, 58_000_000), false); } }
+        }
+        "disks" => { let cap = num(2, 58_000_000);
+            let r = Rules { loss: Some(2), ..ALL };
+            for l in [SAME, ONE] { let c = case(Kind::Fork, 4, l, &[1]); good &= tell("disk restored, silent for two epochs | ", &c, &deep(&c, &r, cap), false); }
+        }
+        "expiry" => { let cap = num(2, 58_000_000);
+            for (e, l) in [(4, SAME), (4, ONE), (4, WAVE), (5, SAME), (5, WAVE), (5, ONE)] { let c = case(Kind::Expire, e, l, &[1]); good &= tell("", &c, &deep(&c, &ALL, cap), false); }
+            for (what, r) in [("reached? new payment final | ", Rules { seek: Some(1), ..ALL }), ("votes of any age | ", Rules { fresh: false, ..ALL }), ("paid but silent | ", Rules { payee_shows: false, ..ALL })] {
+                let c = case(Kind::Expire, 5, SAME, &[1]); good &= tell(what, &c, &broad(&c, &r, 6_000_000), true); }
         }
         "reach" => for (k, e, j, l) in [(Kind::Fork, 4, 2, SAME), (Kind::Fork, 4, 2, ONE), (Kind::Child, 3, 2, SAME), (Kind::Multi, 3, 0, SAME), (Kind::Multi, 3, 2, SAME)] {
             let c = case(k, e, l, &[1]); good &= tell("can the good end be reached? | ", &c, &broad(&c, &Rules { seek: Some(j), ..ALL }, 3_000_000), true); },
