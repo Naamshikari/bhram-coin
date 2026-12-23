@@ -55,14 +55,18 @@ fn from_vote_to_record_with_real_signatures() {
     assert!(later.verify(&g, me).is_err());
 
     let n = counter.count(&r, &x, 1).unwrap();
-    let o = n.open(&x, &g, |k| public.get(k)).unwrap();
+    let o = n.open(&x, &r, |k| public.get(k)).unwrap();
     assert!(payee_accepts(&r, &o, T0).is_ok());
+    // Too few votes: no signature is looked at.
+    let mut few = n.clone();
+    few.covers.truncate(2);
+    assert!(few.open(&x, &r, |_| panic!("asked for a key")).is_err());
     let mut forged = n;
     forged.covers[0].signed = SignedVote {
         vote: forged.covers[0].signed.vote.clone(),
         sig: sim::no_signature().unwrap(),
     };
-    assert!(forged.open(&x, &g, |k| public.get(k)).is_err());
+    assert!(forged.open(&x, &r, |k| public.get(k)).is_err());
 
     let streams = counter.streams(1).unwrap();
     let reports: Vec<Report> = counter

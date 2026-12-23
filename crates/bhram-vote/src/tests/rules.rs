@@ -74,8 +74,8 @@ fn m1_first_payment_wins_and_is_logged_first() {
     assert_eq!(m.slip(&c.r, y, true, true), Err(Refused::Rival(pid(10))));
     m.vote(&c.r, T0);
     let step = m.take();
-    // Echo and packet are in the part that goes to disk.
-    assert_eq!(step.write().len(), 2);
+    // Echo, packet and how far the vote goes: all of it to disk first.
+    assert_eq!(step.write().len(), 3);
     let b = step.written().pop().unwrap();
     let mut counter = Counter::new();
     counter.add(&c.r, vote(&b), &b.packets).unwrap();
@@ -508,6 +508,87 @@ fn a_report_is_not_lost_in_a_crash() {
     c.idle();
     let mut back = Member::restore(key(0), log, Disk::Newest, &c.r);
     assert!(back.take().is_empty());
+}
+
+/// More streams later make each share smaller. His votes stay where they
+/// were all the same, also after a restart.
+#[test]
+fn votes_never_go_back_after_a_restart() {
+    let weights: Vec<(usize, u64)> = (0..90).map(|i| (i, 1)).collect();
+    let r = Records::genesis(GenesisHash([9; 32]), times(), list(&weights), RULES, T0);
+    let mut m = Member::new(key(0));
+    m.turn(&r, T0, 0);
+    // Unknown ids for almost the whole share of one stream in 16.
+    let share = MAX_EXCEPTIONS / 2 / 16;
+    let junk: Vec<Arc<Packet>> = (0..(share / 256) as u32)
+        .map(|number| {
+            let ids = (0..256u32)
+                .map(|i| {
+                    let mut id = [0xEE; 32];
+                    id[..4].copy_from_slice(&(number * 256 + i).to_be_bytes());
+                    PaymentId(Hash32(id))
+                })
+                .collect();
+            let (epoch, packer) = (1, key(1));
+            Arc::new(Packet {
+                epoch,
+                packer,
+                number,
+                ids,
+            })
+        })
+        .collect();
+    m.packets(
+        &r,
+        &vote_for(1, T0, std::slice::from_ref(&junk), &[]),
+        &junk,
+    )
+    .unwrap();
+    m.vote(&r, T0);
+    let step = m.take();
+    let mut log = step.write().to_vec();
+    let before = step.written().pop().unwrap();
+    assert_eq!(before.heads[0].count as usize, junk.len());
+    for i in 2..60 {
+        let s = stream(i, 1, &[&[i]]);
+        m.packets(&r, &vote_for(i, T0, std::slice::from_ref(&s), &[]), &s)
+            .unwrap();
+    }
+    m.vote(&r, T0 + 1);
+    log.extend(m.take().write().iter().cloned());
+    let mut back = Member::restore(key(0), log.clone(), Disk::Newest, &r);
+    assert!(back.vote(&r, T0 + 2));
+    let after = back.take().written().pop().unwrap();
+    assert_eq!(after.heads[0], before.heads[0]);
+    // A log with a hole: he does not vote, he gives up the key.
+    log.retain(|e| !matches!(e, LogEntry::Packet(p) if p.packer == key(1)));
+    let mut hole = Member::restore(key(0), log, Disk::Newest, &r);
+    assert!(!hole.vote(&r, T0 + 3) && hole.is_retired());
+    assert!(hole.take().written().is_empty());
+}
+
+#[test]
+fn many_signatures_on_one_note_do_not_fill_the_waiting_room() {
+    let c = Chain::new(4, &[]);
+    let mut m = open(&c, 0);
+    m.slip(&c.r, slip(10, &[1], 0, 100, &[]), true, false)
+        .unwrap();
+    for i in 11..15 {
+        let e = m.slip(&c.r, slip(i, &[1], 0, 100, &[]), true, false);
+        assert_eq!(e, Err(Refused::Rival(pid(10))));
+    }
+    for i in 15..99 {
+        let e = m.slip(&c.r, slip(i, &[1], 0, 100, &[]), true, false);
+        assert_eq!(e, Err(Refused::Full));
+    }
+    // Others are echoed at once, and wait if they must.
+    let child = slip(20, &[2], 0, 100, &[99]);
+    assert_eq!(
+        m.slip(&c.r, child, false, false),
+        Err(Refused::Parent(pid(99)))
+    );
+    m.slip(&c.r, slip(21, &[3], 0, 100, &[]), true, false)
+        .unwrap();
 }
 
 #[test]
