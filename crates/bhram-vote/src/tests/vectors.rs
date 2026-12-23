@@ -244,3 +244,9 @@ fn the_reader_reads() {
     let bad = good.replace("held:10,11", "held:10");
     assert!(std::panic::catch_unwind(|| play(&bad)).is_err());
 }
+
+#[test]
+fn the_runs_proved_in_lean() {
+    let text = include_str!("../../vectors/lean.txt");
+    assert_eq!(play(text), text.lines().filter(|l| l.starts_with("run ")).count());
+}
