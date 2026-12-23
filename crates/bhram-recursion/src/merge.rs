@@ -55,14 +55,26 @@ impl Params {
 }
 
 /// A proof and all it is a proof of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// **Not for other machines yet.** The proofs are not masked, so a leaf's words may show its payment's keys,
+/// values and place in the tree, and a merge's words its children's. Until docs/RECURSION-SPEC.md says they
+/// hide (section 13), a record has no byte form, its words cannot be read outside this crate, and it has no
+/// `Debug`: it can only be merged and checked where it was made.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Record {
     pub id: u64,
     pub layer: u32,
     pub d: [K; 4],
     /// The accumulator's point and value; empty for a leaf.
-    pub acc: Vec<u64>,
-    pub proof: Vec<u64>,
+    acc: Vec<u64>,
+    proof: Vec<u64>,
+}
+
+impl Record {
+    /// Bytes of the proof and the accumulator, for measurements.
+    pub fn size(&self) -> usize {
+        8 * (self.acc.len() + self.proof.len())
+    }
 }
 
 /// What the check of a proof leaves: claims about matrices and what binds them.
@@ -261,5 +273,8 @@ pub fn check(params: &Params, table: &Table, r: &Record) -> Result<(), Refused> 
     clock.at("  check: claims decided");
     out
 }
+
+#[cfg(test)]
+mod tests;
 
 const _: () = assert!(ID_BITS >= 2 && PUBLIC == 4);

@@ -1,11 +1,12 @@
-//! Merges with small sizes: what a merge binds, and that a false child is refused by the circuit itself.
-use bhram_recursion::block;
-use bhram_recursion::field::K;
-use bhram_recursion::merge::*;
-use bhram_recursion::payment::example;
-use bhram_recursion::prover::satisfied;
-use bhram_recursion::transcript::hash_words;
-use bhram_recursion::verify::Refused;
+//! Merges with small sizes: what a merge binds, and that a false child is refused by the circuit itself. Inside
+//! the crate, since only it may read a record's words.
+use crate::block;
+use crate::field::K;
+use super::*;
+use crate::payment::example;
+use crate::prover::satisfied;
+use crate::transcript::hash_words;
+use crate::verify::Refused;
 
 fn node(a: &Record, b: &Record) -> [K; 4] {
     let w: Vec<u64> = a.d.iter().chain(&b.d).map(|k| k.0).collect();

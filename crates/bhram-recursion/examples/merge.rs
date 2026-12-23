@@ -29,7 +29,7 @@ fn main() {
             let r = pr.leaf(&s, &w, &[i, 1, 2, 3]).unwrap();
             let made = t.elapsed();
             let t = Instant::now();
-            println!("leaf {i}: {:.3} s, {} bytes, check {:?} in {:.3} s", made.as_secs_f64(), 8 * r.proof.len(), check(&pr.params, &pr.table, &r), t.elapsed().as_secs_f64());
+            println!("leaf {i}: {:.3} s, {} bytes, check {:?} in {:.3} s", made.as_secs_f64(), r.size(), check(&pr.params, &pr.table, &r), t.elapsed().as_secs_f64());
             r
         })
         .collect();
@@ -42,7 +42,7 @@ fn main() {
                 let r = pr.merge([&k[0], &k[1]], &[i as u64, l as u64, 7, 7]).unwrap();
                 let made = t.elapsed();
                 let t = Instant::now();
-                println!("layer {l} merge {i}: {:.3} s, {} bytes, check {:?} in {:.3} s", made.as_secs_f64(), 8 * (r.proof.len() + r.acc.len() + 6), check(&pr.params, &pr.table, &r), t.elapsed().as_secs_f64());
+                println!("layer {l} merge {i}: {:.3} s, {} bytes, check {:?} in {:.3} s", made.as_secs_f64(), r.size() + 48, check(&pr.params, &pr.table, &r), t.elapsed().as_secs_f64());
                 r
             })
             .collect();
@@ -50,7 +50,4 @@ fn main() {
     let mut bad = row[0].clone();
     bad.d[0].0 ^= 1;
     println!("another digest: {:?}", check(&pr.params, &pr.table, &bad));
-    let mut bad = row[0].clone();
-    bad.acc[5] ^= 1;
-    println!("another accumulator: {:?}", check(&pr.params, &pr.table, &bad));
 }
