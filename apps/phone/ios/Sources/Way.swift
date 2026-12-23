@@ -60,8 +60,8 @@ struct WayView: View {
 
 private struct PassagePicture: View {
     let v: PassageView, from: String, to: String, sum: String
+    private var y: CGFloat { switch v.scene { case .signed, .refused: return 112; case .handed: return 124; case .inBlock, .again: return 146; case .agreed: return 265; case .final: return 404 } }
     var body: some View {
-        let y: CGFloat = switch v.scene { case .signed, .refused: 112; case .handed: 124; case .inBlock, .again: 146; case .agreed: 265; case .final: 404 }
         Drawing(v: v, mine: SealPaths(from), theirs: SealPaths(to), plate: notePlate(width: 150, height: 82, seed: to, focus: 0.8), sum: sum, y: y, fill: CGFloat(v.signed), there: v.scene == .final ? 0 : 1)
             .aspectRatio(360 / 470, contentMode: .fit).animation(.easeInOut(duration: 0.65), value: v.scene).animation(.easeOut(duration: 0.25), value: v.signed)
             .accessibilityElement(children: .ignore).accessibilityLabel(v.middle)
@@ -77,7 +77,6 @@ private struct PassagePicture: View {
                 c.scaleBy(x: size.width / 360, y: size.width / 360)
                 let metal = gold(.zero, CGPoint(x: 360, y: 470))
                 func line(_ x: CGFloat, _ a: CGFloat, _ z: CGFloat) -> Path { var p = Path(); p.move(to: CGPoint(x: x, y: a)); p.addLine(to: CGPoint(x: x, y: z)); return p }
-                let gone: CGFloat = switch v.scene { case .signed, .refused: 0; case .handed, .inBlock, .again: 0.2; case .agreed: 0.5; case .final: 1 }
                 c.stroke(line(middle, 90, 380), with: .color(C.shade), style: StrokeStyle(lineWidth: 1, dash: [1, 7])); if gone > 0 { c.stroke(line(middle, 90, 90 + 290 * gone), with: .color(C.gold), lineWidth: 1) }
                 mine.draw(c, CGPoint(x: middle, y: 46), 42); theirs.draw(c, CGPoint(x: middle, y: 424), 42, v.scene == .refused ? 0.4 : 1)
                 peers(c); pillars(c, metal)
@@ -85,6 +84,8 @@ private struct PassagePicture: View {
                 if there > 0.01 { note(c, metal) }
             }
         }
+        /// How much of the way is behind it.
+        private var gone: CGFloat { switch v.scene { case .signed, .refused: return 0; case .handed, .inBlock, .again: return 0.2; case .agreed: return 0.5; case .final: return 1 } }
         /// Computers that have it.
         private func peers(_ c: GraphicsContext) {
             guard v.scene == .handed else { return }
