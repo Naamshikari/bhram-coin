@@ -7,3 +7,6 @@ What is new and useful: the ratchet. The key that signs a note changes at every 
 What does not work: the slow work. A computer does the same steps many times faster than a phone, so an old copy catches up, and an honest slow phone looks like the copy. It also drains the battery.
 What it cannot stop: the owner himself giving the living state to two people in the same epoch. For that: bond, self-naming, chip.
 Cost to look at: refresh each epoch needs the network; how long an epoch for notes would be.
+
+## Continued, 12:18 to 12:20
+The owner: the number given by the chain vanishes before the note goes offline, and the note goes on calculating. Answer given: a copy runs along and stays equal; erasing helps only inside a chip (one-use key erased at the moment of signing). A living note differs from its copy only through something from outside: the history grows from what it meets (phones, shops, sound), so two copies get two histories, and the fork shows who made it as soon as anybody has seen both. A shop that sees one history alone learns nothing. Cost: the history tells of places and people, so it must be hidden. To discuss.
