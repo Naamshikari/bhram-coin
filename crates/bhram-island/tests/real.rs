@@ -89,7 +89,7 @@ fn ready(spend_ms: u64, lock_at: Option<u64>) -> Ready {
         salt: Hash32::ZERO,
         seats: std::array::from_fn(|i| keepers[i].commit()),
         bond: bhram(10),
-        cap: bhram(30),
+        cap: bhram(20),
         fee_ppm: 1_000,
     };
     let island = island_id(&g, &open.body());
