@@ -11,13 +11,13 @@ Most of the work concerns the payer's own notes, and those are known in advance.
 **A, made ahead, in the background, for each own note (dummies too).** One proof per pair of spent notes, the present circuit with its two output slots replaced:
 
 1. for each spent note: owner from `ask, nk`, commitment, membership under a root `R` (or value 0), nullifier `nf`, value below 2^49 (as today, rules 1 to 4 of PRIVATE-SPEC.md section 1);
-2. for each spent note, a *tap commitment* `C_i = BK(ask, nf_i || v_i || r_i)`: keyed BLAKE3 with the spending key as the key, 64 bytes of message (32 + 8 + 24), one compression, `r_i` 24 fresh random bytes.
+2. for each spent note, a *tap commitment* `C_i = BK(K_tap, ask || v_i || r_i)`: BLAKE3 keyed with a fixed public key `K_tap = BLAKE3 derive_key(context = "BHRAM2 bhram-testnet-4 private pool v1 tap", empty input)`, like `K_owner` and `K_note`, with the spending key in the message. 64 bytes of message (32 + 8 + 24), one compression, `r_i` 24 fresh random bytes.
 
 Public: `R, tree, nf_0, nf_1, C_0, C_1`. Nothing about the coming payment. Slots: 2 x 31 for the inputs, plus 2 for the tap commitments, so 64, the same as today. Same size and cost as today's proof: 158 KB, about 1.5 s, made while the wallet is idle.
 
 **B, made at the tap.** It proves:
 
-1. `C_i = BK(ask, nf_i || v_i || r_i)` for both inputs, with the same `ask` (2 compressions);
+1. `C_i = BK(K_tap, ask || v_i || r_i)` for both inputs, with the same `ask` (2 compressions);
 2. the two output notes `Note(owner', v', b')` (2 compressions);
 3. `v_0 + v_1 + value_in = v'_0 + v'_1 + value_out` over the integers (the present balance rows);
 4. context: the transaction id, which contains `nf_0, nf_1, C_0, C_1, R` and the outputs, as today.
@@ -28,11 +28,13 @@ Public: `R, tree, nf_0, nf_1, C_0, C_1`. Nothing about the coming payment. Slots
 
 What the wallet keeps for each prepared note is A, `v` and `r`. If `C` were `H(v || s)` with a stored secret `s`, then whoever copies that cache (a backup, cloud sync, swap, a second device that prepared it) could spend without the wallet's key. That would break the pool's rule that only the spending key spends.
 
-So `C` is keyed with `ask` itself, and B recomputes it in the circuit from `ask`. With `v`, `r` and A but without `ask`, nobody can make a B. Why this holds:
+So `C` contains `ask` itself, and B recomputes it in the circuit from `ask`. With `v`, `r` and A but without `ask`, nobody can make a B. Why this holds:
 
-- If `BK(ask', m') = BK(ask, m)` with `(ask', m') != (ask, m)`, that is a collision of the BLAKE3 compression function, because the key is its chaining value.
+- If `BK(K_tap, ask' || v' || r') = BK(K_tap, ask || v || r)` with `(ask', v', r') != (ask, v, r)`, that is a collision of BLAKE3 under one fixed public key: an ordinary collision, the same assumption as the notes and the tree.
 - So B shows the same `ask` that A used in the owner hash, and the same `v`.
 - The cost is nothing: B needs one compression per input either way.
+
+**Corrected 22 Dec 2026.** An earlier version put `ask` in the key, `C_i = BK(ask, nf_i || v_i || r_i)`. B chooses its own key, and nothing else in B ties it to the owner. Then equal `C` from A and B needs only a *free-start* collision, one where the attacker picks both chaining values. That is a stronger assumption than collision resistance of BLAKE3: a payer could prove `v = 1` in A and `v = 1000` in B with one such collision. Note 000012 makes the same point for trees that put a child in the key (`notes/systems/hash-modes.md`). With a fixed public key every hash of the pool and of the tap uses BLAKE3 the same way. The nullifier left `C` to make room for `ask`; step 6 below says why it is not needed.
 
 The cache is *also* sealed under the wallet lock, as the wallet file is. It tells anyone who reads it which notes are the wallet's and what they are worth, and that is a privacy matter, not a spending one.
 
@@ -60,19 +62,19 @@ Spam: a waiting A pays no fee. Its cost is bounded by one slot per `nf`, and a n
 
 **Combined statement S.** Given A's public values `(R, tree, nf, C)` and B's `(C, cm', value_in, value_out, context)` with equal `C`, there exist two spent notes and two made notes satisfying rules 1 to 5 of PRIVATE-SPEC.md section 1.
 
-**Claim.** If both proofs verify, then S holds except with probability at most `e_A + e_B + e_coll`. Here `e_A` and `e_B` are the soundness errors of the two STARKs, and `e_coll` is the chance of a BLAKE3 compression collision.
+**Claim.** If both proofs verify, then S holds except with probability at most `e_A + e_B + e_coll`. Here `e_A` and `e_B` are the soundness errors of the two STARKs, and `e_coll` is the chance of a BLAKE3 collision under the fixed key `K_tap`.
 
 **Argument.**
 
 1. Both are arguments of knowledge in the random-oracle model (FRI with the same bound as today).
 2. Extract `w_A` from A and `w_B` from B.
-3. `w_A` gives `ask, nk`, the notes, their paths and positions with rules 2 to 4, and `C_i = BK(ask, nf_i || v_i || r_i)`.
-4. `w_B` gives `ask^, v^_i, r^_i` with `C_i = BK(ask^, nf_i || v^_i || r^_i)`, the outputs (rule 1) and the balance over `v^`.
-5. Equal `C_i` with different `(ask, v, r)` is a collision. So `v^_i = v_i`, and the balance holds for the spent notes' own values: rule 5.
-6. The `nf_i` inside `C_i` stop a C from being joined to another nullifier.
+3. `w_A` gives `ask, nk`, the notes, their paths and positions with rules 2 to 4, and `C_i = BK(K_tap, ask || v_i || r_i)`.
+4. `w_B` gives `ask^, v^_i, r^_i` with `C_i = BK(K_tap, ask^ || v^_i || r^_i)`, the outputs (rule 1) and the balance over `v^`.
+5. Equal `C_i` with different `(ask, v, r)` is a collision under the fixed key `K_tap`. So `ask^ = ask` and `v^_i = v_i`, and the balance holds for the spent notes' own values: rule 5.
+6. A proves `nf_i` and `C_i` together for one note, and both are public values of A. So a `C` cannot be joined to another nullifier without another A for it, and that A must open it to its own note's value. Two A's with equal `C` would need the same `ask`, `v` and `r`: two notes of the same value, each spent by its own nullifier, which is harmless.
 7. B's context is the transaction id, which contains A's public values, so neither half can be moved to another transaction.
 
-Zero knowledge: each proof is zero-knowledge on its own, with independent masks. `C` hides `v`, because it is a pseudorandom function of the secret `ask`, and `r` is fresh.
+Zero knowledge: each proof is zero-knowledge on its own, with independent masks. `C` hides `v`: BLAKE3 over the secret `ask` and 24 fresh random bytes `r`, with BLAKE3 treated as a random function as everywhere in the pool.
 
 **Bits by the bound of 2020** (same arithmetic as `proof::security_2020`):
 

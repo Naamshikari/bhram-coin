@@ -111,7 +111,7 @@ Real faults first.
 
 `C_i = BK(ask, nf_i || v_i || r_i)` puts the spending key in BLAKE3's key, that is, its chaining value. Section (3), step 5, says that equal `C` with different `(ask, v, r)` is a collision of the compression function. But B chooses its own `ask^`, and nothing in B ties `ask^` to the owner. A payer who wants to make money makes A with its own `ask` and `v = 1`, and B with `ask^`, `v^ = 1000`. That needs `BK(ask, m) = BK(ask^, m^)` with both keys chosen: a **free-start** collision. That is a stronger assumption than collision resistance of BLAKE3, and in general cryptanalysis reaches free-start collisions on more rounds than real collisions. The note says exactly this of trees that put a child in the key (hash-modes.md). The pool itself is not affected: `Owner`, `Note` and `parent` use fixed public keys, and `Null` is keyed with `nk`, which `Owner` binds.
 
-Fix, before anything of TAP-PROOF is built: `C_i = BK(K_tap, ask || nf_i || v_i || r_i ...)` over a fixed public key, two compressions (96 bytes), or B also recomputes `Owner(ask, nk)` and C covers the owner. Either costs one or two compressions in A and B. Not changed here; the owner of TAP-PROOF should decide.
+**Fixed in TAP-PROOF.md (22 Dec 2026):** `C_i = BK(K_tap, ask || v_i || r_i)` with a fixed public key `K_tap`. Still one compression, so A keeps its 64 slots. A collision of `C` is now an ordinary BLAKE3 collision under one fixed key. The nullifier is no longer inside `C`, because A proves the two together.
 
 ### 7.2 Fault (rule): a restored wallet cannot wait out a lost payment
 
