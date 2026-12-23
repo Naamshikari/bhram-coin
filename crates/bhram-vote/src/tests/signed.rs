@@ -6,7 +6,7 @@ use crate::count::payee_accepts;
 use crate::counter::Counter;
 use crate::list::NewKey;
 use crate::member::Member;
-use crate::vote::{SignedVote, VoteMsg};
+use crate::vote::VoteMsg;
 use bhram_core::{Decode, Encode, KeyPair, KeyRole, PublicKeys};
 
 fn pair(i: u8) -> KeyPair {
@@ -40,33 +40,35 @@ fn from_vote_to_record_with_real_signatures() {
         m.turn(&r, T0 + 10 * MIN, 0);
         let b = m.take().written().pop().unwrap();
         assert!(b.sign(&g, &keys[3]).is_err());
-        let msg = VoteMsg::from_bytes(&b.sign(&g, k).unwrap().to_bytes()).unwrap();
-        let v = Arc::new(msg.clone().verify(&g, &public[&k.commit()]).unwrap());
+        let msg = VoteMsg::from_bytes(&b.sign(&g, k).unwrap().msg().to_bytes()).unwrap();
+        let v = Arc::new(msg.clone().verify(&g, &public[&k.commit()], None).unwrap());
         counter.add(&r, v, &b.packets).unwrap();
         msgs.push(msg);
     }
     // Another network, another member, another time: no.
     let bad = msgs[0].clone();
     let me = &public[&keys[0].commit()];
-    assert!(bad.clone().verify(&GenesisHash([8; 32]), me).is_err());
-    assert!(bad.clone().verify(&g, &public[&keys[1].commit()]).is_err());
+    assert!(bad.clone().verify(&GenesisHash([8; 32]), me, None).is_err());
+    assert!(bad
+        .clone()
+        .verify(&g, &public[&keys[1].commit()], None)
+        .is_err());
     let mut later = bad;
     later.signed.vote.time += 1;
-    assert!(later.verify(&g, me).is_err());
+    assert!(later.verify(&g, me, None).is_err());
 
-    let n = counter.count(&r, &x, 1).unwrap();
-    let o = n.open(&x, &r, |k| public.get(k)).unwrap();
-    assert!(payee_accepts(&r, &o, T0).is_ok());
+    let n = counter.count(&r, std::slice::from_ref(&x), 1).unwrap();
+    let find = |_: &PaymentId| Some(x.clone());
+    let o = n.open(find, &r, |k| public.get(k)).unwrap();
+    assert!(payee_accepts(&r, &o[0], T0).is_ok());
     // Too few votes: no signature is looked at.
     let mut few = n.clone();
-    few.covers.truncate(2);
-    assert!(few.open(&x, &r, |_| panic!("asked for a key")).is_err());
+    few.votes.truncate(2);
+    few.payments[0].openings.truncate(2);
+    assert!(few.open(find, &r, |_| panic!("asked for a key")).is_err());
     let mut forged = n;
-    forged.covers[0].signed = SignedVote {
-        vote: forged.covers[0].signed.vote.clone(),
-        sig: sim::no_signature().unwrap(),
-    };
-    assert!(forged.open(&x, &r, |k| public.get(k)).is_err());
+    forged.votes[0].sig = sim::no_signature().unwrap();
+    assert!(forged.open(find, &r, |k| public.get(k)).is_err());
 
     let streams = counter.streams(1).unwrap();
     let reports: Vec<Report> = counter

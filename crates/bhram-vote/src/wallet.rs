@@ -1,7 +1,7 @@
 //! The wallet's part: sign once (W1), show what you were paid (P4).
 
 use crate::records::Records;
-use crate::types::{PaymentId, Slip, Spend};
+use crate::types::{Epoch, PaymentId, Slip, Spend};
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use bhram_core::encoding::put_bytes;
 use bhram_core::{CoreError, Decode, Encode, Reader};
@@ -9,13 +9,20 @@ use bhram_core::{CoreError, Decode, Encode, Reader};
 /// Largest signed payment or count a purse keeps.
 pub const MAX_KEPT: usize = 64 * 1024 * 1024;
 
+/// Records after which a count is shown although nobody quarrels.
+const PATIENCE: u64 = 3;
+
 /// What the wallet has to remember.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PurseEntry {
     /// W1: the payment as it is sent, byte for byte.
     Signed { slip: Arc<Slip>, bytes: Vec<u8> },
-    /// P4: a count he was paid with, as it is shown.
-    Paid { slip: Arc<Slip>, count: Vec<u8> },
+    /// P4: a count of `epoch` he was paid with, as it is shown.
+    Paid {
+        slip: Arc<Slip>,
+        epoch: Epoch,
+        count: Vec<u8>,
+    },
 }
 impl PurseEntry {
     fn bytes(&self) -> &Vec<u8> {
@@ -27,24 +34,36 @@ impl PurseEntry {
 }
 impl Encode for PurseEntry {
     fn encode(&self, out: &mut Vec<u8>) {
-        let (tag, slip, bytes) = match self {
-            Self::Signed { slip, bytes } => (0, slip, bytes),
-            Self::Paid { slip, count } => (1, slip, count),
-        };
-        out.push(tag);
-        slip.encode(out);
-        put_bytes(out, bytes);
+        match self {
+            Self::Signed { slip, bytes } => {
+                out.push(0);
+                slip.encode(out);
+                put_bytes(out, bytes);
+            }
+            Self::Paid { slip, epoch, count } => {
+                out.push(1);
+                slip.encode(out);
+                epoch.encode(out);
+                put_bytes(out, count);
+            }
+        }
     }
 }
 impl Decode for PurseEntry {
-    const MAX_BYTES: usize = 5 + Slip::MAX_BYTES + MAX_KEPT;
+    const MAX_BYTES: usize = 13 + Slip::MAX_BYTES + MAX_KEPT;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let tag = r.u8()?;
         let slip = Arc::new(Decode::decode(r)?);
-        let bytes = r.bytes(MAX_KEPT, "kept bytes")?;
         match tag {
-            0 => Ok(Self::Signed { slip, bytes }),
-            1 => Ok(Self::Paid { slip, count: bytes }),
+            0 => Ok(Self::Signed {
+                slip,
+                bytes: r.bytes(MAX_KEPT, "kept bytes")?,
+            }),
+            1 => Ok(Self::Paid {
+                slip,
+                epoch: r.u64()?,
+                count: r.bytes(MAX_KEPT, "kept bytes")?,
+            }),
             _ => Err(CoreError::Invalid("purse entry")),
         }
     }
@@ -59,7 +78,9 @@ impl PurseStep {
         &self.0
     }
     /// Call it when [`PurseStep::write`] is on the disk. What to send to
-    /// two packers or to all members (W2), or to several members (P4).
+    /// two packers or to all members (W2). A count is only kept: send
+    /// the payment's id to several members, and the count when
+    /// [`Purse::to_show`] names it.
     pub fn written(self) -> Vec<u8> {
         self.0.bytes().clone()
     }
@@ -81,7 +102,7 @@ pub enum PurseError {
 pub struct Purse {
     signed: BTreeMap<Spend, PaymentId>,
     out: BTreeMap<PaymentId, (Arc<Slip>, Vec<u8>)>,
-    paid: BTreeMap<PaymentId, (Arc<Slip>, Vec<u8>)>,
+    paid: BTreeMap<PaymentId, (Arc<Slip>, Epoch, Vec<u8>)>,
 }
 impl Purse {
     pub fn new() -> Self {
@@ -102,8 +123,9 @@ impl Purse {
                 }
                 self.out.insert(slip.id(), (slip.clone(), bytes.clone()));
             }
-            PurseEntry::Paid { slip, count } => {
-                self.paid.insert(slip.id(), (slip.clone(), count.clone()));
+            PurseEntry::Paid { slip, epoch, count } => {
+                let kept = (slip.clone(), *epoch, count.clone());
+                self.paid.insert(slip.id(), kept);
             }
         }
     }
@@ -140,21 +162,35 @@ impl Purse {
         self.signed.entry(spend).or_insert(by);
     }
     /// P4: he accepted this count ([`crate::count::payee_accepts`]).
-    pub fn paid(&mut self, slip: Arc<Slip>, count: Vec<u8>) -> Result<PurseStep, PurseError> {
+    pub fn paid(
+        &mut self,
+        slip: Arc<Slip>,
+        epoch: Epoch,
+        count: Vec<u8>,
+    ) -> Result<PurseStep, PurseError> {
         if count.len() > MAX_KEPT {
             return Err(PurseError::TooLarge);
         }
-        let e = PurseEntry::Paid { slip, count };
+        let e = PurseEntry::Paid { slip, epoch, count };
         self.enter(&e);
         Ok(PurseStep(e))
     }
-    /// Payments and counts to send again: at the start, and until a
-    /// record books them.
+    /// Payments to send again: at the start, and until a record books
+    /// them.
     pub fn again(&self) -> impl Iterator<Item = &[u8]> {
-        self.out
+        self.out.values().map(|(_, b)| b.as_slice())
+    }
+    /// P4: the counts that have to go into a block now. Ask with every
+    /// record, after [`Purse::settle`]. Normally there is none, because
+    /// the members' reports are the count. **Whoever does not show them
+    /// within four days can lose the payment.**
+    pub fn to_show<'a>(&'a self, records: &'a Records) -> impl Iterator<Item = &'a [u8]> {
+        self.paid
             .values()
-            .chain(self.paid.values())
-            .map(|(_, b)| b.as_slice())
+            .filter(|(slip, epoch, _)| {
+                records.in_quarrel(slip) || records.newest() >= epoch.saturating_add(PATIENCE)
+            })
+            .map(|(_, _, b)| b.as_slice())
     }
     /// With every record: forgets what is booked, and what can never
     /// finish because the note is spent or free again. Returns it, for
@@ -169,12 +205,13 @@ impl Purse {
         let gone: Vec<PaymentId> = self
             .out
             .values()
-            .chain(self.paid.values())
-            .filter(|(slip, _)| over(slip))
-            .map(|(slip, _)| slip.id())
+            .map(|(slip, _)| slip)
+            .chain(self.paid.values().map(|(slip, ..)| slip))
+            .filter(|slip| over(slip))
+            .map(|slip| slip.id())
             .collect();
         self.out.retain(|_, (slip, _)| !over(slip));
-        self.paid.retain(|_, (slip, _)| !over(slip));
+        self.paid.retain(|_, (slip, ..)| !over(slip));
         // The signature stays known while its version lives: a payment
         // that lost its other note was struck, and this note may pay
         // again only when the record says nothing about it.

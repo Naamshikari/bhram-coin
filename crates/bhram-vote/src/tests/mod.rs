@@ -90,9 +90,9 @@ pub fn count(slip: &Arc<Slip>, epoch: Epoch, who: &[usize], time: u64) -> Opened
 }
 pub fn report(who: usize, epoch: Epoch, time: u64, ids: &[usize]) -> Report {
     let ballot = crate::member::Ballot {
-        vote: Vote::new(epoch, key(who), time, true, &[], &[]),
+        vote: Vote::new(epoch, key(who), time, true, &[]),
         heads: Vec::new(),
-        exceptions: Vec::new(),
+        bits: Vec::new(),
         packets: Vec::new(),
         parents: Vec::new(),
     };

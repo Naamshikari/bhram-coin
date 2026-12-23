@@ -1,9 +1,10 @@
 //! Packets, votes, and the proof that one vote covers one payment.
 
+use crate::bits::{place, Bits, Run, Shown};
 use crate::tree::Tree;
 use crate::types::{Epoch, PaymentId, MAX_MEMBERS};
 use alloc::vec::Vec;
-use bhram_core::encoding::{put_list, put_option};
+use bhram_core::encoding::{put_length, put_list, put_option};
 use bhram_core::hash::tagged_hash;
 use bhram_core::merkle::{merkle_path, merkle_root, merkle_root_from_path};
 use bhram_core::{
@@ -15,9 +16,6 @@ use bhram_core::{
 pub const MAX_PACKET: usize = 256;
 /// Payments in one stream, that is, by one packer in one epoch.
 pub const MAX_STREAM: usize = 1 << 20;
-/// Exceptions in one vote. Each stream has an equal share of them, see
-/// [`crate::member`].
-pub const MAX_EXCEPTIONS: usize = 65_536;
 /// Streams of the members of two lists.
 pub const MAX_HEADS: usize = 2 * MAX_MEMBERS;
 const MAX_PATH: usize = 32;
@@ -25,7 +23,6 @@ const MAX_PATH: usize = 32;
 const IDS: &str = "vote-packet-ids";
 const STREAM: &str = "vote-stream";
 const HEADS: &str = "vote-heads";
-const EXCEPT: &str = "vote-exceptions";
 
 fn leaves(ids: &[PaymentId]) -> Vec<[u8; 32]> {
     ids.iter().map(|i| i.0 .0).collect()
@@ -94,6 +91,8 @@ pub struct Head {
     pub packer: OwnerCommit,
     pub count: u32,
     pub root: Hash32,
+    /// Root of the [`Bits`]: which of these payments he has not echoed.
+    pub open: Hash32,
 }
 impl Head {
     fn leaf(&self) -> [u8; 32] {
@@ -105,21 +104,23 @@ impl Encode for Head {
         self.packer.encode(out);
         self.count.encode(out);
         self.root.encode(out);
+        self.open.encode(out);
     }
 }
 impl Decode for Head {
-    const MAX_BYTES: usize = 68;
+    const MAX_BYTES: usize = 100;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             packer: Decode::decode(r)?,
             count: r.u32()?,
             root: Decode::decode(r)?,
+            open: Decode::decode(r)?,
         })
     }
 }
 
-/// "I have echoed every payment up to these heads, except the listed
-/// ones." The list itself travels beside the vote, see [`VoteMsg`].
+/// "I have echoed every payment up to these heads, except those whose bit
+/// is 1." Heads and bits travel beside the vote, see [`VoteMsg`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Vote {
     pub epoch: Epoch,
@@ -132,36 +133,23 @@ pub struct Vote {
     /// Streams he covers, and the root of their [`Head`]s.
     pub heads: u32,
     pub heads_root: Hash32,
-    pub exceptions: u32,
-    pub exceptions_root: Hash32,
 }
 impl Vote {
-    pub fn new(
-        epoch: Epoch,
-        member: OwnerCommit,
-        time: u64,
-        report: bool,
-        heads: &[Head],
-        exceptions: &[PaymentId],
-    ) -> Self {
+    pub fn new(epoch: Epoch, member: OwnerCommit, time: u64, report: bool, heads: &[Head]) -> Self {
         // A list longer than u32 cannot exist; if it did, the count would
         // not match the root and nobody would take the vote.
-        let long = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let count = u32::try_from(heads.len()).unwrap_or(u32::MAX);
         Self {
             epoch,
             member,
             time,
             report,
-            heads: long(heads.len()),
+            heads: count,
             heads_root: merkle_root(HEADS, &head_leaves(heads)),
-            exceptions: long(exceptions.len()),
-            exceptions_root: merkle_root(EXCEPT, &leaves(exceptions)),
         }
     }
     pub fn check_shape(&self) -> bhram_core::Result<()> {
-        let ok = self.epoch > 0
-            && usize::try_from(self.heads).is_ok_and(|n| n <= MAX_HEADS)
-            && usize::try_from(self.exceptions).is_ok_and(|n| n <= MAX_EXCEPTIONS);
+        let ok = self.epoch > 0 && usize::try_from(self.heads).is_ok_and(|n| n <= MAX_HEADS);
         if ok {
             Ok(())
         } else {
@@ -180,12 +168,10 @@ impl Encode for Vote {
         out.push(u8::from(self.report));
         self.heads.encode(out);
         self.heads_root.encode(out);
-        self.exceptions.encode(out);
-        self.exceptions_root.encode(out);
     }
 }
 impl Decode for Vote {
-    const MAX_BYTES: usize = 8 + 32 + 8 + 1 + 2 * (4 + 32);
+    const MAX_BYTES: usize = 8 + 32 + 8 + 1 + 4 + 32;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let v = Self {
             epoch: r.u64()?,
@@ -194,8 +180,6 @@ impl Decode for Vote {
             report: r.bool()?,
             heads: r.u32()?,
             heads_root: Decode::decode(r)?,
-            exceptions: r.u32()?,
-            exceptions_root: Decode::decode(r)?,
         };
         v.check_shape()?;
         Ok(v)
@@ -264,201 +248,195 @@ impl Decode for SignedVote {
     }
 }
 
-/// A vote as it travels: with the lists behind its two roots.
+/// A vote as it travels: with its heads, and the bits as runs of ones or
+/// as what has changed since an earlier vote.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct VoteMsg {
     pub signed: SignedVote,
     /// Strictly ascending by packer.
     pub heads: Vec<Head>,
-    /// Strictly ascending.
-    pub exceptions: Vec<PaymentId>,
+    /// Time of the same member's vote in the same epoch from which the
+    /// runs count; `None`: from all 0.
+    pub since: Option<u64>,
+    /// For each head.
+    pub runs: Vec<Vec<Run>>,
 }
 impl VoteMsg {
-    pub fn verify(self, genesis: &GenesisHash, keys: &PublicKeys) -> bhram_core::Result<TrueVote> {
-        self.verify_with(|v| v.check(genesis, keys))
+    /// `before` is the newest vote of this member that we have. If it is
+    /// not the one that `since` names, ask him for the whole vote.
+    pub fn verify(
+        self,
+        genesis: &GenesisHash,
+        keys: &PublicKeys,
+        before: Option<&TrueVote>,
+    ) -> bhram_core::Result<TrueVote> {
+        self.verify_with(before, |v| v.check(genesis, keys))
     }
     pub(crate) fn verify_with(
         self,
+        before: Option<&TrueVote>,
         check: impl Fn(&SignedVote) -> bhram_core::Result<()>,
     ) -> bhram_core::Result<TrueVote> {
-        self.signed.vote.check_shape()?;
-        check(&self.signed)?;
-        self.check_lists()?;
-        Ok(TrueVote(self))
-    }
-    fn check_lists(&self) -> bhram_core::Result<()> {
+        const LISTS: CoreError = CoreError::Rule("not the heads and bits this vote names");
         let v = &self.signed.vote;
-        let heads = self
+        v.check_shape()?;
+        let before = match self.since {
+            None => None,
+            Some(t) => Some(
+                before
+                    .filter(|b| {
+                        let b = b.vote();
+                        b.time == t && b.epoch == v.epoch && b.member == v.member
+                    })
+                    .ok_or(CoreError::Rule("changes of a vote we do not have"))?,
+            ),
+        };
+        let sorted = self
             .heads
             .windows(2)
-            .all(|w| matches!(w, [a, b] if a.packer < b.packer))
-            && self
-                .heads
-                .iter()
-                .all(|h| usize::try_from(h.count).is_ok_and(|n| n > 0 && n <= MAX_STREAM));
-        let exceptions = self
-            .exceptions
-            .windows(2)
-            .all(|w| matches!(w, [a, b] if a < b));
+            .all(|w| matches!(w, [a, b] if a.packer < b.packer));
         let same = size(self.heads.len())? == v.heads
-            && size(self.exceptions.len())? == v.exceptions
-            && merkle_root(HEADS, &head_leaves(&self.heads)) == v.heads_root
-            && merkle_root(EXCEPT, &leaves(&self.exceptions)) == v.exceptions_root;
-        if heads && exceptions && same {
-            Ok(())
-        } else {
-            Err(CoreError::Rule("not the lists this vote names"))
+            && self.runs.len() == self.heads.len()
+            && merkle_root(HEADS, &head_leaves(&self.heads)) == v.heads_root;
+        if !sorted || !same {
+            return Err(LISTS);
         }
+        // The signature before the bits: they can be large.
+        check(&self.signed)?;
+        let mut bits = Vec::new();
+        for (h, runs) in self.heads.iter().zip(&self.runs) {
+            let count = usize::try_from(h.count).unwrap_or(usize::MAX);
+            if count == 0 || count > MAX_STREAM {
+                return Err(LISTS);
+            }
+            let end = place(count, 0).ok_or(LISTS)?;
+            let old = before.and_then(|b| b.bits_of(&h.packer));
+            let b = old
+                .cloned()
+                .unwrap_or_default()
+                .turn(runs, end, MAX_STREAM)?;
+            if b.root() != h.open {
+                return Err(LISTS);
+            }
+            bits.push(b);
+        }
+        Ok(TrueVote {
+            signed: self.signed,
+            heads: self.heads,
+            bits,
+        })
     }
 }
 impl Encode for VoteMsg {
     fn encode(&self, out: &mut Vec<u8>) {
         self.signed.encode(out);
         put_list(out, &self.heads);
-        put_list(out, &self.exceptions);
+        put_option(out, &self.since);
+        put_length(out, self.runs.len());
+        for r in &self.runs {
+            put_list(out, r);
+        }
     }
 }
 impl Decode for VoteMsg {
-    const MAX_BYTES: usize =
-        SignedVote::MAX_BYTES + 8 + Head::MAX_BYTES * MAX_HEADS + 32 * MAX_EXCEPTIONS;
+    /// Half a million runs for each of a few streams: far more than an
+    /// honest member ever has.
+    const MAX_BYTES: usize = SignedVote::MAX_BYTES + Head::MAX_BYTES * MAX_HEADS + 16 * MAX_STREAM;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        let signed = Decode::decode(r)?;
+        let heads: Vec<Head> = r.list(MAX_HEADS, "stream heads")?;
+        let since = r.option()?;
+        let n = r.length(MAX_HEADS, "bits")?;
+        let mut runs = Vec::new();
+        for _ in 0..n {
+            runs.push(r.list(MAX_STREAM, "runs")?);
+        }
         Ok(Self {
-            signed: Decode::decode(r)?,
-            heads: r.list(MAX_HEADS, "stream heads")?,
-            exceptions: r.list(MAX_EXCEPTIONS, "exceptions")?,
+            signed,
+            heads,
+            since,
+            runs,
         })
     }
 }
-/// A vote whose signature and list were checked.
+
+/// A vote whose signature, heads and bits were checked, or our own.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct TrueVote(VoteMsg);
+pub struct TrueVote {
+    signed: SignedVote,
+    heads: Vec<Head>,
+    /// For each head.
+    bits: Vec<Bits>,
+}
 impl TrueVote {
-    pub fn vote(&self) -> &Vote {
-        &self.0.signed.vote
+    pub(crate) fn own(signed: SignedVote, heads: Vec<Head>, bits: Vec<Bits>) -> Self {
+        Self {
+            signed,
+            heads,
+            bits,
+        }
     }
-    pub fn msg(&self) -> &VoteMsg {
-        &self.0
+    pub fn vote(&self) -> &Vote {
+        &self.signed.vote
     }
     pub fn signed(&self) -> &SignedVote {
-        &self.0.signed
+        &self.signed
+    }
+    /// The whole vote, for whoever has no earlier one.
+    pub fn msg(&self) -> VoteMsg {
+        VoteMsg {
+            signed: self.signed.clone(),
+            heads: self.heads.clone(),
+            since: None,
+            runs: self.bits.iter().map(Bits::runs).collect(),
+        }
+    }
+    /// Only what has changed since `before`, an earlier vote of the same
+    /// member in the same epoch; else the whole vote.
+    pub fn msg_since(&self, before: &Self) -> VoteMsg {
+        let (a, b) = (self.vote(), before.vote());
+        if a.member != b.member || a.epoch != b.epoch {
+            return self.msg();
+        }
+        let none = Bits::default();
+        VoteMsg {
+            signed: self.signed.clone(),
+            heads: self.heads.clone(),
+            since: Some(b.time),
+            runs: self
+                .heads
+                .iter()
+                .zip(&self.bits)
+                .map(|(h, bits)| bits.runs_since(before.bits_of(&h.packer).unwrap_or(&none)))
+                .collect(),
+        }
     }
     pub fn heads(&self) -> &[Head] {
-        &self.0.heads
+        &self.heads
     }
     pub fn head(&self, packer: &OwnerCommit) -> Option<&Head> {
-        let at = self.head_at(packer)?;
-        self.0.heads.get(at)
+        self.heads.get(self.head_at(packer)?)
     }
     fn head_at(&self, packer: &OwnerCommit) -> Option<usize> {
-        self.0.heads.binary_search_by(|h| h.packer.cmp(packer)).ok()
+        self.heads.binary_search_by(|h| h.packer.cmp(packer)).ok()
     }
-    pub fn exceptions(&self) -> &[PaymentId] {
-        &self.0.exceptions
+    /// What he has not echoed of this packer's stream.
+    pub fn bits_of(&self, packer: &OwnerCommit) -> Option<&Bits> {
+        self.bits.get(self.head_at(packer)?)
     }
-    pub(crate) fn excepts(&self, id: &PaymentId) -> bool {
-        self.0.exceptions.binary_search(id).is_ok()
-    }
-}
-
-/// One list entry with its path.
-#[derive(Clone, PartialEq, Eq, Debug)]
-struct Shown {
-    id: PaymentId,
-    path: Vec<Hash32>,
-}
-impl Encode for Shown {
-    fn encode(&self, out: &mut Vec<u8>) {
-        self.id.encode(out);
-        put_list(out, &self.path);
-    }
-}
-impl Decode for Shown {
-    const MAX_BYTES: usize = 32 + 4 + 32 * MAX_PATH;
-    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
-        Ok(Self {
-            id: Decode::decode(r)?,
-            path: r.list(MAX_PATH, "merkle path")?,
-        })
-    }
-}
-
-/// Proof that an id is not in a sorted list: the two neighbours between
-/// which it would stand.
-#[derive(Clone, PartialEq, Eq, Debug)]
-struct Gap {
-    at: u32,
-    below: Option<Shown>,
-    above: Option<Shown>,
-}
-impl Gap {
-    fn build(list: &[PaymentId], id: &PaymentId) -> Option<Self> {
-        let at = list.binary_search(id).err()?;
-        let all = leaves(list);
-        let show = |i: Option<usize>| -> Option<Shown> {
-            let i = i?;
-            Some(Shown {
-                id: *list.get(i)?,
-                path: merkle_path(&all, i).ok()?,
-            })
-        };
-        Some(Self {
-            at: u32::try_from(at).ok()?,
-            below: show(at.checked_sub(1)),
-            above: show(Some(at)),
-        })
-    }
-    fn verify(&self, count: u32, root: &Hash32, id: &PaymentId) -> bhram_core::Result<()> {
-        let bad = CoreError::Rule("the payment may be among the exceptions");
-        if count == 0 {
-            let empty = merkle_root(EXCEPT, &[]) == *root
-                && self.at == 0
-                && self.below.is_none()
-                && self.above.is_none();
-            return if empty { Ok(()) } else { Err(bad) };
-        }
-        let holds = |s: &Shown, at: u32| {
-            merkle_root_from_path(EXCEPT, count.into(), at.into(), &s.id.0 .0, &s.path)
-                .is_ok_and(|r| r == *root)
-        };
-        let below = match (&self.below, self.at.checked_sub(1)) {
-            (None, None) => true,
-            (Some(s), Some(at)) => s.id < *id && holds(s, at),
+    /// Does he echo what stands at this place, below his head?
+    pub(crate) fn echoes(&self, packer: &OwnerCommit, number: usize, index: usize) -> bool {
+        match (self.bits_of(packer), place(number, index)) {
+            (Some(b), Some(p)) => !b.has(p),
             _ => false,
-        };
-        let above = match &self.above {
-            None => self.at == count,
-            Some(s) => self.at < count && s.id > *id && holds(s, self.at),
-        };
-        if below && above {
-            Ok(())
-        } else {
-            Err(bad)
         }
     }
 }
-impl Encode for Gap {
-    fn encode(&self, out: &mut Vec<u8>) {
-        self.at.encode(out);
-        put_option(out, &self.below);
-        put_option(out, &self.above);
-    }
-}
-impl Decode for Gap {
-    const MAX_BYTES: usize = 6 + 2 * Shown::MAX_BYTES;
-    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
-        Ok(Self {
-            at: r.u32()?,
-            below: r.option()?,
-            above: r.option()?,
-        })
-    }
-}
 
-/// One opened vote: signature, stream head, path to the payment, and
-/// that the payment is not among the exceptions.
+/// Where a vote has a payment: stream head, path to the payment, and
+/// that its bit is 0.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Cover {
-    pub signed: SignedVote,
+pub struct Opening {
     head: Head,
     head_at: u32,
     head_path: Vec<Hash32>,
@@ -467,9 +445,9 @@ pub struct Cover {
     count: u32,
     in_packet: Vec<Hash32>,
     in_stream: Vec<Hash32>,
-    gap: Gap,
+    bit: Shown,
 }
-impl Cover {
+impl Opening {
     /// `packets` are the leaves of the packer's stream; `packet` is the
     /// one with the payment at place `index`.
     pub(crate) fn build(
@@ -478,26 +456,28 @@ impl Cover {
         packet: &Packet,
         index: usize,
     ) -> Option<Self> {
-        let id = packet.ids.get(index)?;
         let head_at = vote.head_at(&packet.packer)?;
-        let head = *vote.heads().get(head_at)?;
+        let head = *vote.heads.get(head_at)?;
         let count = usize::try_from(head.count).ok()?;
         let number = usize::try_from(packet.number).ok()?;
         Some(Self {
-            signed: vote.signed().clone(),
             head,
             head_at: u32::try_from(head_at).ok()?,
-            head_path: merkle_path(&head_leaves(vote.heads()), head_at).ok()?,
+            head_path: merkle_path(&head_leaves(&vote.heads), head_at).ok()?,
             number: packet.number,
             index: u32::try_from(index).ok()?,
             count: u32::try_from(packet.ids.len()).ok()?,
             in_packet: merkle_path(&leaves(&packet.ids), index).ok()?,
             in_stream: packets.path(count, number)?,
-            gap: Gap::build(vote.exceptions(), id)?,
+            bit: vote.bits.get(head_at)?.show(place(number, index)?),
         })
     }
+    fn place(&self) -> Option<u32> {
+        let index = usize::try_from(self.index).ok()?;
+        place(usize::try_from(self.number).ok()?, index).filter(|_| index < MAX_PACKET)
+    }
     /// Leaf of the packet with the payment.
-    fn leaf(&self, id: &PaymentId) -> bhram_core::Result<[u8; 32]> {
+    fn leaf(&self, epoch: Epoch, id: &PaymentId) -> bhram_core::Result<[u8; 32]> {
         let ids = merkle_root_from_path(
             IDS,
             self.count.into(),
@@ -505,36 +485,36 @@ impl Cover {
             &id.0 .0,
             &self.in_packet,
         )?;
-        let (epoch, packer) = (self.signed.vote.epoch, &self.head.packer);
-        Ok(Packet::leaf_of(epoch, packer, self.number, &ids))
+        Ok(Packet::leaf_of(epoch, &self.head.packer, self.number, &ids))
     }
-    /// The paths only; the signature is checked by [`SignedVote::check`].
-    pub fn check_paths(&self, id: &PaymentId) -> bhram_core::Result<()> {
-        let v = &self.signed.vote;
+    /// `vote` echoes payment `id`. The signature of the vote is another
+    /// matter, see [`SignedVote::check`].
+    pub fn check(&self, vote: &Vote, id: &PaymentId) -> bhram_core::Result<()> {
+        const NO: CoreError = CoreError::Rule("the vote does not echo the payment");
         let heads = merkle_root_from_path(
             HEADS,
-            v.heads.into(),
+            vote.heads.into(),
             self.head_at.into(),
             &self.head.leaf(),
             &self.head_path,
         )?;
-        let leaf = self.leaf(id)?;
         let root = merkle_root_from_path(
             STREAM,
             self.head.count.into(),
             self.number.into(),
-            &leaf,
+            &self.leaf(vote.epoch, id)?,
             &self.in_stream,
         )?;
-        if heads != v.heads_root || root != self.head.root {
-            return Err(CoreError::Rule("the vote does not cover the payment"));
+        let zero = |p| self.bit.is_zero(&self.head.open, p);
+        if heads == vote.heads_root && root == self.head.root && self.place().is_some_and(zero) {
+            Ok(())
+        } else {
+            Err(NO)
         }
-        self.gap.verify(v.exceptions, &v.exceptions_root, id)
     }
 }
-impl Encode for Cover {
+impl Encode for Opening {
     fn encode(&self, out: &mut Vec<u8>) {
-        self.signed.encode(out);
         self.head.encode(out);
         self.head_at.encode(out);
         put_list(out, &self.head_path);
@@ -543,15 +523,13 @@ impl Encode for Cover {
         self.count.encode(out);
         put_list(out, &self.in_packet);
         put_list(out, &self.in_stream);
-        self.gap.encode(out);
+        self.bit.encode(out);
     }
 }
-impl Decode for Cover {
-    const MAX_BYTES: usize =
-        SignedVote::MAX_BYTES + Head::MAX_BYTES + 16 + 3 * (4 + 32 * MAX_PATH) + Gap::MAX_BYTES;
+impl Decode for Opening {
+    const MAX_BYTES: usize = Head::MAX_BYTES + 16 + 3 * (4 + 32 * MAX_PATH) + Shown::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
-            signed: Decode::decode(r)?,
             head: Decode::decode(r)?,
             head_at: r.u32()?,
             head_path: r.list(MAX_PATH, "merkle path")?,
@@ -560,7 +538,29 @@ impl Decode for Cover {
             count: r.u32()?,
             in_packet: r.list(MAX_PATH, "merkle path")?,
             in_stream: r.list(MAX_PATH, "merkle path")?,
-            gap: Decode::decode(r)?,
+            bit: Decode::decode(r)?,
+        })
+    }
+}
+
+/// One vote opened for one payment.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Cover {
+    pub signed: SignedVote,
+    pub opening: Opening,
+}
+impl Encode for Cover {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.signed.encode(out);
+        self.opening.encode(out);
+    }
+}
+impl Decode for Cover {
+    const MAX_BYTES: usize = SignedVote::MAX_BYTES + Opening::MAX_BYTES;
+    fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        Ok(Self {
+            signed: Decode::decode(r)?,
+            opening: Decode::decode(r)?,
         })
     }
 }
@@ -594,28 +594,26 @@ impl Decode for Fork {
         })
     }
 }
-/// G3: the report does not echo payment `id`, which `cover` shows in
-/// another vote. An honest member's streams only grow, so it is enough
-/// to look at the place where that vote has it.
+/// G3: the report does not echo payment `id`, which `echo` shows in
+/// another vote. An honest member's streams only grow and his bits only
+/// go from 1 to 0, so it is enough to look at the same place.
 pub(crate) fn leaves_out(
     report: &TrueVote,
     id: &PaymentId,
-    cover: &Cover,
+    echo: &Opening,
     fork: &Option<Fork>,
 ) -> bool {
-    if report.excepts(id) {
-        return true;
-    }
-    let Some(head) = report.head(&cover.head.packer) else {
+    let packer = &echo.head.packer;
+    let (Some(head), Some(bits)) = (report.head(packer), report.bits_of(packer)) else {
         return true;
     };
-    if head.count <= cover.number {
+    if head.count <= echo.number || echo.place().is_some_and(|p| bits.has(p)) {
         return true;
     }
-    let (Some(fork), Ok(leaf)) = (fork, cover.leaf(id)) else {
+    let (Some(fork), Ok(leaf)) = (fork, echo.leaf(report.vote().epoch, id)) else {
         return false;
     };
-    let (count, at) = (head.count.into(), cover.number.into());
+    let (count, at) = (head.count.into(), echo.number.into());
     fork.leaf.0 != leaf
         && merkle_root_from_path(STREAM, count, at, &fork.leaf.0, &fork.path)
             .is_ok_and(|r| r == head.root)

@@ -5,12 +5,12 @@
 //! an assumption is broken, or these tests would prove nothing.
 
 use super::*;
+use crate::bits::{place, Bits};
 use crate::count::payee_accepts;
 use crate::counter::{AddError, Counter};
 use crate::list::Change;
 use crate::member::{Ballot, Disk, LogEntry, Member};
 use crate::streams::StreamError;
-use crate::vote::Head;
 use std::format;
 use std::string::String;
 
@@ -212,18 +212,23 @@ impl World {
         let Some(streams) = self.counter.streams(epoch) else {
             return;
         };
-        let heads: Vec<Head> = streams
-            .packers()
-            .filter_map(|p| streams.head(p, streams.packets(p).len()))
-            .filter(|h| h.count > 0)
-            .collect();
-        let mut exceptions = without.to_vec();
-        exceptions.sort();
+        let mut heads = Vec::new();
+        let mut all = Vec::new();
+        for p in streams.packers() {
+            let packets = streams.packets(p);
+            let mut bits = Bits::default();
+            for (n, q) in packets.iter().enumerate() {
+                let open = (0..q.ids.len()).filter(|i| without.contains(&q.ids[*i]));
+                bits.set(open.filter_map(|i| place(n, i)), |_| true);
+            }
+            heads.extend(streams.head(p, packets.len(), bits.root()));
+            all.push(bits);
+        }
         self.now += 1;
         let b = Ballot {
-            vote: Vote::new(epoch, key(who), self.now, report, &heads, &exceptions),
+            vote: Vote::new(epoch, key(who), self.now, report, &heads),
             heads,
-            exceptions,
+            bits: all,
             packets: Vec::new(),
             parents: Vec::new(),
         };
@@ -280,10 +285,14 @@ impl World {
         let Some((epoch, _)) = self.counter.is_final(&self.head, &slip) else {
             return;
         };
-        let count = self.counter.count(&self.head, &slip, epoch).unwrap();
+        let one = std::slice::from_ref(&slip);
+        let count = self.counter.count(&self.head, one, epoch).unwrap();
         let bytes = bhram_core::Encode::to_bytes(&count);
         assert_eq!(count, bhram_core::Decode::from_bytes(&bytes).unwrap());
-        let opened = sim::open_unsigned(&count, &slip).unwrap();
+        let find = |_: &PaymentId| Some(slip.clone());
+        let opened = sim::open_unsigned(&count, find, &self.head)
+            .unwrap()
+            .remove(0);
         let view = self.dice.roll(self.history.len());
         if payee_accepts(&self.history[view], &opened, self.now).is_ok() {
             self.accepted.entry(slip.id()).or_insert((self.now, opened));
