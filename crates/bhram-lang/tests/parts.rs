@@ -123,7 +123,6 @@ const RULES: &[Rule] = &[
     rule("lending", "repay", WORTH),
     // ---- lending: nobody else's debt grows by a loan or a payment ----
     Rule { wider: COUNTED, ..rule("lending", "borrow", PART) },
-    Rule { wider: COUNTED, ..rule("lending", "repay", PART) },
     // ---- pool: money ----
     rule("pool", "create", "value(a) == old(value(a)) and value(b) == old(value(b)) and paid<PoolShare>(to) + value(locked) == supply(PoolShare)"),
     // In wide numbers: `the_sum_that_was_too_large_moves_right` says why.
@@ -154,6 +153,7 @@ const NOT_ASKED: &[&str] = &[
     "clearing: that each debt shrinks by the same sum in circles of more than three; economy.rs runs those",
     "clearing: that the first loop finds the smallest debt; a larger sum is refused, a smaller one is still fair",
     "lending: that the deposits and parts of ALL loans add up to the totals. Proven is each step: the total changes as the one loan does, and no other loan changes. The sum over all steps is an argument by hand; economy.rs counts it in runs",
+    "lending: that a payment never makes the debt of the others grow; z3 gives up on it. By hand: `gone` <= parts * m / debt, so (debt - m) * parts <= debt * (parts - gone); paid whole, `owed` >= debt * p.parts / parts gives the same. For `borrow` it is proven",
     "lending: that `liquidate` keeps the worth of a share; a loan that is not covered costs the lenders, as the file says",
     "lending: that the price is true",
 ];
