@@ -51,3 +51,22 @@ workflow has to call their tool instead.
 
 If only some values of a group are present the build stops and names the
 missing ones.
+
+## What a stolen key or account can do
+
+| Stolen | Today | What stands in the way |
+|---|---|---|
+| GitHub account or a token that may push | change the code; start a build with any code; push a branch `pc/**`, which **runs any program on the owner's own computer**; push a version tag, which signs whatever is in it with the update, Apple and Windows keys once they are there; publish the draft | the release is a draft, but the same account can publish it. Nothing else |
+| Update key (`TAURI_SIGNING_PRIVATE_KEY`) alone | nothing by itself; together with the account, a wallet that steals reaches everybody who presses Update | the app never updates by itself |
+| Account without the update key | installed copies refuse a new program; they accept an **older signed one under a new number**, because the number in `latest.json` is not signed. New visitors get whatever the page offers | nothing for new visitors: `SHA256SUMS.txt` comes from the same account |
+| Apple or Windows certificate | programs under the owner's name until it is revoked | revoke it at the seller |
+| A GitHub action | the four actions used are official and named by hash; a changed tag has no effect | `supply.test.ts` |
+| A Rust or npm package | code in the app itself, and code that runs while building. It cannot read the signing keys: only the bundler gets them, after compiling | lock files with checksums, `cargo audit`, `supply.test.ts` |
+
+`supply.test.ts` keeps the rest closed: read-only workflows, keys only for version tags and only in one step, exact compiler versions.
+
+## Building the same program twice
+
+Fixed: Rust 1.97.0 and Node 22.24.0 (the workflow), every package by checksum (`Cargo.lock`, `package-lock.json`, `--locked`), no build step that asks the network for anything but those. Whoever wants to compare builds the same tag on the same runner image and compares `bhram` and `bhram-desktop` before bundling.
+
+Not the same yet, so **the build is not reproducible today**: paths of the building computer inside the program (needs `--remap-path-prefix`), times inside `.deb`, `.AppImage`, `.dmg` and the NSIS installer, system libraries of the runner image (`apt-get` takes the newest), and the signatures themselves. Nobody has compared two builds.
