@@ -251,7 +251,9 @@ pub struct Flag {
     pub pool: u64,
     /// How many there are, the one that proved the copy first.
     pub harmed: u32,
-    /// While paying: share of each later claim, and who is next.
+    /// What all but the first ask for together.
+    pub asked: u64,
+    /// While paying: [`crate::rules::later_share`], and who is next.
     pub(crate) paying: Option<(u64, u32)>,
     pub closed: bool,
 }
@@ -323,19 +325,21 @@ impl Encode for Flag {
     fn encode(&self, o: &mut Vec<u8>) {
         self.pool.encode(o);
         self.harmed.encode(o);
+        self.asked.encode(o);
         put_option(o, &self.paying.map(|p| p.0));
         self.paying.map_or(0, |p| p.1).encode(o);
         o.push(u8::from(self.closed));
     }
 }
 impl Decode for Flag {
-    const MAX_BYTES: usize = 8 + 4 + 9 + 4 + 1;
+    const MAX_BYTES: usize = 8 + 4 + 8 + 9 + 4 + 1;
     fn decode(r: &mut Reader<'_>) -> Read<Self> {
-        let (pool, harmed, share) = (r.u64()?, r.u32()?, r.option::<u64>()?);
+        let (pool, harmed, asked, share) = (r.u64()?, r.u32()?, r.u64()?, r.option::<u64>()?);
         let next = r.u32()?;
         Ok(Self {
             pool,
             harmed,
+            asked,
             paying: share.map(|s| (s, next)),
             closed: r.bool()?,
         })

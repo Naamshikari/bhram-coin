@@ -6,8 +6,9 @@
 //! once, its penalty part goes to insurance (within its cap) and burn,
 //! and the rest waits until no more claims can come. Then the claim that
 //! proved the copy is paid first, in full; claims made after `s` became
-//! public share what is left equally, at most one note each; the
-//! remainder goes the way of the penalty.
+//! public are paid in full too as long as the bond stands for them, and in
+//! equal parts beyond that ([`rules::later_share`]); the remainder goes the
+//! way of the penalty.
 //!
 //! All due work sits in one list, a bounded number of steps per block.
 //! The bond tree changes only there, so a block has one bond root, however
@@ -362,16 +363,18 @@ impl<P: ProofCheck> Rules<P> {
         };
         let (share, next) = match f.paying {
             Some(p) => p,
-            None => {
-                let first = read::<Payout>(h, &harmed_key(id, 0))?.map_or(0, |p| p.amount);
-                let later = u64::from(f.harmed.saturating_sub(1).max(1));
-                (f.pool.saturating_sub(first) / later, 0)
-            }
+            None => (rules::later_share(&self.params, f.asked), 0),
         };
         let k = harmed_key(id, next);
         let more = if let Some(p) = read::<Payout>(h, &k)? {
-            let most = if next == 0 { f.pool } else { share };
-            let amount = most.min(p.amount).min(f.pool);
+            let largest = self.params.tier(rules::TIER).limit;
+            let part = if next == 0 {
+                p.amount
+            } else {
+                let x = u128::from(p.amount) * u128::from(largest) / u128::from(share.max(1));
+                u64::try_from(x).unwrap_or(p.amount)
+            };
+            let amount = part.min(f.pool);
             if amount > 0 {
                 pay(h, &p, amount)?;
             }
@@ -506,6 +509,9 @@ impl<P: ProofCheck> Rules<P> {
                     .pool
                     .checked_sub(fee)
                     .ok_or(Error::Rule("no more claims on this bond"))?;
+                if f.harmed > 0 {
+                    f.asked = f.asked.saturating_add(payout.amount);
+                }
                 write(h, harmed_key(&named, f.harmed), &payout)?;
                 f.harmed += 1;
                 write(h, bond_key(&named), &b)?;
@@ -531,6 +537,7 @@ impl<P: ProofCheck> Rules<P> {
         b.flag = Some(Flag {
             pool: amount - penalty,
             harmed: 0,
+            asked: 0,
             paying: None,
             closed: false,
         });

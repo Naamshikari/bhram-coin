@@ -56,12 +56,27 @@ pub fn bond_amount(p: &Params) -> u64 {
         .saturating_mul(t.bond_ratio)
         .saturating_mul(live_notes(p))
 }
-/// Part of a cut bond that nobody can claim.
+/// Part of a cut bond that nobody can claim: one largest note. The rest
+/// belongs to the harmed, within [`later_share`].
 pub fn penalty(p: &Params) -> u64 {
-    let t = p.tier(TIER);
-    t.limit
-        .saturating_mul(t.penalty_ratio.min(t.bond_ratio))
-        .saturating_mul(live_notes(p))
+    p.tier(TIER).limit
+}
+/// `u / later_share` is what each later claim gets of its amount, with `u`
+/// the largest note and `asked` what all later claims ask for together. The
+/// claim that proved the copy is paid in full before them.
+///
+/// The thief's own claims cannot be told from others, so they must never
+/// turn his loss into a gain (as `bhram_offline::Params::share`). His stake
+/// is the bond `B`; the notes themselves come back with the first claims. If
+/// goods worth `K` went to harmed people and he asks for `X` himself, he
+/// gets at most `u + X * u / (K + X - B + 3 * u)`, less than `B - K` for
+/// every `K` up to `B - 2 * u`.
+pub fn later_share(p: &Params, asked: u64) -> u64 {
+    let u = p.tier(TIER).limit;
+    asked
+        .saturating_add(u.saturating_mul(3))
+        .saturating_sub(bond_amount(p))
+        .max(u)
 }
 /// Most a note may be worth at `now_ms`. Zero before it was issued.
 pub fn value_limit(p: &Params, issued_ms: u64, now_ms: u64) -> u64 {

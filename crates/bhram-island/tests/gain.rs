@@ -9,6 +9,7 @@
 //! once. And under the emergency lock every unclaimed note went back to its
 //! payer.
 mod common;
+use bhram_core::hash::tagged_hash;
 use bhram_core::OwnerCommit;
 use bhram_island::module::*;
 use bhram_island::*;
@@ -26,7 +27,7 @@ fn world() -> W {
     )
 }
 fn name(n: u64) -> OwnerCommit {
-    Key::toy(n).id()
+    OwnerCommit(tagged_hash("gain-test", &[&n.to_le_bytes()]))
 }
 /// Seats 7 - `bad` to 6 sign anything; their bonds are the gang's.
 fn gang_has(w: &W, payer: &Key, bad: u8, own: &[OwnerCommit]) -> i128 {
