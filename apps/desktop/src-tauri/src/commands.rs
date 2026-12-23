@@ -271,6 +271,18 @@ pub fn validator_key(s: St<'_>, password: Typed) -> Answer<()> {
 }
 
 #[tauri::command(async)]
+pub fn joint_text(s: St<'_>, payment: String) -> Answer<JointOut> {
+    on(&s, move |c| c.desk.joint_text(&payment))
+}
+#[tauri::command(async)]
+pub fn joint_look(s: St<'_>, text: String) -> Answer<JointView> {
+    on(&s, move |c| c.desk.joint_look(&text))
+}
+#[tauri::command(async)]
+pub fn joint_sign(s: St<'_>, text: String) -> Answer<JointOut> {
+    on(&s, move |c| c.desk.joint_sign(&text))
+}
+#[tauri::command(async)]
 pub fn lock_vote(s: St<'_>, password: Typed, word: String, at_ms: u64) -> Answer<()> {
     on(&s, move |c| c.lock_vote(&password.0, &word, at_ms))
 }

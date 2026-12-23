@@ -3,7 +3,12 @@
 // for updates. Half a set of keys is an error, never a silent downgrade.
 export type Env = Record<string, string | undefined>;
 
-export function overlay(env: Env, genesis = false): Record<string, unknown> {
+// What no compiler and no fetched tool may see.
+export const SECRETS = ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "APPLE_CERTIFICATE",
+  "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "APPLE_PASSWORD", "WINDOWS_CERTIFICATE", "WINDOWS_CERTIFICATE_PASSWORD", "GH_TOKEN", "GITHUB_TOKEN"];
+export const withoutSecrets = (env: Env): Env => Object.fromEntries(Object.entries(env).filter(([k]) => !SECRETS.includes(k)));
+
+export function overlay(env: Env, genesis = false, bundlerSigns = true): Record<string, unknown> {
   const has = (k: string): boolean => Boolean(env[k]?.trim());
   const all = (what: string, keys: string[]): boolean => {
     const missing = keys.filter((k) => !has(k));
@@ -11,7 +16,7 @@ export function overlay(env: Env, genesis = false): Record<string, unknown> {
     if (missing.length) throw new Error(`${what}: ${missing.join(", ")} missing`);
     return true;
   };
-  const bundle: Record<string, unknown> = { externalBin: ["binaries/bhram"] };
+  const bundle: Record<string, unknown> = { externalBin: ["binaries/bhram", "binaries/bhram-route"] };
   const out: Record<string, unknown> = { bundle };
   // The network's first block, if the owner has made one already.
   if (genesis) bundle["resources"] = { "../../../packaging/genesis.bhram": "genesis.bhram" };
@@ -19,8 +24,11 @@ export function overlay(env: Env, genesis = false): Record<string, unknown> {
   if (all("updates", ["BHRAM_UPDATE_PUBKEY", "BHRAM_UPDATE_URL", "TAURI_SIGNING_PRIVATE_KEY"])) {
     const url = env["BHRAM_UPDATE_URL"] ?? "";
     if (!url.startsWith("https://")) throw new Error("updates: BHRAM_UPDATE_URL must start with https://");
-    bundle["createUpdaterArtifacts"] = true;
-    out["plugins"] = { updater: { pubkey: env["BHRAM_UPDATE_PUBKEY"], endpoints: [url], windows: { installMode: "passive" } } };
+    // Elsewhere build.ts signs when the bundler is done.
+    bundle["createUpdaterArtifacts"] = bundlerSigns;
+    // latest.json is not signed. Without this an old program with holes
+    // could be handed out under a new number, with its genuine signature.
+    out["plugins"] = { updater: { pubkey: env["BHRAM_UPDATE_PUBKEY"], endpoints: [url], requireSignedVersion: true, windows: { installMode: "passive" } } };
   }
   if (has("BHRAM_WINDOWS_THUMBPRINT")) {
     bundle["windows"] = { certificateThumbprint: env["BHRAM_WINDOWS_THUMBPRINT"], digestAlgorithm: "sha256",

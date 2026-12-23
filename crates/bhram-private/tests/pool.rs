@@ -19,12 +19,10 @@ const CHAIN: GenesisHash = GenesisHash([5; 32]);
 fn amount(v: u64) -> Amount {
     Amount::from_micro(v).unwrap()
 }
+/// Time of the newest block in these tests; its hour ends 22 h later.
+const NOW: u64 = 7 * state::END_MS;
 fn terms() -> Terms {
-    Terms {
-        network: CHAIN,
-        fee: amount(10_000),
-        valid_until: 500,
-    }
+    Terms::at(CHAIN, amount(10_000), NOW)
 }
 fn person(n: u8) -> (SpendingKey, KeyPair) {
     let words = Mnemonic::from_entropy(&[n; 32]).unwrap();
@@ -67,20 +65,36 @@ fn story() -> &'static Story {
     S.get_or_init(|| {
         let ((alice, alice_public), (bob, bob_public)) = (person(1), person(2));
         let mut store = MemoryStore::default();
-        let mut wa = PoolWallet::new(alice.viewing_key().clone());
-        let mut wb = PoolWallet::new(bob.viewing_key().clone());
+        let mut wa = PoolWallet::for_new_keys(alice.viewing_key().clone());
+        let mut wb = PoolWallet::for_new_keys(bob.viewing_key().clone());
         let mut steps = Vec::new();
         let mut run = |tx: Tx, wa: &mut PoolWallet, wb: &mut PoolWallet| {
-            state::on_block(&mut store).unwrap();
             steps.push((store.clone(), tx.clone()));
             let body = node(&mut store, &tx).unwrap();
             println!("{:?}: {} bytes", tx.kind(), tx.to_bytes().len());
             wa.apply(&body);
             wb.apply(&body);
-            // Wallet and node agree on the tree.
+            // Wallet and node agree on the tree, but what just came in is
+            // not spent from before the next minute.
             let m = state::meta(&store).unwrap();
             assert_eq!(wa.root().1, m.frontier.root);
-            assert!(wa.agrees(&m) && wb.agrees(&m));
+            assert!(wa.settle(&m) && wb.settle(&m));
+            assert!([&*wa, &*wb].iter().any(|w| w.ready().count() < w.notes().count()));
+            for w in [&*wa, &*wb] {
+                let ready: Vec<_> = w.ready().map(|n| n.nullifier).collect();
+                for n in w.notes().filter(|n| !ready.contains(&n.nullifier)) {
+                    let (key, _) = [person(1), person(2)]
+                        .into_iter()
+                        .find(|(k, _)| k.viewing_key().to_bytes() == w.viewing_key().to_bytes())
+                        .unwrap();
+                    let early = w.transfer(&key, &terms(), &key.address(), amount(1), &[n.nullifier], &[9; 32]);
+                    assert_eq!(early.err(), Some(PoolError::NotYet));
+                }
+            }
+            state::on_block(&mut store, 9, (m.minute + 1) * state::ANCHOR_MS).unwrap();
+            let m = state::meta(&store).unwrap();
+            assert!(wa.settle(&m) && wb.settle(&m));
+            assert_eq!(wa.ready().count(), wa.notes().count());
             m.balance
         };
 
@@ -141,11 +155,67 @@ fn shield_pay_and_take_out() {
     let s = story();
     // Restored from the words alone, by replaying the chain.
     for (n, expect) in [(1, 2_990_000), (2, 990_000), (3, 0)] {
-        let mut w = PoolWallet::new(person(n).0.viewing_key().clone());
+        let mut w = PoolWallet::for_new_keys(person(n).0.viewing_key().clone());
         for (_, tx) in &s.steps {
             w.apply(&body::parse(tx).unwrap().0);
         }
         assert_eq!(w.balance().unwrap(), amount(expect));
+    }
+}
+
+/// Restored from the words, the wallet makes no new payment that a block could take while one sent before
+/// the restore may still be mined: link or wait, and it waits.
+#[test]
+fn a_restored_wallet_waits_out_what_it_may_have_sent() {
+    const L: u64 = bhram_core::params::MAX_TX_LIFE_MS;
+    let s = story();
+    let (alice, _) = person(1);
+    let mut w = PoolWallet::new(alice.viewing_key().clone());
+    for (_, tx) in &s.steps {
+        w.apply(&body::parse(tx).unwrap().0);
+    }
+    assert!(w.settle(&state::meta(&s.end).unwrap()));
+    let day = bhram_core::params::MAX_TX_LIFE_MS;
+    let pay = |w: &PoolWallet, chain_ms| {
+        let t = Terms::at(CHAIN, amount(10_000), chain_ms);
+        w.transfer(&alice, &t, &alice.address(), amount(1), &pick(w, 10_001), &[9; 32])
+    };
+    let refused = Err(PoolError::Rule(
+        "restored wallet: no new private payment until every payment sent before the restore has expired",
+    ));
+    // Time of the chain not told yet.
+    assert_eq!(w.waits_until(100), Some(u64::MAX));
+    assert_eq!(pay(&w, 500).map(|_| ()), refused);
+    w.restored_at(100);
+    // A loaded copy keeps the wait.
+    w = PoolWallet::from_bytes(&w.to_bytes(), alice.viewing_key().clone()).unwrap();
+    assert_eq!(w.waits_until(100), Some(day + 101));
+    assert_eq!(w.waits_until(day + 101), None);
+    assert_eq!(pay(&w, day + 100).map(|_| ()), refused);
+    // Telling an earlier time does not shorten it.
+    w.restored_at(10);
+    assert_eq!(pay(&w, day + 100).map(|_| ()), refused);
+    // It waits a day and no longer, and then looks like any other.
+    let tx = pay(&w, day + 101).unwrap();
+    assert_eq!(tx.valid_until_ms, Terms::at(CHAIN, amount(10_000), day + 101).valid_until_ms());
+    node(&mut s.end.clone(), &tx).unwrap();
+}
+
+/// One end for everybody, always on a full hour and within a day.
+#[test]
+fn the_end_of_a_payment_tells_nothing_but_the_hour() {
+    use bhram_core::params::MAX_TX_LIFE_MS;
+    let end = |t| Terms::at(CHAIN, amount(10_000), t).valid_until_ms();
+    let hour = state::END_MS;
+    for t in [1, 2, 17 * 60_000, hour - 1, hour] {
+        assert_eq!(end(1_000 * hour + t), 1_023 * hour, "{t}");
+    }
+    assert_eq!(end(1_001 * hour + 1), 1_024 * hour);
+    assert!(end(1) - 1 < MAX_TX_LIFE_MS);
+    let mut tx = story().steps[1].1.clone();
+    for bad in [0, 1, tx.valid_until_ms - 1, tx.valid_until_ms + 60_000] {
+        tx.valid_until_ms = bad;
+        assert!(matches!(body::parse(&tx), Err(PoolError::Rule(_))), "{bad}");
     }
 }
 
@@ -154,7 +224,7 @@ fn shield_pay_and_take_out() {
 fn saved_and_loaded_at_every_step() {
     let s = story();
     let (alice, _) = person(1);
-    let mut w = PoolWallet::new(alice.viewing_key().clone());
+    let mut w = PoolWallet::for_new_keys(alice.viewing_key().clone());
     let mut feed = vec![];
     for (_, tx) in &s.steps {
         let c = Compact::of(&body::parse(tx).unwrap().0);
@@ -165,7 +235,7 @@ fn saved_and_loaded_at_every_step() {
         let saved = w.to_bytes();
         w = PoolWallet::from_bytes(&saved, alice.viewing_key().clone()).unwrap();
         assert_eq!(*w.to_bytes(), *saved);
-        assert!(saved.len() < 2100, "{}", saved.len());
+        assert!(saved.len() < 3100, "{}", saved.len());
         // Someone else's key, and damage at every place.
         assert!(PoolWallet::from_bytes(&saved, person(2).0.viewing_key().clone()).is_err());
         for at in 0..saved.len() {
@@ -176,7 +246,7 @@ fn saved_and_loaded_at_every_step() {
         }
     }
     let end = state::meta(&s.end).unwrap();
-    assert!(w.agrees(&end));
+    assert!(w.settle(&end));
     assert_eq!(w.balance().unwrap(), amount(2_990_000));
     // It still pays: the path survived.
     let tx = w
@@ -193,9 +263,9 @@ fn saved_and_loaded_at_every_step() {
 
     // A node that leaves out, repeats, reorders or garbles is noticed.
     let follow = |feed: &[Compact]| {
-        let mut w = PoolWallet::new(alice.viewing_key().clone());
+        let mut w = PoolWallet::for_new_keys(alice.viewing_key().clone());
         feed.iter().for_each(|c| w.apply_compact(c));
-        w.agrees(&end)
+        w.settle(&end)
     };
     assert!(follow(&feed));
     assert!(!follow(&feed[..2]));
@@ -218,7 +288,7 @@ fn a_wallet_crosses_into_the_next_tree() {
     let (alice, _) = person(1);
     let compact = |i: usize| Compact::of(&body::parse(&s.steps[i].1).unwrap().0);
     // As if 2^28 - 2 notes were there: the count in the saved bytes.
-    let mut saved = PoolWallet::new(alice.viewing_key().clone())
+    let mut saved = PoolWallet::for_new_keys(alice.viewing_key().clone())
         .to_bytes()
         .to_vec();
     saved[37..41].copy_from_slice(&(CAPACITY - 2).to_le_bytes());
@@ -243,9 +313,10 @@ fn a_wallet_crosses_into_the_next_tree() {
 fn the_wallet_spends_the_notes_it_was_told() {
     let s = story();
     let (alice, _) = person(1);
-    let mut w = PoolWallet::new(alice.viewing_key().clone());
+    let mut w = PoolWallet::for_new_keys(alice.viewing_key().clone());
     let first = Compact::of(&body::parse(&s.steps[0].1).unwrap().0);
     w.apply_compact(&first);
+    assert!(w.settle(&state::meta(&s.steps[1].0).unwrap()));
     let note = pick(&w, 5_000_000)[0];
     assert!(w.choose(amount(1), &BTreeSet::from([note])).is_none());
     assert!(w.choose(amount(5_000_001), &BTreeSet::new()).is_none());
@@ -281,12 +352,12 @@ fn the_wallet_spends_the_notes_it_was_told() {
     let day = state::meta(&s.steps[1].0).unwrap();
     let (bob, _) = person(2);
     let mut late = PoolWallet::starting_at(bob.viewing_key().clone(), &day);
-    assert!(late.agrees(&day));
-    let copy = late.clone();
+    assert!(late.settle(&day));
+    let mut copy = late.clone();
     for (_, tx) in &s.steps[1..] {
         late.apply(&body::parse(tx).unwrap().0);
     }
-    assert!(late.agrees(&state::meta(&s.end).unwrap()) && copy.agrees(&day));
+    assert!(late.settle(&state::meta(&s.end).unwrap()) && copy.settle(&day));
     assert_eq!(late.balance().unwrap(), amount(990_000));
 }
 
@@ -343,11 +414,12 @@ fn a_viewing_key_sees_but_cannot_spend() {
     let bytes = alice.viewing_key().to_bytes();
     let view = ViewingKey::from_bytes(&bytes).unwrap();
     assert!(view.address() == alice.address());
-    let mut w = PoolWallet::new(view);
+    let mut w = PoolWallet::for_new_keys(view);
     for (_, tx) in &s.steps {
         w.apply(&body::parse(tx).unwrap().0);
     }
     assert_eq!(w.balance().unwrap(), amount(2_990_000));
+    assert!(w.settle(&state::meta(&s.end).unwrap()));
     // With any other spending key the wallet cannot make a transaction.
     let (bob, _) = person(2);
     let made = w.transfer(
@@ -409,16 +481,16 @@ fn nothing_can_be_changed_in_transit() {
         "fee",
         before,
         &Tx {
-            fee: amount(10_001),
+            fee: amount(40_000),
             ..pay.clone()
         },
         bad,
     );
     refused(
-        "height limit",
+        "end",
         before,
         &Tx {
-            valid_until: 501,
+            valid_until_ms: pay.valid_until_ms + state::END_MS,
             ..pay.clone()
         },
         bad,
@@ -515,8 +587,8 @@ fn nothing_can_be_changed_in_transit() {
         "fee for output",
         before,
         &with(&|t| {
-            t.fee = amount(1_000_000);
-            t.outputs[0].value = amount(10_000);
+            t.fee = amount(40_000);
+            t.outputs[0].value = amount(970_000);
         }),
         bad,
     );
@@ -526,11 +598,11 @@ fn nothing_can_be_changed_in_transit() {
         &with(&|t| t.outputs = vec![one(500_000), one(500_000)]),
         bad,
     );
-    // The same money as a fee of a private transfer.
+    // As a private transfer, with its output as a fee.
     let as_fee = as_kind(
         &with(&|t| {
             t.outputs.clear();
-            t.fee = amount(1_010_000);
+            t.fee = amount(640_000);
         }),
         TRANSFER,
     );
@@ -551,8 +623,9 @@ fn no_replay_and_no_double_spend() {
     }
     // Two different payments of the same note: the second is refused.
     let (alice, _) = person(1);
-    let mut w = PoolWallet::new(alice.viewing_key().clone());
+    let mut w = PoolWallet::for_new_keys(alice.viewing_key().clone());
     w.apply(&body::parse(&s.steps[0].1).unwrap().0);
+    assert!(w.settle(&state::meta(&s.steps[1].0).unwrap()));
     let second = w
         .transfer(
             &alice,
@@ -592,6 +665,10 @@ fn shapes() {
         as_kind(pay, 35),
         Tx {
             fee: amount(9_999),
+            ..pay.clone()
+        },
+        Tx {
+            fee: amount(10_001),
             ..pay.clone()
         },
         Tx {
@@ -641,6 +718,20 @@ fn addresses() {
     let text = a.to_string();
     println!("address: {} characters", text.len());
     assert!(text.parse::<PoolAddress>().unwrap() == a);
+    // What two people compare is what the text begins with, and it covers
+    // each of the three keys: nobody can put others in unseen.
+    let number = a.check_number();
+    assert_eq!(number.len(), 8 * 4 + 7);
+    assert!(text.starts_with(&format!("bhrp2{}", number.replace(' ', ""))));
+    let (own, other) = (a.to_bytes(), person(2).0.address().to_bytes());
+    for part in [0..32, 32..own.len() - 32, own.len() - 32..own.len()] {
+        let mut mixed = own.clone();
+        mixed[part.clone()].copy_from_slice(&other[part]);
+        let mixed = PoolAddress::from_bytes(&mixed).unwrap();
+        assert_ne!(mixed.check_number(), number);
+        let patched = mixed.to_string().replacen(&mixed.check_number().replace(' ', ""), &number.replace(' ', ""), 1);
+        assert!(patched.parse::<PoolAddress>().is_err());
+    }
     let mut wrong = text.clone().into_bytes();
     wrong[700] = if wrong[700] == b'0' { b'1' } else { b'0' };
     assert!(String::from_utf8(wrong)
@@ -648,7 +739,7 @@ fn addresses() {
         .parse::<PoolAddress>()
         .is_err());
     assert!(text[..text.len() - 2].parse::<PoolAddress>().is_err());
-    assert!("bhrp1".parse::<PoolAddress>().is_err());
+    assert!("bhrp2".parse::<PoolAddress>().is_err());
     // Accounts and passphrases give unrelated keys.
     let words = Mnemonic::from_entropy(&[1; 32]).unwrap();
     assert!(SpendingKey::from_mnemonic(&words, "", 1).address() != a);

@@ -152,7 +152,7 @@ impl Dispute {
                     && tx.outputs.is_empty()
                     && tx.signers.is_empty()
                     && tx.fee.is_zero()
-                    && tx.valid_until == 0;
+                    && tx.valid_until_ms == 0;
                 if !bare {
                     return Err(PoolError::Rule("a dispute carries only its proof"));
                 }

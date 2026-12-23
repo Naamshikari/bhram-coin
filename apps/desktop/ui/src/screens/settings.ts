@@ -1,6 +1,6 @@
 import { type Settings, call } from "../api.ts";
 import { h, show, text } from "../dom.ts";
-import { type Ctx, type Screen, button, field, head, onEnter, problem, say, toggle } from "../ui.ts";
+import { type Ctx, type Screen, button, dialog, field, head, onEnter, problem, say, toggle } from "../ui.ts";
 import { backupDialog, passwordDialog, revealDialog, splitDialog } from "./start.ts";
 
 const SYSTEM: Record<Settings["platform"], string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
@@ -24,27 +24,43 @@ export function settings(ctx: Ctx): Screen {
   };
 
   const upBad = problem(), bad = problem();
-  const remote = field("Node to ask", { placeholder: "https://node.example.org" }, "Someone who runs a public BHRAM node. BHRAM checks its answers here, but it sees which addresses are yours and could hold back news.");
+  const trust = "BHRAM checks its answers here, but it sees which addresses are yours and could hold back news.";
+  const remote = field("Node to ask", { placeholder: "https://node.example.org" }, `Someone who runs a public BHRAM node. ${trust}`);
+  const inside = field("Address of the node", {}, `The onion or Nym address of a BHRAM node, your own or someone else's. ${trust}`);
   const proxy = field("Proxy address", { placeholder: "127.0.0.1:1080" }, "A SOCKS5 proxy. If it stops, BHRAM stops too and never connects around it.");
-  remote.input.value = s.remote; proxy.input.value = s.proxy;
+  (s.route === "proxy" ? remote : inside).input.value = s.remote; proxy.input.value = s.proxy;
   let want = s.route;
   const use = button("Use this connection", "primary", async () => {
-    await save({ route: want, proxy: proxy.input.value.trim(), remote: remote.input.value.trim() });
+    await save({ route: want, proxy: proxy.input.value.trim(), remote: (want === "proxy" ? remote : inside).input.value.trim() });
     say(want === "proxy" ? "Connecting through the proxy" : `Connecting through ${want === "tor" ? "Tor" : "Nym"}`);
   }, bad);
   const about = h("p", { class: "note" });
   const hidden = h("div", { class: "narrow inset" },
-    about, h("p", { class: "note" }, "The network between nodes cannot run this way yet. While this is on, your own node is off and the wallet asks a node you name."),
-    proxy.el, remote.el, bad.el, h("div", { class: "actions" }, use));
+    about, h("p", { class: "note" }, "While this is on, your own node is off, because it would show this computer's address to other nodes. The wallet asks a node you name. If the connection fails, payments wait; BHRAM never takes another way by itself."),
+    proxy.el, remote.el, inside.el, bad.el, h("div", { class: "actions" }, use));
   onEnter(hidden, () => use);
   const words: Record<Settings["route"], string> = {
     direct: "", proxy: "",
-    tor: "Tor hides your internet address from everyone here. It must already be running on this computer.",
-    nym: "Nym also hides when you send, against someone who can watch the whole internet. It is slower.",
+    tor: "Tor is part of BHRAM. The node does not see your internet address, and your internet provider sees Tor but not BHRAM. Someone who watches both ends can match them by time. Each payment takes some seconds longer.",
+    nym: "Nym also mixes, delays and hides your messages among others, so matching by time is much harder than with Tor. It is slower and sends filler all the time, up to 8 MB a minute: avoid it on mobile data.",
   };
   const layout = (): void => {
-    text(about, words[want]); show(hidden, want !== "direct"); show(proxy.el, want === "proxy"); };
+    text(about, words[want]); show(hidden, want !== "direct"); show(proxy.el, want === "proxy"); show(remote.el, want === "proxy"); show(inside.el, want !== "proxy");
+    inside.input.placeholder = want === "nym" ? "address@gateway" : "….onion"; };
   layout();
+  /** From Tor or Nym back into the open: never without a yes. */
+  const leave = (from: string): Promise<void> => new Promise((done, stay) => {
+    let yes = false;
+    dialog("Use the normal connection?", (close) => {
+      const waits = ctx.view().payments.some((p) => p.state === "pending");
+      let open = false;
+      const no = problem();
+      return [h("p", null, `Your own node starts again, and other nodes see this computer's internet address. Payments still find their way quietly.`),
+        ...(waits ? [toggle("Send waiting payments openly too", `Otherwise a payment first sent through ${from} waits until you use ${from} again.`, false, async (on) => { open = on; }).el] : []),
+        no.el, h("div", { class: "actions" }, button("Use normal", "primary", async () => { await save({ route: "direct", openWaiting: open }); yes = true; close(); }, no),
+          button("Keep " + from, "quiet", async () => close()))];
+    }, () => (yes ? done() : stay(new Error("Your connection was not changed."))));
+  });
 
   const upText = h("p", { class: "hint", role: "status" });
   const check = button("Check now", "plain", async () => {
@@ -75,11 +91,13 @@ export function settings(ctx: Ctx): Screen {
         (on) => save({ startAtLogin: on })).el,
       pick("route", "Connection", "Normal sends your payments through a few other computers first, so it is hard to tell where they began. Tor and Nym also hide your internet address.", s.route,
         [["direct", "Normal"], ["tor", "Tor"], ["nym", "Nym"], ["proxy", "Own proxy"]], async (v) => {
-          if (v === "nym" && !ctx.view().ready.nym) throw new Error("This build cannot reach Nym. Your connection was not changed.");
+          if ((v === "nym" || v === "tor") && !ctx.view().ready.nym) throw new Error(`This build cannot reach ${v === "tor" ? "Tor" : "Nym"}. Your connection was not changed.`);
+          const now = ctx.settings().route;
+          if (v === "direct" && (now === "tor" || now === "nym")) await leave(now === "tor" ? "Tor" : "Nym");
+          else if (v === "direct" && now !== "direct") await save({ route: "direct" });
           want = v as Settings["route"];
           layout();
-          if (want === "direct") await save({ route: want });
-          else (want === "proxy" ? proxy : remote).input.focus();
+          if (want !== "direct") (want === "proxy" ? proxy : inside).input.focus();
         }),
       hidden,
       pick("zoom", "Text size", "Makes everything in the window larger.", String(s.zoom),

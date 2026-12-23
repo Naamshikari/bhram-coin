@@ -36,3 +36,7 @@ Today: the owner installs BHRAM on his Windows PC and pays between two wallets, 
 ## Standing permission (owner, 22 Dec, 06:05)
 His phone keeps pressing Stop by accident when he sends a message, and that kills every worker. He answered: always start them again by yourself, without asking. If he really wants to stop he will write it.
 At a restart: save WIP in all worktrees, run hand/digest.py in the scratchpad, start each worker again with COMMON.md and its notes.
+
+Standing order of the owner, 22 Dec 06:06: if all workers are stopped by an accidental Stop press, start them again without asking. If he really wants a stop he writes it in a message. Handover notes: scratchpad hand/digest.py.
+
+22 Dec 10:05: a usage limit stopped everything at 06:58. Since then only six workers run (chain, node, wallet, desktop, interface, coin and site), goal: one BHRAM put together on the owner's PC. The other ids in the table are dead; their work is committed (notes: scratchpad hand/*4-2.md). Restart them after the merge, not all at once.

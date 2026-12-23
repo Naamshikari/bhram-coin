@@ -126,6 +126,36 @@ impl Path {
             *out = *n;
         }
     }
+    /// The same way as it was when the tree held only the leaves of
+    /// `before`; `None` if this one was not among them.
+    pub(crate) fn back_to(&self, before: &Frontier) -> Option<Self> {
+        if self.position >= before.count {
+            return None;
+        }
+        let mut path = self.clone();
+        // At each level, the root of the subtree that was only partly full:
+        // the one that holds the first empty leaf.
+        let mut part = empty()[0];
+        for (level, (sibling, (left, blank))) in path
+            .siblings
+            .iter_mut()
+            .zip(before.left.iter().zip(empty()))
+            .enumerate()
+        {
+            let edge = before.count >> level;
+            match (self.position >> level ^ 1).cmp(&edge) {
+                core::cmp::Ordering::Less => {}
+                core::cmp::Ordering::Equal => *sibling = part,
+                core::cmp::Ordering::Greater => *sibling = *blank,
+            }
+            part = if edge & 1 == 1 {
+                node(left, &part)
+            } else {
+                node(&part, blank)
+            };
+        }
+        Some(path)
+    }
     pub fn root(&self, leaf: &Digest) -> Digest {
         let mut current = *leaf;
         for (level, sibling) in self.siblings.iter().enumerate() {

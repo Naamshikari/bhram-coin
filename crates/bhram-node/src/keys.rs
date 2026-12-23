@@ -93,7 +93,7 @@ impl Secrets {
 }
 fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>> {
     let mut b = Zeroizing::new([0u8; N]);
-    getrandom::fill(b.as_mut()).map_err(|e| KeyError::Io(e.to_string()))?;
+    bhram_random::fill(b.as_mut()).map_err(|e| KeyError::Io(e.to_string()))?;
     Ok(b)
 }
 

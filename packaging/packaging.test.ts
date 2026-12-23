@@ -9,7 +9,7 @@ import { latest } from "./latest.ts";
 import { overlay } from "./overlay.ts";
 
 test("without keys: no updates, no signing, and it still builds", () => {
-  const plain = { bundle: { externalBin: ["binaries/bhram"], macOS: { signingIdentity: "-" } } };
+  const plain = { bundle: { externalBin: ["binaries/bhram", "binaries/bhram-route"], macOS: { signingIdentity: "-" } } };
   assert.deepEqual(overlay({}), plain);
   assert.deepEqual(overlay({ BHRAM_UPDATE_URL: " " }), plain);
 });
@@ -23,6 +23,7 @@ test("half a set of keys stops the build", () => {
 test("with keys: signed updates", () => {
   const o = overlay({ BHRAM_UPDATE_PUBKEY: "k", BHRAM_UPDATE_URL: "https://x/latest.json", TAURI_SIGNING_PRIVATE_KEY: "s", BHRAM_WINDOWS_THUMBPRINT: "AB" });
   assert.equal((o["bundle"] as Record<string, unknown>)["createUpdaterArtifacts"], true);
+  assert.equal((o["plugins"] as { updater: Record<string, unknown> }).updater["requireSignedVersion"], true, "an old version under a new number");
   assert.ok(!JSON.stringify(o).includes('"s"'), "the private key never reaches a file");
 });
 

@@ -765,13 +765,13 @@
     "file": "shield.tx",
     "statement": {
       "commitments": [
-        "4d27af69f8a9893df7152d8100abc71d27450359bcdd3a0cfa0c36a3f8cc315e",
-        "92ef42ead0cb23b2068d7c1a842bcb822984886fe6c3e74783292fbd87a82474"
+        "00c300f8e362659da722a8a46c6c504aa4aeb8539994514663d87ddab32ae114",
+        "53424d9db86fa062e479758fffeb99a0d4cb437b419bb9d695c6c8f69561252e"
       ],
-      "context": "d8a415a72ffd67b18fbd09d68937012c5d88f14e8a9e92d8c12bb268ab0542ea",
+      "context": "39ef418175dc0acb5d51aab54377abbd15356fe2d25fcf0560f822e5fcf42795",
       "nullifiers": [
-        "83e759ac98481c68c184d981c9f08925ecc3f722f95cf7e2c1aca3842cd95768",
-        "d89d2a2eaccfa8e9ddbde295f87243b5fb26792307f633115d2bb3c7d6b355a9"
+        "dc39b9c9f6251ad20d12db53f890aec54e952e19a54d50f8909653fec3f23912",
+        "488bb2ff5771d77bafee17f93d1abcb2a96cbf1cc697d09b9e5e92e48e217967"
       ],
       "root": "24d47edf58e9e5bb44eca622bcad6edbfd51a5473d0215f15ff88d769f1a9d87",
       "tree": 0,

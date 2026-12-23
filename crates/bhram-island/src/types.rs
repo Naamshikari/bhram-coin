@@ -555,12 +555,14 @@ impl Decode for Message {
 }
 
 /// Approval of a new keeper for an empty seat by one of the last seven.
+/// It counts until `until_ms`, by the chain's clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
     pub seat: u8,
+    pub until_ms: u64,
     pub sig: HybridSig,
 }
-codec!(Approval, 1 + HybridSig::VALIDATOR_BYTES, { seat, sig });
+codec!(Approval, 9 + HybridSig::VALIDATOR_BYTES, { seat, until_ms, sig });
 impl Approval {
     pub fn digest(
         genesis: &GenesisHash,
@@ -568,6 +570,7 @@ impl Approval {
         seat: u8,
         key: &OwnerCommit,
         owner: &OwnerCommit,
+        until_ms: u64,
     ) -> [u8; 32] {
         tagged_hash(
             "island/approve",
@@ -578,6 +581,7 @@ impl Approval {
                 &[seat],
                 &key.0,
                 &owner.0,
+                &until_ms.to_le_bytes(),
             ],
         )
     }
