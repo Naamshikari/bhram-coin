@@ -6,7 +6,6 @@ use super::*;
 use crate::desk::ProgramAct;
 use crate::feed::{Beat, What};
 use bhram_wallet::Secret;
-use pollster::block_on;
 use std::time::Instant;
 
 const PW: &str = "correct horse";
@@ -158,31 +157,41 @@ fn every_part_works() {
     // mind, a request again, and the stop.
     let cold = {
         let s = Secret::generate().unwrap();
-        bhram_wallet::model::Protocol::address(&Bhram::new(a.genesis_for_tests()), &s).unwrap()
+        bhram_wallet::model::Protocol::address(&Bhram::new(a.genesis), &s).unwrap()
     };
     assert!(!a.view().safe_rules);
     act(&mut a, "the vault's rules", Act::SafeRules);
     until(&mut [&mut a], "the vault's rules on the network", |v| v[0].safe_rules);
-    assert!(a.prepare(&Act::SafeIn { amount: "4".into(), recovery: me.clone() }).unwrap_err().contains("another wallet"));
-    act(&mut a, "filling the vault", Act::SafeIn { amount: "4".into(), recovery: cold.clone() });
-    let v = until(&mut [&mut a], "the vault", |v| v[0].safe.is_some());
-    let s = v[0].safe.clone().unwrap();
+    assert!(a.prepare(&Act::SafeIn { vault: String::new(), amount: "4".into(), recovery: me.clone() }).unwrap_err().contains("another wallet"));
+    act(&mut a, "filling the vault", Act::SafeIn { vault: String::new(), amount: "4".into(), recovery: cold.clone() });
+    let v = until(&mut [&mut a], "the vault", |v| !v[0].safes.is_empty());
+    let s = v[0].safes[0].clone();
     assert_eq!((s.amount, s.recovery.as_str(), s.leaving.len()), (Micro(4_000_000), cold.as_str(), 0));
-    let (more, _) = act(&mut a, "more into the vault", Act::SafeIn { amount: "2,5".into(), recovery: String::new() });
+    let (more, _) = act(&mut a, "more into the vault", Act::SafeIn { vault: s.id.clone(), amount: "2,5".into(), recovery: String::new() });
     assert!(more.call.unwrap().changes.iter().any(|c| c.gives));
-    until(&mut [&mut a], "more in the vault", |v| v[0].safe.as_ref().is_some_and(|s| s.amount.0 == 6_500_000));
-    assert!(a.prepare(&Act::SafeOut { amount: "7".into(), to: String::new() }).unwrap_err().contains("6.5"));
-    let asks = |v: &View| v.safe.as_ref().map_or(0, |s| s.leaving.len());
-    act(&mut a, "a request", Act::SafeOut { amount: "1".into(), to: String::new() });
+    until(&mut [&mut a], "more in the vault", |v| v[0].safes.first().is_some_and(|s| s.amount.0 == 6_500_000));
+    assert!(a.prepare(&Act::SafeOut { vault: s.id.clone(), amount: "7".into(), to: String::new() }).unwrap_err().contains("6.5"));
+    let asks = |v: &View| v.safes.first().map_or(0, |s| s.leaving.len());
+    // A second one: both are watched, each by its own number.
+    act(&mut a, "a second vault", Act::SafeIn { vault: String::new(), amount: "1".into(), recovery: cold.clone() });
+    let v = until(&mut [&mut a], "two vaults", |v| v[0].safes.len() == 2);
+    let two = v[0].safes.iter().find(|x| x.id != s.id).unwrap().id.clone();
+    let books: bhram_rpc::Supply = a.http.read("/v1/supply").unwrap();
+    assert!(books.balanced && books.in_programs.0 >= 7_500_000, "{books:?}");
+    act(&mut a, "a request in the second", Act::SafeOut { vault: two.clone(), amount: "1".into(), to: String::new() });
+    until(&mut [&mut a], "the second one's alarm", |v| v[0].safes.iter().any(|x| x.id == two && x.leaving.len() == 1));
+    act(&mut a, "the second's stop", Act::SafeStop { vault: two });
+    until(&mut [&mut a], "one vault again", |v| v[0].safes.len() == 1);
+    act(&mut a, "a request", Act::SafeOut { vault: s.id.clone(), amount: "1".into(), to: String::new() });
     let v = until(&mut [&mut a], "coins on their way out", |v| asks(&v[0]) == 1);
-    assert_eq!(v[0].safe.as_ref().unwrap().leaving[0].to, me);
-    assert!(a.prepare(&Act::SafeFinish).is_err(), "not before the day is over");
-    act(&mut a, "a change of mind", Act::SafeKeep);
+    assert_eq!(v[0].safes[0].leaving[0].to, me);
+    assert!(a.prepare(&Act::SafeFinish { vault: s.id.clone() }).is_err(), "not before the day is over");
+    act(&mut a, "a change of mind", Act::SafeKeep { vault: s.id.clone() });
     until(&mut [&mut a], "nothing leaving", |v| asks(&v[0]) == 0);
-    act(&mut a, "a request again", Act::SafeOut { amount: "6.5".into(), to: String::new() });
+    act(&mut a, "a request again", Act::SafeOut { vault: s.id.clone(), amount: "6.5".into(), to: String::new() });
     until(&mut [&mut a], "all coins on their way out", |v| asks(&v[0]) == 1);
-    act(&mut a, "the stop", Act::SafeStop);
-    until(&mut [&mut a], "the vault to close", |v| v[0].safe.is_none());
+    act(&mut a, "the stop", Act::SafeStop { vault: s.id.clone() });
+    until(&mut [&mut a], "the vault to close", |v| v[0].safes.is_empty());
 
     // A ready contract: published, started, used; its asset sent on.
     let code = a.desk.template("loyalty").unwrap();
@@ -212,7 +221,6 @@ fn every_part_works() {
 #[ignore = "needs BHRAM_PROGRAM and swtpm; run by the desktop workflow"]
 fn an_island() {
     use crate::desk::IslandAct;
-    use bhram_core::{Encode, KeyPair, KeyRole, Payload, Tx};
     use bhram_counter::simulator::Tpm;
     const ISLAND: fn(IslandAct) -> Act = |act| Act::Island { act };
     let d = tempfile::tempdir().unwrap();
@@ -237,7 +245,7 @@ fn an_island() {
     }
 
     let tpm = Tpm::start(&d.path().join("chips"));
-    let genesis = a.genesis_for_tests();
+    let genesis = a.genesis;
     let person = |name: &str, http: &Http| {
         let dir = d.path().join(name);
         let mut k = Desk::counting(&dir, tpm.counter(dir.join("keeper-counter.json")), HttpChain::new(http.clone(), genesis), Bhram::new(genesis));
@@ -284,6 +292,9 @@ fn an_island() {
     let p = a.confirm(&p.draft).unwrap();
     until(&mut [&mut a], "the note", |v| state(&v[0], &p.id) == Some(PaymentState::Final) && v[0].island.as_ref().is_some_and(|i| i.notes.iter().any(|n| n.state == IslandNoteState::Ready)));
 
+    let books: bhram_rpc::Supply = a.http.read("/v1/supply").unwrap();
+    assert!(books.balanced && books.in_islands.0 >= 710_000_000, "{books:?}");
+
     // The till. From here on nobody can reach a node.
     let line = Http::default();
     line.point_at(&a.runner.as_ref().unwrap().base(), None);
@@ -327,23 +338,15 @@ fn an_island() {
 
     // The only validator votes for the emergency lock. The app says so on
     // the next look, and the till claims as soon as it is connected.
-    let http = Http::default();
-    http.point_at(&a.runner.as_ref().unwrap().base(), None);
     a.http.point_at(&a.runner.as_ref().unwrap().base(), None);
     let v = until(&mut [&mut a], "the second epoch", |v| v[0].network.as_ref().is_some_and(|n| n.epoch > 0));
     assert!(v[0].lock_warning.is_none());
-    let seed: [u8; 32] = {
-        let hex = a.desk.voting_seed(PW).unwrap();
-        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
-    };
-    let key = KeyPair::from_seed(&seed, KeyRole::Validator).unwrap();
-    let at = SystemClock.now_ms() + 2 * 86_400_000;
-    let mut tx = Tx::new(genesis, Payload::EmergencyVote { validator: key.commit(), at_ms: at }, vec![], vec![], bhram_core::Amount::ZERO, 0);
-    tx.sign(&key).unwrap();
-    let hex: String = tx.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    let r = block_on(bhram_wallet::host::Node::post(&http, "/v1/tx", &format!("{{\"raw\":\"{hex}\"}}"))).unwrap();
-    let r = String::from_utf8_lossy(&r.body).to_string();
-    assert!(r.contains("\"pending\"") || r.contains("\"final\""), "{r}");
+    let at = v[0].validator.as_ref().unwrap().lock_at_ms.unwrap();
+    assert!((47 * 3_600_000..=50 * 3_600_000).contains(&(at - SystemClock.now_ms())));
+    assert!(a.lock_vote(PW, "lock", at).unwrap_err().contains("Type LOCK"));
+    assert!(a.lock_vote("wrong wrong", "LOCK", at).is_err());
+    std::thread::sleep(Duration::from_millis(1100));
+    a.lock_vote(PW, "LOCK", at).unwrap();
     let v = until(&mut [&mut a], "the warning", |v| v[0].lock_warning.is_some());
     let w = v[0].lock_warning.clone().unwrap();
     assert_eq!((w.locks_ms, w.connected, w.unclaimed), (Some(at), true, Some(0)), "{w:?}");

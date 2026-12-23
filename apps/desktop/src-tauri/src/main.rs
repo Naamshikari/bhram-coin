@@ -222,6 +222,7 @@ fn main() {
             commands::recovery_prepare,
             commands::confirm,
             commands::validator_key,
+            commands::lock_vote,
             commands::receive_code,
             commands::offline_invite,
             commands::offline_message,

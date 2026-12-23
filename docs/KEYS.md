@@ -77,7 +77,7 @@ Claims: `CanaryClaim` (kind 13) carries the canary, a claimant and the canary's 
 - Ed25519 canary **and** an ML-DSA-87 canary opened: lock from the next block.
 
 ### Trigger B: validators
-`EmergencyVote` (kind 14): one validator, signing alone, asks for the lock from the first block at or after `at_ms`. The ledger counts the weight of distinct current validators voting for the same `at_ms`; more than 2/3 of the bonded weight (of all bonds, not of the day's drawn seats), and `at_ms` at least 24 hours and at most 30 days after the vote. Votes count within one epoch; then they lapse. The same vote can bring a set lock forward, never put it off. The lock cannot be undone on chain; only a new release ends it.
+`EmergencyVote` (kind 14): one validator, signing alone, asks for the lock from the first block at or after `at_ms`. The ledger counts the weight of distinct current validators voting for the same `at_ms`; more than 2/3 of the bonded weight (of all bonds, not of the day's drawn seats), and `at_ms` at least 24 hours and at most 30 days after the vote. Votes count within one epoch; then they lapse. `at_ms` 0 takes the own vote of this epoch back, once, and only while the lock is not decided. A validator votes with `bhram validator lock-vote` (and `lock-withdraw`) or on the validator page of the app. **In a network's first epoch nobody can vote:** weights are settled at the first epoch boundary, so until then every weight is 0. Trigger A needs no weight and works from block 1. The same vote can bring a set lock forward, never put it off. The lock cannot be undone on chain; only a new release ends it.
 
 The ledger names a time rather than a height, because heights do not measure time (60-second heartbeats).
 

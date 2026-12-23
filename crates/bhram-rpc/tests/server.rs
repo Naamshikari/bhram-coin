@@ -32,6 +32,7 @@ impl Api for Fake {
                 key: "SECRETISH".into(),
                 active: true,
                 silent_because: None,
+                lock_vote: None,
                 need: None,
             }),
             private_pool_stopped: None,
@@ -97,6 +98,8 @@ impl Api for Fake {
     fn asset_notes(&self, _: &str, after: Option<[u8; 32]>, limit: usize) -> ApiResult<AssetNotes> {
         Ok(AssetNotes { notes: vec![], next: Some(format!("{after:?}{limit}")) })
     }
+    /// The first byte says how much.
+    fn preview_work(&self, raw: &[u8]) -> ApiResult<u32> { Ok(raw[0].into()) }
     fn preview(&self, raw: Vec<u8>, signers: Vec<String>) -> ApiResult<Tried> {
         let units = format!("-{}", raw.len());
         Ok(Tried { fee: Micro(5), changes: signers.into_iter().map(|account| AssetChange { account, asset: "00".into(), units: units.clone() }).collect() })
@@ -397,6 +400,36 @@ async fn a_public_node_limits_each_caller_and_hides_addresses() {
         }
     }
     assert!((4..=5).contains(&slow), "{slow}");
+}
+
+#[tokio::test]
+async fn a_public_node_counts_the_work_of_a_try_and_not_the_calls() {
+    let public = |per_sec, burst| Options {
+        access: Access::Public,
+        limits: Limits { per_sec, burst, ..Limits::default() },
+        ..Options::default()
+    };
+    let ask = |at, work: u8| async move {
+        let body = format!("{{\"raw\":\"{work:02x}\",\"signers\":[]}}");
+        let head = format!("POST /v1/programs/preview HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        raw(at, head.as_bytes()).await
+    };
+    let count = |at, work, times| async move {
+        let mut done = 0;
+        for _ in 0..times { if code(&ask(at, work).await) == 200 { done += 1; } }
+        done
+    };
+    assert_eq!(count(start(public(0.01, 60.0)).await, 1, 70).await, 60);
+    assert_eq!(count(start(public(0.01, 60.0)).await, 20, 10).await, 3);
+    // More than the whole allowance is possible, but only with a full one,
+    // and has to be paid back.
+    let at = start(public(0.01, 60.0)).await;
+    assert_eq!(count(at, 200, 3).await, 1);
+    let r = get(at, "/v1/status", "").await;
+    assert_eq!(code(&r), 429);
+    assert!(r.contains("retry-after: 14"), "about 140 requests at one in 100 s: {r}");
+    // This computer's own programs are not counted.
+    assert_eq!(count(start(Options::default()).await, 200, 5).await, 5);
 }
 
 #[tokio::test]

@@ -13,9 +13,10 @@ function sign(l: LockWarning): string {
   if (l.locksMs !== null) {
     return l.locksMs > Date.now() ? `The network's emergency lock begins on ${fullDate(l.locksMs)}.` : "The network's emergency lock is in force: only backup keys count.";
   }
-  if (l.wantedMs !== null) {
-    const who = l.votes === 1 ? "A validator has" : `${count(l.votes)} validators have`;
-    return `${who} voted for the network's emergency lock from ${fullDate(l.wantedMs)}.`;
+  const first = l.asks[0];
+  if (first) {
+    const who = first.votes === 1 ? "A validator has" : `${count(first.votes)} validators have`;
+    return `${who} voted for the network's emergency lock from ${fullDate(first.atMs)}.`;
   }
   return "Somebody has forged a test signature, so the network's emergency lock may come at any moment.";
 }
@@ -27,6 +28,14 @@ function advice(l: LockWarning): string {
   const own = l.deposit === "0" ? "" : ` Take your offline deposit of ${amount(l.deposit)} BHRAM back too: it cannot leave during the lock.`;
   if (l.unclaimed > 0) return `${lost} BHRAM is claiming ${l.unclaimed === 1 ? "one payment" : `${count(l.unclaimed)} payments`} now. Leave this computer on.${own}`;
   return `Nothing received here is waiting. Bring your phone online too if it holds such payments.${own}`;
+}
+
+/** How far each vote for the lock is. */
+export function lockWeights(l: LockWarning | null): string[] {
+  if (!l) return ["No validator has voted for the lock in this round."];
+  if (l.locksMs !== null) return [`Decided: the lock begins on ${fullDate(l.locksMs)}. It cannot be taken back.`];
+  const total = Number(l.total) || 1;
+  return l.asks.map((a) => `From ${fullDate(a.atMs)}: ${a.votes === 1 ? "one validator" : `${count(a.votes)} validators`} with ${(Number(a.weight) / total * 100).toFixed(1)}% of the weight. More than 66.7% decide.`);
 }
 
 /** For the validator's own page: always, once it is known. */

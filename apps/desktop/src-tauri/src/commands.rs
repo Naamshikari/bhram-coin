@@ -270,6 +270,11 @@ pub fn validator_key(s: St<'_>, password: Typed) -> Answer<()> {
     on(&s, move |c| c.vote_here(&password.0))
 }
 
+#[tauri::command(async)]
+pub fn lock_vote(s: St<'_>, password: Typed, word: String, at_ms: u64) -> Answer<()> {
+    on(&s, move |c| c.lock_vote(&password.0, &word, at_ms))
+}
+
 #[derive(Serialize)]
 pub struct Code {
     uri: String,

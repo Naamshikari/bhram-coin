@@ -52,11 +52,12 @@ pub enum Act {
     Island { act: IslandAct },
     /// Publish the vault's rules, once for the whole network.
     SafeRules,
-    SafeIn { amount: String, recovery: String },
-    SafeOut { amount: String, to: String },
-    SafeFinish,
-    SafeKeep,
-    SafeStop,
+    /// `vault`: its number; empty for a new one.
+    SafeIn { vault: String, amount: String, recovery: String },
+    SafeOut { vault: String, amount: String, to: String },
+    SafeFinish { vault: String },
+    SafeKeep { vault: String },
+    SafeStop { vault: String },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -111,7 +112,7 @@ pub struct Desk<C> {
     programs: Vec<ProgramView>,
     programs_at: Option<u64>,
     codes: Vec<(String, String)>,
-    vault: Option<SafeView>,
+    vaults: Vec<SafeView>,
     vault_rules: bool,
     /// Contracts that are not this wallet's vault, and never will be.
     no_vault: BTreeSet<Id>,
@@ -162,7 +163,7 @@ impl<C: Chain> Desk<C> {
         Self::with(dir, Files::new(dir), chain, rules)
     }
     fn with(dir: &Path, files: Files, chain: C, rules: Bhram) -> Desk<C> {
-        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vault: None, vault_rules: false,
+        Desk { dir: dir.into(), wallet: Wallet::new(files, chain, rules, SystemClock), fresh: None, private_problem: None, recovery_problem: None, offline: None, account: None, programs: Vec::new(), programs_at: None, codes: Vec::new(), vaults: Vec::new(), vault_rules: false,
             islands: Vec::new(), islands_at: None, island_notes: Vec::new(), island_sales: Vec::new(), keeper: None,
             no_vault: Default::default(), opened: None }
     }
@@ -288,7 +289,7 @@ impl<C: Chain> Desk<C> {
         self.programs = Vec::new();
         self.programs_at = None;
         self.codes = Vec::new();
-        self.vault = None;
+        self.vaults = Vec::new();
         self.vault_rules = false;
         self.no_vault.clear();
         self.islands = Vec::new();
@@ -440,7 +441,7 @@ impl<C: Chain> Desk<C> {
             Act::StopRecovery => Action::CancelRecovery {},
             Act::Program { act } => self.program_action(act)?,
             Act::Island { act } => self.island_action(act)?,
-            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeFinish | Act::SafeKeep | Act::SafeStop => self.safe_action(act)?,
+            Act::SafeRules | Act::SafeIn { .. } | Act::SafeOut { .. } | Act::SafeFinish { .. } | Act::SafeKeep { .. } | Act::SafeStop { .. } => self.safe_action(act)?,
             Act::Cancel { payment } => Action::Cancel { payment: id(payment)? },
         })
     }
@@ -774,6 +775,8 @@ impl<C: Chain> Desk<C> {
             ready_ms: None,
             here: false,
             need: None,
+            lock_vote: None,
+            lock_at_ms: None,
         });
     }
 }

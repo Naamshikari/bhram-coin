@@ -78,6 +78,11 @@ export interface ValidatorView {
   here: boolean;
   /** null: not bonded, or the node does not say. */
   need: NeedView | null;
+  /** What this computer voted for in this round about the emergency lock; 0
+   * if it took that back. */
+  lockVote: number | null;
+  /** The time a vote from here would name now. null: it cannot vote. */
+  lockAtMs: number | null;
 }
 /** The bond against the network's minimum. Dates of its next rise are
  * forecasts. */
@@ -94,14 +99,14 @@ export interface NeedView {
   due: "now" | "soon" | null;
 }
 
+export interface LockAsk { atMs: number; votes: number; weight: Micro }
 /** Signs of the emergency lock. What is not claimed when it comes is lost. */
 export interface LockWarning {
   /** Decided. */
   locksMs: number | null;
-  /** The earliest time a validator voted for. */
-  wantedMs: number | null;
-  votes: number;
-  weight: Micro;
+  /** Votes of this round by time, the heaviest first. */
+  asks: LockAsk[];
+  /** Of all validators. More than two thirds, for one time, decide. */
   total: Micro;
   /** Test keys somebody signed with, though nobody should be able to. */
   opened: number;
@@ -263,6 +268,8 @@ export interface IslandStep {
 
 export interface SafeView {
   id: string;
+  /** Of the wallet with this address, whose rights are here now. */
+  inherited: string | null;
   amount: Micro;
   recovery: string;
   waitMs: number;
@@ -385,7 +392,7 @@ export interface View {
   hidden: PrivateView | null;
   offline: OfflineView | null;
   island: IslandSide | null;
-  safe: SafeView | null;
+  safes: SafeView[];
   /** The vault's rules are on this network. */
   safeRules: boolean;
   programs: ProgramView[];
@@ -433,9 +440,9 @@ export type Act =
   | { do: "register" }
   | { do: "note"; amount: string }
   | { do: "settle"; id: string }
-  | { do: "safein"; amount: string; recovery: string }
-  | { do: "safeout"; amount: string; to: string }
-  | { do: "saferules" } | { do: "safefinish" } | { do: "safekeep" } | { do: "safestop" }
+  | { do: "saferules" } | { do: "safein"; vault: string; amount: string; recovery: string }
+  | { do: "safeout"; vault: string; amount: string; to: string }
+  | { do: "safefinish" | "safekeep" | "safestop"; vault: string }
   | { do: "budget"; name: string; to: string; limit: string; total: string; periodMs: number; endsMs: number | null; only: string }
   | { do: "stopbudget"; id: string }
   | { do: "collect"; from: string }
@@ -514,6 +521,8 @@ export interface Commands {
   offline_give: { args: Record<string, never>; result: Handover };
   offline_stop: { args: Record<string, never>; result: null };
   validator_key: { args: { password: string }; result: null };
+  /** Vote for the emergency lock; `atMs` 0 takes the vote back. */
+  lock_vote: { args: { password: string; word: string; atMs: number }; result: null };
   receive_code: { args: { amount: string }; result: { uri: string; size: number; dark: string } };
   history: { args: { before: string | null }; result: { items: Payment[]; more: boolean } };
   faucet: { args: Record<string, never>; result: Payment };

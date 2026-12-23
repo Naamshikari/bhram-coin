@@ -29,11 +29,39 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut trust = self.open_session()?.state.trust.clone();
         Ok(self.code(&mut trust, id).await?.view())
     }
-    /// Contracts this wallet started or called, newest first.
+    /// Contracts this wallet started or called, newest first; then those
+    /// of wallets it has taken over.
     pub fn contracts(&self) -> Result<Vec<Id>> {
         let mut out = Vec::new();
         for i in self.open_session()?.state.history.iter().rev().flat_map(|t| &t.contracts) { if !out.contains(i) { out.push(*i); } }
+        for i in self.open_session()?.state.theirs.values().flat_map(|(_, l)| l.iter().rev()) { if !out.contains(i) { out.push(*i); } }
         Ok(out)
+    }
+    /// Addresses whose rights this wallet holds now, its own first.
+    pub fn signs_for(&self) -> Result<Vec<String>> {
+        let s = self.open_session()?;
+        Ok(s.state.signs_for(s.vault.address()))
+    }
+    /// A wallet taken over keeps its contracts, and they know only its old
+    /// address.
+    pub(super) async fn sync_theirs(chain: &C, st: &mut State, me: &str, height: u64, trust: &mut String) -> Result<()> {
+        for a in st.signs_for(me).into_iter().skip(1) {
+            let from = st.theirs.get(&a).map_or(0, |t| t.0);
+            let fresh = chain.history(trust, &a, from).await?;
+            let t = st.theirs.entry(a).or_default();
+            for i in fresh.into_iter().flat_map(|t| t.contracts) { if !t.1.contains(&i) { t.1.push(i); } }
+            t.0 = height;
+        }
+        Ok(())
+    }
+    /// As whom to sign inside a contract: as this wallet, unless the
+    /// contract names one it has taken over and not this one.
+    fn speaker(&self, id: Id, code: &Code, c: &bhram_programs::Contract) -> Result<OwnerCommit> {
+        let all = self.signs_for()?;
+        let v = code.contract(id, c)?;
+        let named = |a: &str| v.terms.iter().chain(&v.state).any(|n| n.value.as_ref().is_some_and(|t| t.contains(&format!("@{a}"))));
+        let who = all.iter().find(|a| named(a)).or(all.first()).ok_or(WalletError::Internal("address"))?;
+        owner(who)
     }
     /// Assets this wallet holds that contracts created.
     pub fn assets(&self) -> Result<Vec<AssetBalance>> {
@@ -55,7 +83,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let mut trust = st.trust.clone();
         let used = st.reserved();
         let free = |i: &Id| !used.contains(i);
-        let f = || owner(s.vault.address()).map(|me| Facts { me, now_ms, held: &st.assets, free: &free });
+        let f = || owner(s.vault.address()).map(|me| Facts { me, speaks: me, now_ms, held: &st.assets, free: &free });
         Ok(Some(match a {
             Action::ProgramPublish { package } => {
                 let code = Code::read(hex::decode(package).map_err(|_| WalletError::NotAllowed("the package is not hex".into()))?)?;
@@ -70,7 +98,8 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
             Action::ProgramCall { contract, call, values, budget, .. } => {
                 let (code, c) = self.contract_at(&mut trust, *contract).await?;
-                programs::call(&f()?, &code, Some((*contract, &c)), &[], call, values, *budget)?
+                let f = Facts { speaks: self.speaker(*contract, &code, &c)?, ..f()? };
+                programs::call(&f, &code, Some((*contract, &c)), &[], call, values, *budget)?
             }
             Action::ProgramUpgrade { contract, change } => {
                 self.contract_at(&mut trust, *contract).await?;

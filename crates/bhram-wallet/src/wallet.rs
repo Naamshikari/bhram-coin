@@ -594,6 +594,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             s.state.notes.entry(n.id).or_insert(n);
         }
         s.state.positions = positions;
+        if let Err(e) = Self::sync_theirs(&self.chain, &mut s.state, &address, height, &mut trust).await { r.program_error = Some(e.to_string()); }
         if let Err(e) = Self::sync_assets(&self.chain, &mut s.state, &address, &mut trust).await { r.program_error = Some(e.to_string()); }
         if let Some(pool) = &mut s.pool {
             let r2 = Self::sync_pool(&self.chain, pool, &mut s.state, &mut trust).await;
@@ -658,6 +659,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         st.history.clear();
         st.notes.clear();
         st.assets.clear();
+        st.theirs.clear();
         st.pool = PoolState::default();
         let s = self.session_mut()?;
         s.pool = None;

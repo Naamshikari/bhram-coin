@@ -27,6 +27,8 @@ pub const CANARY_REWARD_PART: u64 = 4;
 pub const LOCK_NOTICE_MS: u64 = DAY_MS;
 /// No vote for a time further away than this.
 pub const LOCK_LATEST_MS: u64 = 30 * DAY_MS;
+/// As the time of a vote: the validator takes its vote of this epoch back.
+pub const LOCK_WITHDRAWN: u64 = 0;
 /// Votes and claims are free, so few per block.
 pub const MAX_EMERGENCY_PER_BLOCK: u32 = 16;
 
@@ -82,7 +84,8 @@ impl Decode for LockRecord {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Emergency {
     pub lock: LockRecord,
-    /// Votes of this epoch: validator, by name, and the time it wants.
+    /// Votes of this epoch: validator, by name, and the time it wants, or
+    /// [`LOCK_WITHDRAWN`].
     pub votes: BTreeMap<OwnerCommit, u64>,
 }
 impl Encode for Emergency {
@@ -143,7 +146,34 @@ impl Decode for LockProof {
     }
 }
 
+/// Validators that ask for the same time of the lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockAsk {
+    pub at_ms: u64,
+    pub votes: u32,
+    pub weight: u64,
+}
+
 impl Ledger {
+    /// The votes of this epoch by time, the heaviest first, and the weight
+    /// of all validators. More than two thirds of it decide.
+    pub fn lock_asks(&self) -> (Vec<LockAsk>, u64) {
+        let mut by_time: BTreeMap<u64, LockAsk> = BTreeMap::new();
+        let mut all = 0u64;
+        for (name, v) in self.validators.iter().filter(|(_, v)| !v.banned) {
+            all = all.saturating_add(v.settled);
+            let Some(at_ms) = self.emergency.votes.get(name).filter(|t| **t != LOCK_WITHDRAWN) else {
+                continue;
+            };
+            let a = by_time.entry(*at_ms).or_insert(LockAsk { at_ms: *at_ms, votes: 0, weight: 0 });
+            a.votes = a.votes.saturating_add(1);
+            a.weight = a.weight.saturating_add(v.settled);
+        }
+        let mut asks: Vec<_> = by_time.into_values().collect();
+        asks.sort_by_key(|a| std::cmp::Reverse(a.weight));
+        (asks, all)
+    }
+
     /// Do only backup keys and proofs count now?
     pub fn locked(&self) -> bool {
         self.emergency.lock.locked(self.time_ms)
@@ -260,11 +290,20 @@ impl Ledger {
         if v.keys.commit() != *key || v.settled == 0 {
             return Err(Error::Emergency("only who has weight this epoch votes"));
         }
+        let mine = self.emergency.votes.get(&name).copied();
+        if at_ms == LOCK_WITHDRAWN {
+            // Once an epoch, like the vote: neither costs a fee.
+            return match mine {
+                None => Err(Error::Emergency("no vote to take back")),
+                Some(LOCK_WITHDRAWN) => Err(Error::Emergency("taken back already")),
+                Some(_) => Ok(name),
+            };
+        }
         // It can still be brought forward, never put off.
         if self.emergency.lock.locks_at_ms.is_some_and(|t| t <= at_ms) {
             return Err(Error::Emergency("it locks by then already"));
         }
-        if self.emergency.votes.contains_key(&name) {
+        if mine.is_some() {
             return Err(Error::Emergency("one vote an epoch"));
         }
         let from = add(self.time_ms, LOCK_NOTICE_MS)?;
@@ -278,6 +317,9 @@ impl Ledger {
         let name = self.precheck_emergency_vote(key, at_ms)?;
         self.emergency_block = self.emergency_block.saturating_add(1);
         self.emergency.votes.insert(name, at_ms);
+        if at_ms == LOCK_WITHDRAWN {
+            return Ok(());
+        }
         // Of everybody's bonds, not of the seats drawn for today. The
         // notice holds: this vote, the last one needed, is at least a day
         // before the time it names.
@@ -304,6 +346,38 @@ mod tests {
 
     fn canary(scheme: CanaryScheme, index: u32) -> Canary {
         Canary { scheme, index }
+    }
+
+    /// In the first epoch no validator has weight and nobody can vote. The
+    /// public proof needs neither weight nor an insurance pool.
+    #[test]
+    fn two_opened_canaries_lock_from_the_first_block_on() {
+        let k = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
+        let mut l = Ledger::genesis(&Genesis {
+            time_ms: 1_800_000_000_000,
+            epoch_ms: DAY_MS,
+            validators: vec![GenesisValidator {
+                keys: k.public().clone(),
+                chain: bhram_core::LeaderChain { number: 1, first_height: 1, end: Hash32([9; 32]) },
+                owner: k.commit(),
+            }],
+            modules: vec![],
+            zone: None,
+            outside: 0,
+        })
+        .unwrap();
+        assert_eq!((l.height, l.epoch(), l.totals.insurance), (0, 0, 0));
+        assert_eq!(
+            l.precheck_emergency_vote(&k.commit(), l.time_ms + 2 * DAY_MS),
+            Err(Error::Emergency("only who has weight this epoch votes"))
+        );
+        for (n, s) in [(1, CanaryScheme::Ed25519), (2, CanaryScheme::MlDsa87)] {
+            assert!(!l.locked());
+            let paid = l.canary_opened(canary(s, 0), k.commit(), &TxHash([n; 32])).unwrap();
+            assert_eq!(paid, None, "nothing in the pool yet");
+        }
+        l.time_ms += MIN_BLOCK_MS;
+        assert!(l.locked());
     }
 
     /// Nobody can sign for a real canary, so the step after the signature

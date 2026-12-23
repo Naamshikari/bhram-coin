@@ -180,6 +180,11 @@ pub struct ValidatorView {
     pub ready_ms: Option<u64>,
     pub here: bool,
     pub need: Option<NeedView>,
+    /// What this computer voted for in this round about the emergency
+    /// lock; 0 if it took that back.
+    pub lock_vote: Option<u64>,
+    /// The time a vote from here would name now. `None`: it cannot vote.
+    pub lock_at_ms: Option<u64>,
 }
 /// The bond against the network's minimum. Dates of the next rise are
 /// forecasts of the node.
@@ -201,14 +206,20 @@ pub enum Due {
     Now,
     Soon,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockAsk {
+    pub at_ms: u64,
+    pub votes: u32,
+    pub weight: Micro,
+}
 /// Signs of the emergency lock. What is not claimed when it comes is lost.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LockWarning {
     pub locks_ms: Option<u64>,
-    pub wanted_ms: Option<u64>,
-    pub votes: u32,
-    pub weight: Micro,
+    /// Votes of this round by time, the heaviest first.
+    pub asks: Vec<LockAsk>,
     pub total: Micro,
     pub opened: usize,
     /// This computer is up to date with the network now.
@@ -568,6 +579,8 @@ pub struct IslandStep {
 #[serde(rename_all = "camelCase")]
 pub struct SafeView {
     pub id: String,
+    /// Of the wallet with this address, whose rights are here now.
+    pub inherited: Option<String>,
     pub amount: Micro,
     pub recovery: String,
     pub wait_ms: u64,
@@ -621,7 +634,7 @@ pub struct View {
     pub offline: Option<OfflineView>,
     // Filled by the crates that provide them; see `READY`.
     pub island: Option<IslandSide>,
-    pub safe: Option<SafeView>,
+    pub safes: Vec<SafeView>,
     /// The vault's rules are on this network.
     pub safe_rules: bool,
     pub programs: Vec<ProgramView>,

@@ -95,7 +95,7 @@ fn real_network() {
     assert_eq!(spendable(&v), Some(left));
 
     // The receiver sees the same money.
-    let mut other = Desk::new(&d.path().join("other"), HttpChain::new(c.http.clone(), c.genesis_for_tests()), Bhram::new(c.genesis_for_tests()));
+    let mut other = Desk::new(&d.path().join("other"), HttpChain::new(c.http.clone(), c.genesis), Bhram::new(c.genesis));
     other.restore_words(OTHER, PW).unwrap();
     other.sync().unwrap();
     let mut o = View::default();

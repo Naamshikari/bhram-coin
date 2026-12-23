@@ -45,8 +45,9 @@ const view: View = {
     leaving: q.get("pays") ? [{ id: "w1", amount: "50000000", readyMs: now + 3 * 1440 * min, ready: false }] : [], earned: "18420000", epochEndsMs: now + 5 * 60 * min },
   validator: { state: (q.get("validator") ?? "no") as "no", bond: "5000000000", minBond: "1000000000", waitMs: 4 * 1440 * min, readyMs: null, here: q.get("here") === "1",
     need: { minimum: "1000000000", short: q.get("bond") === "now" ? "400000000" : "0", countsUntilMs: q.get("bond") === "now" ? now + 6 * 1440 * min : null,
-      nextMinimum: "10000000000", nextShort: q.get("bond") ? "5000000000" : "0", earliestMs: now + 70 * 1440 * min, aboutMs: now + 120 * 1440 * min, due: q.get("bond") as "now" | "soon" | null } },
-  lockWarning: q.get("lock") ? { locksMs: q.get("lock") === "set" ? now + 26 * 60 * min : null, wantedMs: q.get("lock") === "vote" ? now + 50 * 60 * min : null, votes: 1, weight: "1000000000", total: "7000000000",
+      nextMinimum: "10000000000", nextShort: q.get("bond") ? "5000000000" : "0", earliestMs: now + 70 * 1440 * min, aboutMs: now + 120 * 1440 * min, due: q.get("bond") as "now" | "soon" | null },
+    lockVote: q.get("voted") ? now + 50 * 60 * min : null, lockAtMs: q.get("validator") === "active" && q.get("here") ? now + 50 * 60 * min : null },
+  lockWarning: q.get("lock") ? { locksMs: q.get("lock") === "set" ? now + 26 * 60 * min : null, asks: q.get("lock") === "vote" ? [{ atMs: now + 50 * 60 * min, votes: 1, weight: "1000000000" }] : [], total: "7000000000",
     opened: 0, connected: state === "synced", unclaimed: q.get("wallet") === "locked" ? null : 1, deposit: "1900000000" } : null,
   locks: q.get("pays") ? [
     { id: "a1", template: "timelock", amount: "250000000", claimable: false, atMs: now + 69 * 1440 * min, refund: false, needed: 0, members: 0, now: "0" },
@@ -64,7 +65,8 @@ const view: View = {
       { id: "6d".repeat(32), island: ISLAND.id, amount: "10000000", bond: "0", state: "given", bondedUntilMs: 0, usableUntilMs: now + 100 * min, backMs: now + 2 * 1440 * min }],
     sales: [SALE, { ...SALE, id: "8b".repeat(32), amount: "4500000", state: "final", votes: 5, bondUntilMs: null }, { ...SALE, id: "8c".repeat(32), amount: "90000000", state: "unknown", votes: 5, bondUntilMs: null }] } : null,
   safeRules: q.get("rules") !== "0",
-  safe: all && q.get("rules") !== "0" ? { id: "5a".repeat(32), amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: q.get("out") ? [{ amount: "250000000", to: ADDRESS, readyMs: q.get("out") === "ready" ? now - min : now + 19 * 60 * min }] : [] } : null,
+  safes: all && q.get("rules") !== "0" ? [{ id: "5a".repeat(32), inherited: null, amount: "18400000000", recovery: OTHER, waitMs: 1440 * min, leaving: q.get("out") ? [{ amount: "250000000", to: ADDRESS, readyMs: q.get("out") === "ready" ? now - min : now + 19 * 60 * min }] : [] },
+    ...(q.get("vaults") ? [{ id: "5b".repeat(32), inherited: SHOP, amount: "3000000000", recovery: OTHER, waitMs: 1440 * min, leaving: [{ amount: "3000000000", to: SHOP, readyMs: now + 5 * 60 * min }] }] : [])] : [],
   programs: all ? [
     { id: "5e".repeat(32), code: "c0".repeat(32), name: "Escrow", holds: [["money", "240.0 BHRAM"]], rows: [["buyer", `@${ADDRESS}`], ["seller", `@${SHOP}`], ["until", "1800000000000 ms"]],
       promises: ["paid(seller) == old(value(money))"], canChange: false, next: null,
@@ -88,7 +90,7 @@ const view: View = {
   faucet: true,
 };
 let settings: Settings = { startAtLogin: true, route: "direct", proxy: "", remote: "", peers: q.get("pays") ? ["2b90d1f6a47c3e58b01f9d62c7a5e8430d1b6f29e4c78a53f0b2d9e6174ca835@198.51.100.20:8644"] : [], zoom: 100,
-  lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: "linux" };
+  lockAfterMinutes: 15, dataDir: "/home/you/.local/share/org.bhram.desktop", version: "0.2.0", platform: (q.get("os") ?? "linux") as "linux" };
 
 const heard: [string, (e: { payload: unknown }) => void][] = [];
 const listeners: ((e: { payload: unknown }) => void)[] = [];
@@ -212,6 +214,11 @@ const commands: { [K in keyof Commands]: (a: Commands[K]["args"]) => Commands[K]
     return { draft, to: OTHER, amount: "0", fee: "1000", total: "0", left: view.balance?.spendable ?? "0", self: false, again: false, call: null };
   },
   prepare: (a) => prepare(a.act), confirm: (a) => track(drafts.get(a.draft) as Payment),
+  lock_vote: (a) => {
+    if (a.atMs !== 0 && a.word !== "LOCK") throw new Error("Type LOCK in capital letters if you mean it.");
+    if (view.validator) view.validator.lockVote = a.atMs;
+    push(); return null;
+  },
   validator_key: () => { if (view.validator) view.validator.here = true; push(); return null; },
   offline_invite: () => ({ text: "bhrn1request", ...square() }),
   offline_message: (a) => step(a.text),

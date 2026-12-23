@@ -87,16 +87,20 @@ api! {
     pub struct LockNotice {
         /// Decided. It cannot be put off or taken back.
         pub locks_at_ms: Option<u64>,
-        /// Validators that voted for it in this epoch.
-        pub votes: u32,
-        /// The earliest time one of them asks for.
-        pub wanted_ms: Option<u64>,
-        /// Their bonds, and all bonds. More than two thirds decide.
-        pub weight: Micro,
+        /// What validators voted for in this epoch, the heaviest first.
+        /// Votes lapse with the epoch.
+        pub asks: Vec<LockAsk>,
+        /// Weight of all validators. More than two thirds, for one time,
+        /// decide.
         pub total: Micro,
         /// Test keys that nobody should be able to sign with, and somebody
         /// did. An Ed25519 one and an MlDsa87 one lock at once.
         pub opened: Vec<String>,
+    }
+    pub struct LockAsk {
+        pub at_ms: u64,
+        pub votes: u32,
+        pub weight: Micro,
     }
     /// The two independent checkers of private proofs disagreed about
     /// one. Nothing goes in or out of the pool until that is settled;
@@ -116,6 +120,9 @@ api! {
         pub active: bool,
         /// Why this node is not voting, if it is not.
         pub silent_because: Option<String>,
+        /// The time it voted for in this epoch, for the emergency lock; 0
+        /// if it took that vote back.
+        pub lock_vote: Option<u64>,
         /// What its bond needs. Missing if it was never bonded or is banned.
         pub need: Option<BondNeed>,
     }
@@ -444,6 +451,10 @@ api! {
         pub in_private_pool: Micro,
         pub in_offline: Micro,
         pub in_zones: Micro,
+        /// Held by contracts, storage deposits included.
+        pub in_programs: Micro,
+        /// Island notes and keepers' bonds.
+        pub in_islands: Micro,
         pub insurance: Micro,
         /// Fees collected in the present epoch.
         pub fees: Micro,

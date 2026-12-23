@@ -219,7 +219,8 @@ export function island(ctx: Ctx): Screen {
             k.seat === null ? button("Take a seat", "primary", join) : button("Admit someone", "plain", admit),
             k.seat !== null && !k.freeMs ? ask("Leave the seat", () => act({ do: "leave" }), "Leave", "The bond comes back after its waiting time.", oops) : null,
             k.freeMs || (k.earned && k.earned !== "0") ? ask("Take out", () => act({ do: "collect" }), "Take out", "What was earned, and the bond once it is free.", oops) : null)]
-          : [h("p", { class: "quiet" }, "Is this computer going to stand at the place itself? Then it can be one of the seven."),
+          : ctx.settings().platform === "macos" ? [h("p", { class: "quiet" }, "A Mac cannot be a keeper. A keeper has to count its signatures where no backup can turn the count back, and a Mac has no such place. Paying and being paid on an island work here like everywhere else.")]
+          : [h("p", { class: "quiet" }, "Is this computer going to stand at the place itself? Then it can be one of the seven. It needs a security chip (TPM 2.0), and cannot be a virtual machine."),
             h("div", { class: "actions" }, button("Make a keeper key", "plain", async () => { await copy(await call("island_key", { fresh: false }), "Keeper key copied"); }, oops))]).filter((n) => n !== null));
     },
   };

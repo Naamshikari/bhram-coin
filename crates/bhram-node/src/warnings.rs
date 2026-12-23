@@ -3,7 +3,7 @@
 //! the command line.
 use bhram_core::OwnerCommit;
 use bhram_ledger::{Emergency, Ledger};
-use bhram_rpc::{BondNeed, Due, LockNotice, Micro, NextMinimum};
+use bhram_rpc::{BondNeed, Due, LockAsk, LockNotice, Micro, NextMinimum};
 use std::collections::BTreeMap;
 
 const DAY_MS: u64 = 86_400_000;
@@ -54,25 +54,18 @@ pub fn lock(l: &Ledger) -> Option<LockNotice> {
     if l.emergency() == &Emergency::default() {
         return None;
     }
-    let bonds = l.validator_info().into_iter().filter(|v| !v.banned).map(|v| (v.id, v.bond));
-    notice(l.emergency(), bonds)
-}
-fn notice(e: &Emergency, bonds: impl Iterator<Item = (OwnerCommit, u64)>) -> Option<LockNotice> {
-    if e.votes.is_empty() && e.lock == Default::default() {
+    let e = l.emergency();
+    let (asks, total) = l.lock_asks();
+    // A vote taken back is no sign.
+    if asks.is_empty() && e.lock == Default::default() {
         return None;
-    }
-    let (mut weight, mut total) = (0u64, 0u64);
-    for (id, bond) in bonds {
-        total = total.saturating_add(bond);
-        if e.votes.contains_key(&id) {
-            weight = weight.saturating_add(bond);
-        }
     }
     Some(LockNotice {
         locks_at_ms: e.lock.locks_at_ms,
-        votes: u32::try_from(e.votes.len()).unwrap_or(u32::MAX),
-        wanted_ms: e.votes.values().min().copied(),
-        weight: Micro(weight),
+        asks: asks
+            .into_iter()
+            .map(|a| LockAsk { at_ms: a.at_ms, votes: a.votes, weight: Micro(a.weight) })
+            .collect(),
         total: Micro(total),
         opened: e.lock.opened.keys().map(|c| format!("{:?} {}", c.scheme, c.index)).collect(),
     })
@@ -100,28 +93,34 @@ pub fn bond_text(n: &BondNeed) -> Option<String> {
 }
 pub fn lock_text(n: &LockNotice) -> String {
     let claim = "Claim all offline and island money now: afterwards it is lost";
-    match (n.locks_at_ms, n.wanted_ms) {
-        (Some(t), _) => format!("EMERGENCY LOCK from {}: only backup keys count then. {claim}", day(t)),
-        (None, Some(t)) => format!(
-            "{} validators with {} of {} BHRAM voted for the emergency lock from {}. {claim}",
-            n.votes,
-            coins(n.weight),
-            coins(n.total),
-            day(t)
-        ),
-        (None, None) => format!(
+    if let Some(t) = n.locks_at_ms {
+        return format!("EMERGENCY LOCK from {}: only backup keys count then. {claim}", day(t));
+    }
+    if n.asks.is_empty() {
+        return format!(
             "somebody forged a test signature ({}), so the emergency lock may come without notice. {claim}",
             n.opened.join(", ")
-        ),
+        );
     }
+    let asks: Vec<String> = n.asks.iter().map(|a| ask_text(a, n.total)).collect();
+    format!("{}. {claim}", asks.join("; "))
 }
-fn coins(m: Micro) -> String {
+pub fn ask_text(a: &LockAsk, total: Micro) -> String {
+    format!(
+        "{} with {} of {} BHRAM voted for the emergency lock from {}",
+        if a.votes == 1 { "one validator".to_string() } else { format!("{} validators", a.votes) },
+        coins(a.weight),
+        coins(total),
+        day(a.at_ms)
+    )
+}
+pub fn coins(m: Micro) -> String {
     let (whole, part) = (m.0.div_euclid(1_000_000), m.0.rem_euclid(1_000_000));
     let s = format!("{whole}.{part:06}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 /// 2027-03-01 14:05 UTC. Howard Hinnant's `civil_from_days`.
-fn day(ms: u64) -> String {
+pub fn day(ms: u64) -> String {
     let days = i64::try_from(ms.div_euclid(DAY_MS)).unwrap_or(0).saturating_add(719_468);
     let era = days.div_euclid(146_097);
     let doe = days.rem_euclid(146_097);
@@ -165,22 +164,15 @@ mod tests {
     }
 
     #[test]
-    fn one_vote_is_enough_to_be_told() {
-        let who = |n: u8| OwnerCommit([n; 32]);
-        let bonds = || [(who(1), 100 * M), (who(2), 300 * M)].into_iter();
-        let mut e = Emergency::default();
-        assert_eq!(notice(&e, bonds()), None);
-        e.votes.insert(who(1), 5 * DAY_MS);
-        let n = notice(&e, bonds()).unwrap();
-        assert_eq!((n.votes, n.weight.0, n.total.0, n.wanted_ms, n.locks_at_ms), (1, 100 * M, 400 * M, Some(5 * DAY_MS), None));
-        assert!(lock_text(&n).contains("100 of 400 BHRAM voted") && lock_text(&n).contains("1970-01-06"));
-        e.votes.clear();
-        e.lock.locks_at_ms = Some(DAY_MS);
-        assert!(lock_text(&notice(&e, bonds()).unwrap()).starts_with("EMERGENCY LOCK from 1970-01-02"));
-        e.lock.locks_at_ms = None;
-        e.lock.opened.insert(bhram_core::canary::Canary { scheme: bhram_core::canary::CanaryScheme::MlDsa44, index: 2 }, who(9));
-        let n = notice(&e, bonds()).unwrap();
-        assert_eq!(n.opened, ["MlDsa44 2"]);
+    fn the_lock_in_words() {
+        let ask = |at, votes, weight| LockAsk { at_ms: at * DAY_MS, votes, weight: Micro(weight * M) };
+        let mut n = LockNotice { locks_at_ms: None, asks: vec![ask(5, 2, 200), ask(6, 1, 100)], total: Micro(700 * M), opened: vec![] };
+        let t = lock_text(&n);
+        assert!(t.contains("2 validators with 200 of 700 BHRAM voted for the emergency lock from 1970-01-06"), "{t}");
+        assert!(t.contains("one validator with 100 of") && t.contains("Claim all"), "{t}");
+        n.locks_at_ms = Some(DAY_MS);
+        assert!(lock_text(&n).starts_with("EMERGENCY LOCK from 1970-01-02"));
+        n = LockNotice { locks_at_ms: None, asks: vec![], opened: vec!["MlDsa44 2".into()], ..n };
         assert!(lock_text(&n).contains("without notice"));
     }
 }

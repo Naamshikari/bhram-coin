@@ -157,6 +157,49 @@ fn two_thirds_lock_after_a_day_and_then_only_backup_keys_pay() {
     assert!(c.ledger.epoch() > e);
 }
 
+/// Seven equal validators: five are more than two thirds, four are not.
+#[test]
+fn five_of_seven_lock_and_four_do_not() {
+    let mut c = Chain::new(7, EPOCH);
+    c.block(EPOCH, &[]);
+    c.block(HEARTBEAT_MS, &[]);
+    let v: Vec<_> = (0..7).map(|i| key(1, i)).collect();
+    let at = c.ledger.time_ms() + 2 * DAY_MS;
+    let txs: Vec<Tx> = v[..4].iter().map(|v| vote(&c, v, at)).collect();
+    c.block(MIN_BLOCK_MS, &txs);
+    let (asks, all) = c.ledger.lock_asks();
+    assert_eq!((asks.len(), asks[0].at_ms, asks[0].votes, asks[0].weight * 7), (1, at, 4, all * 4));
+    assert_eq!(c.ledger.emergency().lock.locks_at_ms, None);
+    // One changes its mind: the fifth vote does not lock then.
+    let back = vote(&c, &v[0], LOCK_WITHDRAWN);
+    c.block(MIN_BLOCK_MS, &[back]);
+    assert_eq!(c.why(&vote(&c, &v[0], LOCK_WITHDRAWN)), Error::Emergency("taken back already"));
+    assert_eq!(c.why(&vote(&c, &v[0], at)), Error::Emergency("one vote an epoch"));
+    assert_eq!(c.why(&vote(&c, &v[6], LOCK_WITHDRAWN)), Error::Emergency("no vote to take back"));
+    let fifth = vote(&c, &v[4], at);
+    c.block(MIN_BLOCK_MS, &[fifth]);
+    assert_eq!((c.ledger.lock_asks().0[0].votes, c.ledger.emergency().lock.locks_at_ms), (4, None));
+    // The votes lapse with the epoch, and the time passes without a lock.
+    c.block(EPOCH, &[]);
+    c.block(HEARTBEAT_MS, &[]);
+    assert!(c.ledger.lock_asks().0.is_empty());
+    while c.ledger.time_ms() <= at {
+        c.block(EPOCH, &[]);
+    }
+    assert!(!c.ledger.locked());
+
+    let at = c.ledger.time_ms() + 2 * DAY_MS;
+    let txs: Vec<Tx> = v[..5].iter().map(|v| vote(&c, v, at)).collect();
+    c.block(MIN_BLOCK_MS, &txs);
+    assert_eq!(c.ledger.emergency().lock.locks_at_ms, Some(at));
+    assert!(c.ledger.check_tx(&vote(&c, &v[0], LOCK_WITHDRAWN)).is_err(), "decided is decided");
+    while c.ledger.time_ms() < at {
+        assert!(!c.ledger.locked());
+        c.block(EPOCH, &[]);
+    }
+    assert!(c.ledger.locked());
+}
+
 #[test]
 fn a_set_lock_comes_earlier_or_stays_and_wallets_can_check_it() {
     let (mut c, v) = chain();
