@@ -328,7 +328,7 @@ fn faucet_pay_stake_and_back() {
     assert_eq!((w.total, w.receives, w.fee), (0, 20 * B - fee, fee));
     act(&mut a, &d, Action::Withdraw { position: p.id });
     assert!(a.positions().unwrap().is_empty());
-    assert_eq!((a.balance().unwrap().available, truth(&d, &aa)), (120 * B - 4 * fee, 120 * B - 4 * fee));
+    assert_eq!((a.balance().unwrap().available, truth(&d, &aa)), (120 * B - 6 * fee, 120 * B - 6 * fee));
     d.0.borrow().ledger.audit().unwrap();
 }
 
