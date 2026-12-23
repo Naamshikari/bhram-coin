@@ -22,7 +22,11 @@ fn from_vote_to_record_with_real_signatures() {
         .collect();
     let g = GenesisHash([9; 32]);
     let seats = (0..4)
-        .map(|i| Seat { bond: bond(i), vote_key: keys[i].commit(), weight: 1 })
+        .map(|i| Seat {
+            bond: bond(i),
+            vote_key: keys[i].commit(),
+            weight: 1,
+        })
         .collect();
     let first = MemberList::new(seats).unwrap();
     let mut r = Records::genesis(g, times(), first, RULES, T0);
@@ -75,17 +79,28 @@ fn m4_a_new_key_needs_the_bond_key() {
     let g = GenesisHash([9; 32]);
     let owner = KeyPair::from_seed(&[50; 32], KeyRole::Wallet).unwrap();
     let mut seats: Vec<Seat> = (0..4)
-        .map(|i| Seat { bond: bond(i), vote_key: key(i), weight: 1 })
+        .map(|i| Seat {
+            bond: bond(i),
+            vote_key: key(i),
+            weight: 1,
+        })
         .collect();
     seats[0].bond = owner.commit();
     let mut c = Chain::new(4, &[]);
     c.r = Records::genesis(g, times(), MemberList::new(seats).unwrap(), RULES, T0);
-    let k = NewKey { bond: owner.commit(), old: key(0), new: key(8) };
+    let k = NewKey {
+        bond: owner.commit(),
+        old: key(0),
+        new: key(8),
+    };
     let sig = k.sign(&g, &owner).unwrap();
     let change = k.verify(&g, owner.public(), &sig).unwrap();
     let thief = NewKey { new: key(9), ..k };
     assert!(thief.verify(&g, owner.public(), &sig).is_err());
-    let orders = Orders { changes: vec![change], ..Orders::default() };
+    let orders = Orders {
+        changes: vec![change],
+        ..Orders::default()
+    };
     let three: &[(usize, &[usize])] = &[(1, &[]), (2, &[]), (3, &[])];
     c.close_with(three, &[], &orders);
     // Two epochs later; until then the old key is silent weight.

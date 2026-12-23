@@ -7,9 +7,9 @@
 use super::*;
 use crate::count::payee_accepts;
 use crate::counter::{AddError, Counter};
-use crate::streams::StreamError;
 use crate::list::Change;
 use crate::member::{Ballot, Disk, LogEntry, Member};
+use crate::streams::StreamError;
 use crate::vote::Head;
 use std::format;
 use std::string::String;
@@ -103,7 +103,14 @@ impl World {
         let nodes = (0..s.honest)
             .map(|i| {
                 let m = Member::new(key(i));
-                (i, Node { m, view: 0, log: Vec::new() })
+                (
+                    i,
+                    Node {
+                        m,
+                        view: 0,
+                        log: Vec::new(),
+                    },
+                )
             })
             .collect();
         let mut w = Self {
@@ -279,9 +286,7 @@ impl World {
         let opened = sim::open_unsigned(&count, &slip).unwrap();
         let view = self.dice.roll(self.history.len());
         if payee_accepts(&self.history[view], &opened, self.now).is_ok() {
-            self.accepted
-                .entry(slip.id())
-                .or_insert((self.now, opened));
+            self.accepted.entry(slip.id()).or_insert((self.now, opened));
         }
     }
     fn close(&mut self) {
@@ -298,7 +303,11 @@ impl World {
                     kept.push(s);
                 }
             }
-            if self.reports.get(&e).is_none_or(|r| !r.contains_key(&key(who))) {
+            if self
+                .reports
+                .get(&e)
+                .is_none_or(|r| !r.contains_key(&key(who)))
+            {
                 self.forge(who, e, true, &without);
             }
         }
@@ -379,8 +388,14 @@ impl World {
             self.join(new);
         }
         let closing = loop {
-            let judged =
-                |id: &PaymentId| Some(self.slips.get(id).cloned().map_or(Judged::Bad, Judged::Good));
+            let judged = |id: &PaymentId| {
+                Some(
+                    self.slips
+                        .get(id)
+                        .cloned()
+                        .map_or(Judged::Bad, Judged::Good),
+                )
+            };
             match self.head.plan(&reports, &counts, judged, &orders) {
                 Ok(c) => break c,
                 Err(CloseError::ParentOpen { parent, .. })
@@ -397,7 +412,9 @@ impl World {
         let copy: Closing = bhram_core::Decode::from_bytes(&bytes).unwrap();
         assert_eq!((copy.id(), &copy), (closing.id(), &closing));
         let r = self.head.apply(copy).unwrap();
-        assert!(self.s.crooks * 3 >= list.members().len() || r.broken.is_empty() || self.s.deny_loss);
+        assert!(
+            self.s.crooks * 3 >= list.members().len() || r.broken.is_empty() || self.s.deny_loss
+        );
         self.freed += r.freed.len();
         // A snapshot is the same thing again.
         let bytes = bhram_core::Encode::to_bytes(&self.head);
@@ -452,10 +469,19 @@ impl World {
         }
         let keep = self.dice.roll(node.log.len() + 1);
         node.log.truncate(keep);
-        let disk = if self.s.deny_loss { Disk::Newest } else { Disk::Restored };
+        let disk = if self.s.deny_loss {
+            Disk::Newest
+        } else {
+            Disk::Restored
+        };
         node.m = Member::restore(key(i), node.log.clone(), disk, records);
         self.flush(i);
-        if !self.s.deny_loss && self.head.list(self.newest() + 2).is_some_and(|l| l.has(&key(i))) {
+        if !self.s.deny_loss
+            && self
+                .head
+                .list(self.newest() + 2)
+                .is_some_and(|l| l.has(&key(i)))
+        {
             // The new key, two epochs later.
             // The signature of a new key is tested in `signed`; here the
             // member leaves and comes back, which gives the same list.
@@ -587,7 +613,10 @@ fn run(s: Setup, seeds: u64, steps: usize) -> (Option<String>, [usize; 3]) {
 fn clean(s: Setup, seeds: u64) {
     let (fault, ends) = run(s, seeds, 1_500);
     assert_eq!(fault, None);
-    assert!(ends.iter().all(|n| *n > 0), "good ends never came: {ends:?}");
+    assert!(
+        ends.iter().all(|n| *n > 0),
+        "good ends never came: {ends:?}"
+    );
 }
 
 #[test]
@@ -596,32 +625,75 @@ fn four_members_one_crook() {
 }
 #[test]
 fn seven_members_two_crooks() {
-    clean(Setup { honest: 5, crooks: 2, ..NORMAL }, 30);
+    clean(
+        Setup {
+            honest: 5,
+            crooks: 2,
+            ..NORMAL
+        },
+        30,
+    );
 }
 #[test]
 fn members_come_and_go() {
-    clean(Setup { honest: 5, crooks: 2, change: true, ..NORMAL }, 30);
+    clean(
+        Setup {
+            honest: 5,
+            crooks: 2,
+            change: true,
+            ..NORMAL
+        },
+        30,
+    );
 }
 #[test]
 fn disks_are_lost() {
-    let (fault, ends) = run(Setup { honest: 5, crooks: 2, lose: true, ..NORMAL }, 60, 400);
+    let (fault, ends) = run(
+        Setup {
+            honest: 5,
+            crooks: 2,
+            lose: true,
+            ..NORMAL
+        },
+        60,
+        400,
+    );
     assert_eq!(fault, None);
     assert!(ends[0] > 0);
 }
 
 #[test]
 fn teeth_crooks_above_a_third() {
-    let (fault, _) = run(Setup { honest: 2, crooks: 2, ..NORMAL }, 100, 400);
+    let (fault, _) = run(
+        Setup {
+            honest: 2,
+            crooks: 2,
+            ..NORMAL
+        },
+        100,
+        400,
+    );
     assert!(fault.unwrap().contains("double payment"));
 }
 #[test]
 fn teeth_an_old_disk_that_votes_on() {
-    let s = Setup { lose: true, deny_loss: true, ..NORMAL };
+    let s = Setup {
+        lose: true,
+        deny_loss: true,
+        ..NORMAL
+    };
     let (fault, _) = run(s, 300, 400);
     assert!(fault.is_some());
 }
 #[test]
 fn teeth_paid_and_silent_for_the_week() {
-    let (fault, _) = run(Setup { keep_quiet: true, ..NORMAL }, 100, 1_500);
+    let (fault, _) = run(
+        Setup {
+            keep_quiet: true,
+            ..NORMAL
+        },
+        100,
+        1_500,
+    );
     assert!(fault.unwrap().contains("free"));
 }

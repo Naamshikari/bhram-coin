@@ -24,12 +24,19 @@ pub enum StreamError {
     Epoch,
     /// Get the packets of this stream from number `have` on, from the
     /// packer or from the voter, and try again with them.
-    Missing { packer: OwnerCommit, have: u32 },
+    Missing {
+        packer: OwnerCommit,
+        have: u32,
+    },
     /// This voter named another stream of this packer before. No honest
     /// member does that.
-    Fork { packer: OwnerCommit },
+    Fork {
+        packer: OwnerCommit,
+    },
     /// Empty, too long, or a payment twice in one stream.
-    Shape { packer: OwnerCommit },
+    Shape {
+        packer: OwnerCommit,
+    },
 }
 
 #[derive(Clone, Debug, Default)]

@@ -132,6 +132,8 @@ pub fn payee_accepts(records: &Records, count: &Opened, now: u64) -> Result<Rule
 /// S6: what costs a member his bond. Whoever keeps M1 to M3 can never be
 /// caught by it.
 #[derive(Clone, PartialEq, Eq, Debug)]
+// Rare and short-lived: a box would only add a step.
+#[allow(clippy::large_enum_variant)]
 pub enum Evidence {
     /// G1: votes of one epoch that echo rivals. One vote can do it alone.
     /// G2: a vote of epoch `e` for the first and one of `e+1` for the

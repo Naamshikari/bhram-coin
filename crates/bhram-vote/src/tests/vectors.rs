@@ -151,7 +151,8 @@ impl Play {
                 self.begin();
                 let (m, e, ids) = (number(m), number(e) as u64, numbers(ids));
                 self.vote(m, e, &ids);
-                self.reports.insert((e, m), report(m, e, number(t) as u64, &ids));
+                self.reports
+                    .insert((e, m), report(m, e, number(t) as u64, &ids));
             }
             ["close", from, shown, rest @ ..] => {
                 let e = self.begin().newest() + 1;
@@ -217,12 +218,7 @@ fn play(text: &str) -> usize {
     let mut name = "";
     let mut p = Play::default();
     for (n, line) in text.lines().enumerate() {
-        let words: Vec<&str> = line
-            .split('#')
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .collect();
+        let words: Vec<&str> = line.split('#').next().unwrap().split_whitespace().collect();
         match words.as_slice() {
             [] => {}
             ["run", ..] => {
@@ -251,5 +247,8 @@ fn the_reader_reads() {
 #[test]
 fn the_runs_proved_in_lean() {
     let text = include_str!("../../vectors/lean.txt");
-    assert_eq!(play(text), text.lines().filter(|l| l.starts_with("run ")).count());
+    assert_eq!(
+        play(text),
+        text.lines().filter(|l| l.starts_with("run ")).count()
+    );
 }

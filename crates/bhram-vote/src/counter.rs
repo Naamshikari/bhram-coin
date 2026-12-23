@@ -25,7 +25,9 @@ pub enum AddError {
     Stream(StreamError),
     /// It takes back an echo that `before` made. No honest member does
     /// that; see [`Counter::evidence`].
-    Backwards { before: Arc<TrueVote> },
+    Backwards {
+        before: Arc<TrueVote>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -42,7 +44,10 @@ struct Echoes {
     weight: (u128, u128),
 }
 fn bit(index: usize) -> (usize, u64) {
-    (index / 64, 1u64.checked_shl((index % 64) as u32).unwrap_or(0))
+    (
+        index / 64,
+        1u64.checked_shl((index % 64) as u32).unwrap_or(0),
+    )
 }
 impl Echoes {
     fn has(&self, index: usize) -> bool {

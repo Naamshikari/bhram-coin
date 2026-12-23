@@ -68,7 +68,10 @@ impl PurseStep {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PurseError {
     /// W1: this note already pays for another payment, in this version.
-    SignedAlready { spend: Spend, by: PaymentId },
+    SignedAlready {
+        spend: Spend,
+        by: PaymentId,
+    },
     TooLarge,
 }
 

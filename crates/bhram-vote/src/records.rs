@@ -47,7 +47,10 @@ pub enum BookError {
     TooLate(NoteKey),
     /// Two rivals with valid counts: more than a third of the bonds is
     /// crooked (A1 is broken). The first stays.
-    BoundBroken { note: NoteKey, other: PaymentId },
+    BoundBroken {
+        note: NoteKey,
+        other: PaymentId,
+    },
     /// The parent has to be shown first, or in the same block before it.
     ParentOpen(PaymentId),
 }
@@ -1079,7 +1082,9 @@ impl Decode for Records {
         let touched: BTreeMap<Epoch, List<NoteKey>> = codec::map(r)?;
         let held = marks
             .iter()
-            .filter(|(_, h)| matches!(h.0.last(), Some(Two(_, m)) if matches!(m.state, State::Held(_))))
+            .filter(
+                |(_, h)| matches!(h.0.last(), Some(Two(_, m)) if matches!(m.state, State::Held(_))),
+            )
             .map(|(n, _)| *n)
             .collect();
         let done = done_at

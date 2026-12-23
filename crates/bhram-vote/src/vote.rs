@@ -55,7 +55,12 @@ impl Packet {
     fn leaf_of(epoch: Epoch, packer: &OwnerCommit, number: u32, ids: &Hash32) -> [u8; 32] {
         tagged_hash(
             "vote-packet",
-            &[&epoch.to_le_bytes(), &packer.0, &number.to_le_bytes(), &ids.0],
+            &[
+                &epoch.to_le_bytes(),
+                &packer.0,
+                &number.to_le_bytes(),
+                &ids.0,
+            ],
         )
     }
     pub fn leaf(&self) -> [u8; 32] {
@@ -314,7 +319,8 @@ impl Encode for VoteMsg {
     }
 }
 impl Decode for VoteMsg {
-    const MAX_BYTES: usize = SignedVote::MAX_BYTES + 8 + Head::MAX_BYTES * MAX_HEADS + 32 * MAX_EXCEPTIONS;
+    const MAX_BYTES: usize =
+        SignedVote::MAX_BYTES + 8 + Head::MAX_BYTES * MAX_HEADS + 32 * MAX_EXCEPTIONS;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         Ok(Self {
             signed: Decode::decode(r)?,
