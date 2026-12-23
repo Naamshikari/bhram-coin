@@ -7,10 +7,9 @@ use bhram_ledger::{Genesis, ModuleId};
 use std::path::{Path, PathBuf};
 
 pub const NETWORK: &str = bhram_core::params::NETWORK_ID;
-/// Own ports, so a node someone runs by hand on 8644 and 8645 is left
-/// alone. Another free one is taken when this one is busy, for example
-/// because a second person is signed in to this computer.
-pub const PORT: u16 = 8655;
+/// An own port, so a node someone runs by hand on 8644 is left alone.
+/// Another free one is taken when this one is busy, for example because a
+/// second person is signed in to this computer.
 pub const PEER_PORT: u16 = 8654;
 /// The least a newcomer must bond once this much exists. It grows with the
 /// network. The network itself goes by newly made coins without the
@@ -103,15 +102,8 @@ fn listen(port: u16) -> String {
     format!("\"0.0.0.0:{port}\"{}", if six { format!(", \"[::]:{port}\"") } else { String::new() })
 }
 
-/// The port for questions from this computer: the wanted one, or any other
-/// free one. 0 only if the system gives none, and then the node says so.
-pub fn api_port(want: u16) -> u16 {
-    let bind = |p: u16| std::net::TcpListener::bind(("127.0.0.1", p)).ok()?.local_addr().ok();
-    bind(want).or_else(|| bind(0)).map_or(want, |a| a.port())
-}
-
 /// `config.toml` for the node program. The app owns this file.
-pub fn node_config(s: &Settings, api: u16) -> String {
+pub fn node_config(s: &Settings) -> String {
     // Every peer text was checked by `settings`: letters, digits and @.:-[],
     let seeds: Vec<String> = s.peers.iter().map(|p| format!("\"{p}\"")).collect();
     // Not helping: still a full node for this wallet, on a port nobody was
@@ -123,7 +115,7 @@ pub fn node_config(s: &Settings, api: u16) -> String {
     format!(
         "# Written by the BHRAM app at every start.\n\
          [network]\nlisten = [{listen}]\nseeds = [{}]\nmax_inbound = {inbound}\n\
-         [api]\nlisten = \"127.0.0.1:{api}\"\n\
+         [api]\nlisten = \"127.0.0.1:0\"\n\
          [route]\nopen_waiting = {}\nvisitors = {}\n",
         seeds.join(", "),
         s.open_waiting,
@@ -138,8 +130,8 @@ fn route_dir(dir: &Path) -> PathBuf {
     dir.join("route")
 }
 /// Options and settings to run `bhram-route` in the node's place.
-pub fn prepare_route(dir: &Path, s: &Settings, api: u16) -> Result<Vec<String>, String> {
-    let c = serde_json::json!({ "ask": { "way": s.route, "nodes": [s.remote], "api": format!("127.0.0.1:{api}") } });
+pub fn prepare_route(dir: &Path, s: &Settings) -> Result<Vec<String>, String> {
+    let c = serde_json::json!({ "ask": { "way": s.route, "nodes": [s.remote], "api": "127.0.0.1:0" } });
     let at = route_dir(dir);
     write_atomic(&at.join("config.json"), c.to_string().as_bytes()).map_err(|e| format!("The settings for Tor and Nym could not be saved: {e}"))?;
     Ok(vec!["run".into(), "--dir".into(), at.display().to_string(), "--stop-with-stdin".into()])
@@ -169,8 +161,8 @@ pub fn run_args(dir: &Path) -> Vec<String> {
 }
 
 /// First start: let the node program make its own keys.
-pub fn prepare(program: &Path, dir: &Path, s: &Settings, api: u16) -> Result<(), String> {
-    write_atomic(&dir.join("config.toml"), node_config(s, api).as_bytes())
+pub fn prepare(program: &Path, dir: &Path, s: &Settings) -> Result<(), String> {
+    write_atomic(&dir.join("config.toml"), node_config(s).as_bytes())
         .map_err(|e| format!("The node's settings could not be saved: {e}"))?;
     if dir.join("keys.json").is_file() {
         return Ok(());
@@ -256,7 +248,7 @@ pub fn found(program: &Path, dir: &Path, owner: &str) -> Result<Vec<u8>, String>
 }
 
 fn short(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).trim().chars().filter(|c| !c.is_control()).take(200).collect()
+    bhram_wallet::request::clean_line(String::from_utf8_lossy(b).trim(), 200)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -280,15 +272,15 @@ mod tests {
     #[test]
     fn the_nodes_settings_follow_the_switch() {
         let mut s = Settings { peers: vec!["ab@h.example:1".into(), "cd@[::1]:2".into()], ..Default::default() };
-        let off = node_config(&s, 8655);
+        let off = node_config(&s);
         assert!(off.contains("max_inbound = 4") && off.contains("0.0.0.0:0"));
         assert!(off.contains(r#"seeds = ["ab@h.example:1", "cd@[::1]:2"]"#));
-        assert!(off.contains(r#"listen = "127.0.0.1:8655""#), "never reachable from outside");
+        assert!(off.contains(r#"listen = "127.0.0.1:0""#), "never reachable from outside");
         assert!(off.contains("visitors = []"));
         s.visitors = vec![crate::settings::Route::Tor, crate::settings::Route::Nym];
-        assert!(node_config(&s, 1).contains("visitors = [\"tor\",\"nym\"]"));
+        assert!(node_config(&s).contains("visitors = [\"tor\",\"nym\"]"));
         s.helping = true;
-        assert!(node_config(&s, 1).contains("max_inbound = 32"));
+        assert!(node_config(&s).contains("max_inbound = 32"));
         let six = std::net::UdpSocket::bind("[::]:0").is_ok();
         assert_eq!(off.contains("\"[::]:0\""), six, "IPv6 only where the computer has it");
     }
@@ -301,16 +293,6 @@ mod tests {
         assert_eq!(genesis(d.path(), None).unwrap(), None);
         std::fs::write(d.path().join(GENESIS), b"junk").unwrap();
         assert!(genesis(d.path(), None).is_err(), "never replaced silently");
-    }
-
-    #[test]
-    fn a_busy_port_is_not_taken_from_the_other_program() {
-        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let busy = other.local_addr().unwrap().port();
-        let got = api_port(busy);
-        assert!(got != busy && got > 0);
-        drop(other);
-        assert_eq!(api_port(busy), busy);
     }
 
     #[test]

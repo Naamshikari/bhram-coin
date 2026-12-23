@@ -37,4 +37,5 @@ impl Http {
 impl Node for Http {
     async fn get(&self, path: &str) -> Result<Reply, Unreachable> { self.ask(path, None) }
     async fn post(&self, path: &str, json: &str) -> Result<Reply, Unreachable> { self.ask(path, Some(json)) }
+    fn own(&self) -> bool { ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|h| self.base.strip_prefix(h).is_some_and(|r| r.is_empty() || r.starts_with(':'))) }
 }

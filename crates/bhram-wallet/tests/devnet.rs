@@ -463,6 +463,9 @@ fn bonding_a_validator_and_following_the_new_set() {
     block_on(a.sync()).unwrap();
     let b = a.balance().unwrap();
     assert_eq!((b.available, b.reported), (truth(&d, &aa), 0), "epoch rewards are proven from the state");
+    let h = a.history(0, 1000).unwrap();
+    assert!(h.iter().filter(|t| t.kind == bhram_wallet::model::REWARD).map(|t| t.received).sum::<u64>() > 0, "and shown as such, once each");
+    assert_eq!(h.iter().map(|t| t.id).collect::<std::collections::BTreeSet<_>>().len(), h.len());
     assert!(b.available > 400 * B - 10_000 && a.notes().unwrap().iter().any(|n| !a.history(0, 99).unwrap().iter().any(|t| t.height == n.height)));
     act(&mut a, &d, Action::Unbond { amount: 1_500 * B, position: None });
     assert_eq!(a.balance().unwrap().unbonding, 1_500 * B);

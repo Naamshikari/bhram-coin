@@ -32,6 +32,8 @@ const MAX_PROOFS: usize = 500;
 /// How long a transaction may wait for a block. Short enough that a stuck
 /// payment is decided the same day even when blocks come once a minute.
 const LIFE_BLOCKS: u64 = 240;
+/// Notes a first block hands out, at most; they are nobody's reward.
+const MAX_FIRST_NOTES: u32 = 256;
 /// Without a fresh answer from a node we still sign if our view of the
 /// chain is at most this old.
 const STALE_MS: u64 = 10 * 60_000;
@@ -606,7 +608,15 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
                 s.state.notes.insert(n.id, n);
             }
         }
-        if let Some(g) = self.protocol.offline() { crate::programs::credit(&g, &mut s.state.history, &paid); }
+        let credited = self.protocol.offline().map(|g| crate::programs::credit(&g, &mut s.state.history, &paid)).unwrap_or_default();
+        // Coins that are proven and that nobody sent are rewards. A node that
+        // only talks of rewards adds nothing here.
+        let first: Vec<Id> = (0..MAX_FIRST_NOTES).map(|i| Id(bhram_core::NoteId::genesis(i).0)).collect();
+        for (id, value) in paid {
+            if credited.contains(&id) || first.contains(&id) || s.state.notes.get(&id).is_none_or(|n| n.lock.is_some()) || s.state.history.iter().any(|t| t.id == id) { continue; }
+            s.state.history.push(TxFact { id, height, time_ms: chain_ms, kind: REWARD.into(), spent: vec![], created: vec![], received: value, sent: 0, fee: 0,
+                private_received: 0, private_sent: 0, contracts: vec![], with: vec![] });
+        }
         for mut n in reported {
             n.proven = false;
             s.state.notes.entry(n.id).or_insert(n);
@@ -718,8 +728,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             // Kept as a remark. Only the chain decides.
             p.node_said = match said {
                 Submitted::Rejected { code, message } => {
-                    let t: String = format!("{code}: {message}").chars().filter(|c| !c.is_control()).take(300).collect();
-                    Some(t)
+                    Some(crate::request::clean_line(&format!("{code}: {message}"), 300))
                 }
                 Submitted::Taken => None,
                 Submitted::NoAnswer => p.node_said.take(),

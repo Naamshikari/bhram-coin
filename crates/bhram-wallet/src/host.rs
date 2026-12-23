@@ -54,6 +54,9 @@ pub struct Reply { pub status: u16, pub body: Vec<u8> }
 pub trait Node {
     async fn get(&self, path: &str) -> core::result::Result<Reply, Unreachable>;
     async fn post(&self, path: &str, json: &str) -> core::result::Result<Reply, Unreachable>;
+    /// The program there is this person's own. Only then are its sentences
+    /// shown; of anybody else's node only the code of an error is.
+    fn own(&self) -> bool { false }
 }
 
 /// Files in one directory, for desktop and command line.

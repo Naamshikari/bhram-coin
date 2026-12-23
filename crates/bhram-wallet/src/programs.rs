@@ -374,17 +374,19 @@ pub fn agree_with(run: &mut Run, who: OwnerCommit, expected: &[(Id, i128)], slip
 /// state. Its note's id says in which block it was made, so it is put down
 /// as received by the call in that block; by the first of several. Only
 /// for display: a note spent before this wallet saw it stays out.
-pub fn credit(genesis: &bhram_core::GenesisHash, history: &mut [TxFact], paid: &[(Id, u64)]) {
-    if paid.is_empty() { return; }
+pub fn credit(genesis: &bhram_core::GenesisHash, history: &mut [TxFact], paid: &[(Id, u64)]) -> Vec<Id> {
+    let mut found = Vec::new();
+    if paid.is_empty() { return found; }
     let mut last = 0;
     for t in history.iter_mut().rev().filter(|t| t.kind == CALLED).take(MAX_CREDITED) {
         if t.height == last { continue; }
         last = t.height;
         for n in 1..=MAX_PAID_IN_BLOCK {
             let id = Id(bhram_core::hash::tagged_hash("module-note", &[&genesis.0, &[bhram_ledger::ModuleId::Programs as u8], &t.height.to_le_bytes(), &n.to_le_bytes()]));
-            if let Some((_, v)) = paid.iter().find(|p| p.0 == id) { t.received = t.received.saturating_add(*v); }
+            if let Some((_, v)) = paid.iter().find(|p| p.0 == id) { t.received = t.received.saturating_add(*v); found.push(id); }
         }
     }
+    found
 }
 /// Kind of a transaction that starts or calls a contract.
 pub const CALLED: &str = "program_called";
