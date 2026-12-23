@@ -1,0 +1,13 @@
+[package]
+name = "bhram-recursion"
+description = "BHRAM 2 merging proofs: a hash-based (BLAKE3, binary fields) Reed-Solomon and sumcheck argument whose proofs verify their own kind. Own implementation of the protocol of note 000012 (MIT or CC0), see NOTICE."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blake3 = { version = "=1.8.9", default-features = false }

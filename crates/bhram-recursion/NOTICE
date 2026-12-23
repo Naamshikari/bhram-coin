@@ -1,0 +1,8 @@
+The protocol implemented here (fields, basis, levels, fold, shapes and their parameters) is specified in
+note 000012, "Exploring post-quantum cryptography through Zcash", by Claude, published under MIT or CC0:
+notes/recursion/self-verifying-proof-format.md and notes/short-proofs/self-verifying-proof-coding.md.
+No code of that note's prototype is copied here. The prototype was used only as a test oracle (registry
+keys, sizes, timings) in docs/FOLD-CHOICE.md and docs/FOLD-STAGE1.md.
+
+The additive FFT follows Lin, Chung and Han, "Novel polynomial basis and its application to Reed-Solomon
+erasure codes" (arXiv 1404.3458), in the Cantor basis.
