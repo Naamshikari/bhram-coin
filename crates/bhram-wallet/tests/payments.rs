@@ -547,9 +547,9 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-type Disk = (BTreeMap<Slot, Vec<u8>>, String);
+type Saved = (BTreeMap<Slot, Vec<u8>>, String);
 fn start_file() -> (BTreeMap<Slot, Vec<u8>>, String) {
-    thread_local!(static ONE: RefCell<Option<Disk>> = const { RefCell::new(None) });
+    thread_local!(static ONE: RefCell<Option<Saved>> = const { RefCell::new(None) });
     ONE.with(|o| o.borrow_mut().get_or_insert_with(|| {
         let w = World::new();
         let (_, f, me) = fresh(&w, &[]);
