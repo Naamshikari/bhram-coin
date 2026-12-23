@@ -1,34 +1,70 @@
-//! A count: opened votes of one epoch for one payment. The payee keeps
-//! it (P4), a block books it (S2), a member builds on it (M5).
+//! A count: votes of one epoch, opened for one or many payments. The
+//! payee keeps it (P4), a block books it (S2), a member builds on it
+//! (M5).
 
 use crate::records::{Records, Refusal, Rule};
 use crate::types::{Epoch, PaymentId, Slip, MAX_MEMBERS};
-use crate::vote::{leaves_out, Cover, Fork, SignedVote, VoteMsg};
-use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
-use bhram_core::encoding::{put_list, put_option};
+use crate::vote::{leaves_out, Cover, Fork, Opening, SignedVote, VoteMsg};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    vec::Vec,
+};
+use bhram_core::encoding::{put_length, put_list, put_option};
 use bhram_core::{CoreError, Decode, Encode, OwnerCommit, PublicKeys, Reader};
 
-/// As it travels. Nothing in it is checked yet.
+/// Payments in one count.
+pub const MAX_COUNTED: usize = 4_096;
+
+/// As it travels. Nothing in it is checked yet. The votes stand in it
+/// once, whatever the number of payments.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Count {
-    pub payment: PaymentId,
     pub epoch: Epoch,
-    pub covers: Vec<Cover>,
+    pub votes: Vec<SignedVote>,
+    pub payments: Vec<Counted>,
+}
+/// One payment, and where some of the votes have it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Counted {
+    pub payment: PaymentId,
+    /// By number of the vote, ascending.
+    pub openings: Vec<(u32, Opening)>,
 }
 impl Encode for Count {
     fn encode(&self, out: &mut Vec<u8>) {
-        self.payment.encode(out);
         self.epoch.encode(out);
-        put_list(out, &self.covers);
+        put_list(out, &self.votes);
+        put_length(out, self.payments.len());
+        for p in &self.payments {
+            p.payment.encode(out);
+            put_length(out, p.openings.len());
+            for (at, o) in &p.openings {
+                at.encode(out);
+                o.encode(out);
+            }
+        }
     }
 }
 impl Decode for Count {
-    const MAX_BYTES: usize = 44 + 2 * MAX_MEMBERS * Cover::MAX_BYTES;
+    /// The reader of the message sets the real limit; in memory it is
+    /// never more than what is there.
+    const MAX_BYTES: usize = 64 * 1024 * 1024;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
+        let (epoch, votes) = (r.u64()?, r.list(2 * MAX_MEMBERS, "votes")?);
+        let mut payments = Vec::new();
+        for _ in 0..r.length(MAX_COUNTED, "counted payments")? {
+            let payment = Decode::decode(r)?;
+            let mut openings = Vec::new();
+            for _ in 0..r.length(2 * MAX_MEMBERS, "openings")? {
+                openings.push((r.u32()?, Decode::decode(r)?));
+            }
+            payments.push(Counted { payment, openings });
+        }
         Ok(Self {
-            payment: Decode::decode(r)?,
-            epoch: r.u64()?,
-            covers: r.list(2 * MAX_MEMBERS, "opened votes")?,
+            epoch,
+            votes,
+            payments,
         })
     }
 }
@@ -55,64 +91,75 @@ impl Opened {
 }
 
 impl Count {
-    /// Checks every signature and path. `slip` is the payment, checked
-    /// by the rules. `keys` finds the public keys of a vote key; a vote
-    /// of an unknown key is an error, not skipped. Votes that could
-    /// never be enough are refused before the first signature.
+    /// Checks every path and every signature. `slip` finds a payment,
+    /// checked by the rules; `keys` the public keys of a vote key. What
+    /// is unknown is an error, not skipped. Votes that could never be
+    /// enough are refused before the first signature.
     pub fn open<'k>(
         &self,
-        slip: &Arc<Slip>,
+        slip: impl Fn(&PaymentId) -> Option<Arc<Slip>>,
         records: &Records,
         keys: impl Fn(&OwnerCommit) -> Option<&'k PublicKeys>,
-    ) -> bhram_core::Result<Opened> {
+    ) -> bhram_core::Result<Vec<Opened>> {
+        self.open_with(slip, records, |v| {
+            let keys = keys(&v.vote.member).ok_or(CoreError::BadPublicKey)?;
+            v.check(records.network(), keys)
+        })
+    }
+    pub(crate) fn open_with(
+        &self,
+        slip: impl Fn(&PaymentId) -> Option<Arc<Slip>>,
+        records: &Records,
+        check: impl Fn(&SignedVote) -> bhram_core::Result<()>,
+    ) -> bhram_core::Result<Vec<Opened>> {
         let list = records
             .list(self.epoch)
             .ok_or(CoreError::Rule("no such epoch"))?;
-        let mut voters = BTreeSet::new();
-        for c in &self.covers {
-            let member = c.signed.vote.member;
-            if !records.may_vote(self.epoch, &member) || !voters.insert(member) {
-                return Err(CoreError::Rule("a vote without a seat, or twice"));
-            }
-        }
-        if !list.is_quorum(list.weigh(&voters)) {
-            return Err(CoreError::Rule("not enough votes"));
-        }
-        self.open_with(slip, |c| {
-            let member = &c.signed.vote.member;
-            let keys = keys(member).ok_or(CoreError::BadPublicKey)?;
-            c.signed.check(records.network(), keys)
-        })
-    }
-    /// Everything but the signatures, which `check` looks at.
-    pub(crate) fn open_with(
-        &self,
-        slip: &Arc<Slip>,
-        check: impl Fn(&Cover) -> bhram_core::Result<()>,
-    ) -> bhram_core::Result<Opened> {
-        if self.payment != slip.id() {
-            return Err(CoreError::Rule("count of another payment"));
-        }
         let mut seen = BTreeSet::new();
-        let mut votes = Vec::new();
-        for c in &self.covers {
-            let v = &c.signed.vote;
+        for v in &self.votes {
+            let v = &v.vote;
             if v.epoch != self.epoch {
                 return Err(CoreError::Rule("votes of different epochs"));
             }
-            if !seen.insert(v.member) {
-                return Err(CoreError::Rule("one member counted twice"));
+            if !records.may_vote(v.epoch, &v.member) || !seen.insert(v.member) {
+                return Err(CoreError::Rule("a vote without a seat, or twice"));
             }
-            // The cheap half first.
-            c.check_paths(&self.payment)?;
-            check(c)?;
-            votes.push((v.member, v.time));
         }
-        Ok(Opened {
-            slip: slip.clone(),
-            epoch: self.epoch,
-            votes,
-        })
+        let votes: BTreeMap<u32, &SignedVote> = (0u32..).zip(&self.votes).collect();
+        let mut opened = Vec::new();
+        let mut used = BTreeSet::new();
+        for p in &self.payments {
+            let slip = slip(&p.payment)
+                .filter(|s| s.id() == p.payment)
+                .ok_or(CoreError::Rule("unknown payment"))?;
+            let mut last = None;
+            let mut voters = Vec::new();
+            for (at, o) in &p.openings {
+                if last.is_some_and(|l| l >= *at) {
+                    return Err(CoreError::Rule("one member counted twice"));
+                }
+                last = Some(*at);
+                let v = votes.get(at).ok_or(CoreError::Rule("no such vote"))?;
+                o.check(&v.vote, &p.payment)?;
+                used.insert(*at);
+                voters.push((v.vote.member, v.vote.time));
+            }
+            if !list.is_quorum(list.weigh(voters.iter().map(|(m, _)| m))) {
+                return Err(CoreError::Rule("not enough votes"));
+            }
+            opened.push(Opened {
+                slip,
+                epoch: self.epoch,
+                votes: voters,
+            });
+        }
+        if used.len() != self.votes.len() {
+            return Err(CoreError::Rule("a vote for nothing"));
+        }
+        for v in &self.votes {
+            check(v)?;
+        }
+        Ok(opened)
     }
 }
 
@@ -161,6 +208,7 @@ pub enum Evidence {
     LeftOut {
         payment: PaymentId,
         echo: Cover,
+        /// Whole, not as changes.
         report: VoteMsg,
         fork: Option<Fork>,
     },
@@ -249,7 +297,7 @@ impl Evidence {
                     return Err(NO);
                 }
                 for (id, c) in [first, second] {
-                    c.check_paths(id)?;
+                    c.opening.check(&c.signed.vote, id)?;
                     check(&c.signed)?;
                 }
                 Ok((a.member, b.epoch))
@@ -264,10 +312,10 @@ impl Evidence {
                 if a.member != b.member || a.epoch != b.epoch || !b.report {
                     return Err(NO);
                 }
-                echo.check_paths(payment)?;
+                echo.opening.check(a, payment)?;
                 check(&echo.signed)?;
-                let report = report.clone().verify_with(&check)?;
-                if !leaves_out(&report, payment, echo, fork) {
+                let report = report.clone().verify_with(None, &check)?;
+                if !leaves_out(&report, payment, &echo.opening, fork) {
                     return Err(NO);
                 }
                 Ok((a.member, a.epoch))

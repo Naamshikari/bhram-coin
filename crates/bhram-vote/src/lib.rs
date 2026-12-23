@@ -29,10 +29,12 @@ extern crate alloc;
 #[macro_use]
 extern crate std;
 
+pub mod bits;
 mod codec;
 pub mod count;
 pub mod counter;
 pub mod list;
+pub mod map;
 pub mod member;
 pub mod records;
 pub mod streams;

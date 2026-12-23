@@ -5,13 +5,11 @@
 //! ballots of a [`Step`] come out only against the word that its log
 //! entries are on disk (A3).
 
+use crate::bits::{place, split, Bits, Run};
 use crate::records::Records;
 use crate::streams::{StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
-use crate::vote::{
-    Head, Packet, SignedVote, TrueVote, Vote, VoteMsg, MAX_EXCEPTIONS, MAX_HEADS, MAX_PACKET,
-    MAX_STREAM,
-};
+use crate::vote::{Head, Packet, SignedVote, TrueVote, Vote, MAX_HEADS, MAX_PACKET, MAX_STREAM};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -25,9 +23,6 @@ pub const MAX_WAITING: usize = 65_536;
 /// And of these for one note. One note costs a fee, signatures on it
 /// cost nothing.
 pub const MAX_WAITING_PER_NOTE: usize = 4;
-/// The shared half of the exceptions is divided by at least so many
-/// streams.
-const FEW_STREAMS: usize = 16;
 
 /// What he has to remember. In order; replayed by [`Member::restore`].
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -105,7 +100,8 @@ impl Decode for LogEntry {
 pub struct Ballot {
     pub vote: Vote,
     pub heads: Vec<Head>,
-    pub exceptions: Vec<PaymentId>,
+    /// For each head.
+    pub bits: Vec<Bits>,
     /// His own packets since his last vote.
     pub packets: Vec<Arc<Packet>>,
     /// With a report: parents without a record. Their counts go into the
@@ -116,7 +112,9 @@ impl Encode for Ballot {
     fn encode(&self, out: &mut Vec<u8>) {
         self.vote.encode(out);
         put_list(out, &self.heads);
-        put_list(out, &self.exceptions);
+        for b in &self.bits {
+            put_list(out, &b.runs());
+        }
         put_length(out, self.packets.len());
         for p in &self.packets {
             p.encode(out);
@@ -128,25 +126,29 @@ impl Decode for Ballot {
     const MAX_BYTES: usize = usize::MAX;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let vote = Decode::decode(r)?;
-        let heads = r.list(MAX_HEADS, "stream heads")?;
-        let exceptions = r.list(MAX_EXCEPTIONS, "exceptions")?;
+        let heads: Vec<Head> = r.list(MAX_HEADS, "stream heads")?;
+        let mut bits = Vec::new();
+        for _ in &heads {
+            let runs: Vec<Run> = r.list(MAX_STREAM, "runs")?;
+            bits.push(Bits::default().turn(&runs, u32::MAX, MAX_STREAM)?);
+        }
         let packets: Vec<Packet> = r.list(MAX_STREAM, "packets")?;
         Ok(Self {
             vote,
             heads,
-            exceptions,
+            bits,
             packets: packets.into_iter().map(Arc::new).collect(),
             parents: r.list(usize::MAX, "parents")?,
         })
     }
 }
 impl Ballot {
-    pub fn sign(&self, network: &GenesisHash, key: &KeyPair) -> bhram_core::Result<VoteMsg> {
-        Ok(VoteMsg {
-            signed: SignedVote::sign(self.vote.clone(), network, key)?,
-            heads: self.heads.clone(),
-            exceptions: self.exceptions.clone(),
-        })
+    /// Send [`TrueVote::msg_since`] his last one, or [`TrueVote::msg`].
+    pub fn sign(&self, network: &GenesisHash, key: &KeyPair) -> bhram_core::Result<TrueVote> {
+        SignedVote::sign(self.vote.clone(), network, key).map(|s| self.with(s))
+    }
+    pub(crate) fn with(&self, signed: SignedVote) -> TrueVote {
+        TrueVote::own(signed, self.heads.clone(), self.bits.clone())
     }
 }
 
@@ -243,13 +245,13 @@ pub struct Member {
     streams_before: Streams,
     /// His newest report.
     report: Option<Arc<Ballot>>,
-    /// How many packets of each stream his votes cover.
-    heads: BTreeMap<OwnerCommit, usize>,
+    /// How many packets of each stream he has looked through, and what
+    /// he has not echoed of them.
+    seen: BTreeMap<OwnerCommit, (usize, Bits)>,
     /// The same as his last vote had it, and as his log has it.
     said: BTreeMap<OwnerCommit, usize>,
-    /// Exceptions: covered and not echoed, with the streams they are in.
-    open: BTreeMap<PaymentId, BTreeSet<OwnerCommit>>,
-    open_in: BTreeMap<OwnerCommit, usize>,
+    /// The same by payment: where each one stands that he has not echoed.
+    open: BTreeMap<PaymentId, Vec<(OwnerCommit, u32)>>,
     to_pack: Vec<PaymentId>,
     /// Payments he packed in this epoch.
     mine: BTreeSet<PaymentId>,
@@ -272,10 +274,9 @@ impl Member {
             streams: Streams::new(0),
             streams_before: Streams::new(0),
             report: None,
-            heads: BTreeMap::new(),
+            seen: BTreeMap::new(),
             said: BTreeMap::new(),
             open: BTreeMap::new(),
-            open_in: BTreeMap::new(),
             to_pack: Vec::new(),
             mine: BTreeSet::new(),
             finished: BTreeSet::new(),
@@ -317,15 +318,6 @@ impl Member {
         if disk == Disk::Restored {
             m.retire();
         }
-        // First back to where his votes were, whatever the shares of the
-        // streams are now.
-        for (packer, count) in m.said.clone() {
-            while m.heads.get(&packer).copied().unwrap_or(0) < count {
-                if !m.cover_one(&packer, |_, _| true) {
-                    break;
-                }
-            }
-        }
         // Echoed, and stopped before it was packed. Any member may pack
         // what he knows, so it does no harm if others have it too.
         let packed: BTreeSet<PaymentId> = m
@@ -338,7 +330,7 @@ impl Member {
             m.mine.insert(*id);
             m.to_pack.push(*id);
         }
-        m.cover_more(records);
+        m.look();
         if let Some(b) = m.report(records).cloned() {
             m.step.ballots.push(Ballot::clone(&b));
         }
@@ -400,10 +392,20 @@ impl Member {
                     let have = self.streams.packets(&h.packer).len();
                     usize::try_from(h.count).is_ok_and(|n| n > have)
                 }))
-            || (v.epoch == now && v.report);
+            || (v.epoch == now && v.report)
+            || (v.epoch == now && self.said_more(vote));
         if forgot {
             self.retire();
         }
+    }
+
+    /// Does this vote of his echo what his book does not have?
+    fn said_more(&self, vote: &TrueVote) -> bool {
+        self.open.values().flatten().any(|(packer, p)| {
+            let (n, i) = split(*p);
+            let count = vote.head(packer).map_or(0, |h| h.count);
+            usize::try_from(count).is_ok_and(|c| n < c) && vote.echoes(packer, n, i)
+        })
     }
 
     /// M1 to M7 for one slip. `parents_final`: he has the valid count of
@@ -539,9 +541,9 @@ impl Member {
             page.insert(*s, slip.id());
         }
         self.echoed.insert(slip.id(), slip.clone());
-        for packer in self.open.remove(&slip.id()).unwrap_or_default() {
-            if let Some(n) = self.open_in.get_mut(&packer) {
-                *n = n.saturating_sub(1);
+        for (packer, p) in self.open.remove(&slip.id()).unwrap_or_default() {
+            if let Some((_, bits)) = self.seen.get_mut(&packer) {
+                bits.set([p], |_| false);
             }
         }
     }
@@ -565,11 +567,6 @@ impl Member {
         let Some(head) = by.head(&packer) else {
             return Ok(Vec::new());
         };
-        // Whoever has stopped his own stream may not make it longer.
-        let known = self.streams.packets(&packer).len();
-        if known > self.heads.get(&packer).copied().unwrap_or(0) {
-            return Err(StreamError::Shape { packer });
-        }
         let new = self.streams.learn(by, head, packets)?;
         let mut missing = Vec::new();
         for p in new {
@@ -580,72 +577,29 @@ impl Member {
             );
             self.log(LogEntry::Packet(p));
         }
-        self.cover_more(records);
+        self.look();
         Ok(missing)
     }
-    /// Moves the heads on, as far as the exceptions allow. Half of the
-    /// room for exceptions is divided by all seats: this part nobody can
-    /// take away, so whoever packs payments that nobody may echo stops
-    /// his own stream and no other. The other half is divided by the
-    /// streams that exist, because owners who sign twice make exceptions
-    /// in the streams of honest packers too.
-    fn cover_more(&mut self, records: &Records) {
-        let Some(e) = self.epoch() else { return };
-        let seats = [Some(e), e.checked_sub(1)]
-            .into_iter()
-            .flatten()
-            .filter_map(|e| records.list(e))
-            .map(|l| l.members().len())
-            .fold(0usize, usize::saturating_add);
-        let half = MAX_EXCEPTIONS / 2;
-        let sure = half.checked_div(seats).unwrap_or(0);
-        let streams = self.streams.packers().count().max(FEW_STREAMS);
-        let more = half.checked_div(streams).unwrap_or(0);
-        let over = |n: usize| n.saturating_sub(sure);
-        let mut taken = self
-            .open_in
-            .values()
-            .fold(0usize, |a, n| a.saturating_add(over(*n)));
-        let packers: Vec<OwnerCommit> = self.streams.packers().copied().collect();
-        for packer in packers {
-            while self.cover_one(&packer, |now, sum| {
-                let with = taken.saturating_sub(over(now)).saturating_add(over(sum));
-                let fits = sum <= sure || (sum <= more && with <= half);
-                if fits {
-                    taken = with;
+    /// Looks through the packets that are new. Nothing is ever full: what
+    /// he cannot echo is a bit, and costs whoever packed it more than him.
+    fn look(&mut self) {
+        for packer in self.streams.packers() {
+            let (head, bits) = self.seen.entry(*packer).or_default();
+            let mut open = Vec::new();
+            for (n, p) in self.streams.packets(packer).iter().enumerate().skip(*head) {
+                for (i, id) in p.ids.iter().enumerate() {
+                    if self.echoed.contains_key(id) {
+                        continue;
+                    }
+                    if let Some(at) = place(n, i) {
+                        open.push(at);
+                        self.open.entry(*id).or_default().push((*packer, at));
+                    }
                 }
-                fits
-            }) {}
+            }
+            bits.set(open, |_| true);
+            *head = self.streams.packets(packer).len();
         }
-    }
-    /// One packet more in a stream, if there is one and `fits` agrees to
-    /// the number of its exceptions, before and after.
-    fn cover_one(
-        &mut self,
-        packer: &OwnerCommit,
-        mut fits: impl FnMut(usize, usize) -> bool,
-    ) -> bool {
-        let head = self.heads.get(packer).copied().unwrap_or(0);
-        let Some(p) = self.streams.packets(packer).get(head) else {
-            return false;
-        };
-        let open: Vec<PaymentId> = p
-            .ids
-            .iter()
-            .filter(|id| !self.echoed.contains_key(id))
-            .copied()
-            .collect();
-        let now = self.open_in.get(packer).copied().unwrap_or(0);
-        let sum = now.saturating_add(open.len());
-        if !fits(now, sum) {
-            return false;
-        }
-        self.open_in.insert(*packer, sum);
-        self.heads.insert(*packer, head.saturating_add(1));
-        for id in open {
-            self.open.entry(id).or_default().insert(*packer);
-        }
-        true
     }
     /// The node has seen a valid count of it: he does not pack it again
     /// in the next epoch.
@@ -679,35 +633,30 @@ impl Member {
             return false;
         }
         self.pack(epoch);
-        self.cover_more(records);
+        self.look();
         // The last guard: this vote may not take back an earlier one. It
         // can only happen with a damaged log, and then the key is not
         // safe any more.
-        let back = |(p, n): (&OwnerCommit, &usize)| self.heads.get(p).is_none_or(|h| h < n);
+        let back = |(p, n): (&OwnerCommit, &usize)| self.seen.get(p).is_none_or(|(h, _)| h < n);
         if self.said.iter().any(back) {
             self.retire();
             return false;
         }
-        let further: Vec<(OwnerCommit, usize)> = self
-            .heads
-            .iter()
-            .filter(|(p, n)| self.said.get(p).copied().unwrap_or(0) < **n)
-            .map(|(p, n)| (*p, *n))
-            .collect();
-        for (packer, n) in further {
-            self.said.insert(packer, n);
-            self.log(LogEntry::Said {
-                packer,
-                count: u32::try_from(n).unwrap_or(u32::MAX),
-            });
+        let mut heads = Vec::new();
+        let mut all_bits = Vec::new();
+        for (packer, (n, bits)) in self.seen.iter().filter(|(_, (n, _))| *n > 0) {
+            let Some(h) = self.streams.head(packer, *n, bits.root()) else {
+                continue;
+            };
+            if self.said.insert(*packer, *n) != Some(*n) {
+                self.step.write.push(LogEntry::Said {
+                    packer: *packer,
+                    count: h.count,
+                });
+            }
+            heads.push(h);
+            all_bits.push(bits.clone());
         }
-        let heads: Vec<Head> = self
-            .heads
-            .iter()
-            .filter(|(_, n)| **n > 0)
-            .filter_map(|(p, n)| self.streams.head(p, *n))
-            .collect();
-        let exceptions: Vec<PaymentId> = self.open.keys().copied().collect();
         let parents: BTreeSet<PaymentId> = if report {
             self.echoed
                 .values()
@@ -717,11 +666,11 @@ impl Member {
         } else {
             BTreeSet::new()
         };
-        let vote = Vote::new(epoch, self.key, now, report, &heads, &exceptions);
+        let vote = Vote::new(epoch, self.key, now, report, &heads);
         let ballot = Ballot {
             vote,
             heads,
-            exceptions,
+            bits: all_bits,
             packets: core::mem::take(&mut self.unsent),
             parents: parents.into_iter().collect(),
         };
@@ -808,10 +757,9 @@ impl Member {
         self.pages.retain(|e, _| e.saturating_add(1) >= epoch);
         self.streams_before = core::mem::replace(&mut self.streams, Streams::new(epoch));
         self.echoed.clear();
-        self.heads.clear();
+        self.seen.clear();
         self.said.clear();
         self.open.clear();
-        self.open_in.clear();
         self.to_pack.clear();
         self.mine.clear();
         self.finished.clear();
@@ -830,6 +778,5 @@ impl Member {
             // The answer stands in `waiting` again if it is no.
             let _ = self.try_echo(records, w);
         }
-        self.cover_more(records);
     }
 }

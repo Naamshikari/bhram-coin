@@ -93,7 +93,7 @@ pub enum Judged {
     Bad,
 }
 
-/// A report with the payments its heads and exceptions stand for. Made
+/// A report with the payments it echoes. Made
 /// by [`crate::streams::Streams::resolve`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Report {
@@ -141,12 +141,13 @@ pub struct Record {
     pub broken: Vec<(PaymentId, PaymentId)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct Quarrel {
     /// First record that shows it as it is.
     first: Epoch,
     /// Record and time where the week starts.
     start: Option<(Epoch, u64)>,
+    notes: Vec<NoteKey>,
 }
 impl Encode for Quarrel {
     fn encode(&self, out: &mut Vec<u8>) {
@@ -154,15 +155,21 @@ impl Encode for Quarrel {
         let (record, time) = self.start.unwrap_or_default();
         record.encode(out);
         time.encode(out);
+        put_list(out, &self.notes);
     }
 }
 impl Decode for Quarrel {
-    const MAX_BYTES: usize = 24;
+    const MAX_BYTES: usize = usize::MAX;
     fn decode(r: &mut Reader<'_>) -> bhram_core::Result<Self> {
         let (first, record, time) = (r.u64()?, r.u64()?, r.u64()?);
         // Record 0 starts no week.
         let start = (record > 0).then_some((record, time));
-        Ok(Self { first, start })
+        let notes = r.list(usize::MAX, "quarrel")?;
+        Ok(Self {
+            first,
+            start,
+            notes,
+        })
     }
 }
 
@@ -573,6 +580,13 @@ impl Records {
     pub fn waiting(&self) -> impl Iterator<Item = &Arc<Slip>> {
         self.waiting.values().map(|s| &s.0)
     }
+    /// Section 6: does the newest record show a quarrel that touches this
+    /// payment? Whoever was paid with it shows his count now (P4).
+    pub fn in_quarrel(&self, slip: &Slip) -> bool {
+        let spends = &slip.payment().spends;
+        let touched = |n: &NoteKey| spends.iter().any(|s| s.note == *n);
+        self.quarrels.values().flat_map(|q| &q.notes).any(touched)
+    }
     /// "Record `record` permits P", without the last epoch, which
     /// [`Records::judge`] looks at.
     pub fn permits(&self, record: Epoch, slip: &Slip) -> bool {
@@ -903,9 +917,10 @@ impl Records {
         let mut next = BTreeMap::new();
         let mut freed = BTreeSet::new();
         for (name, notes) in d.quarrels(e, bars) {
-            let mut q = self.quarrels.get(&name).copied().unwrap_or(Quarrel {
+            let mut q = self.quarrels.get(&name).cloned().unwrap_or(Quarrel {
                 first: e,
                 start: None,
+                notes: notes.iter().map(|(n, _)| *n).collect(),
             });
             if q.start.is_none() && e.saturating_sub(q.first) >= 2 {
                 q.start = Some((e, time));

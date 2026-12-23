@@ -1,11 +1,12 @@
 //! Adds up votes: for the payee, for whoever makes the record, and for
 //! a member who builds on a payment (M5). No member needs it to vote.
 
-use crate::count::{Count, Evidence};
+use crate::bits::split;
+use crate::count::{Count, Counted, Evidence};
 use crate::records::{Records, Refusal, Rule};
 use crate::streams::{StreamError, Streams};
 use crate::types::{Epoch, PaymentId, Slip, Spend};
-use crate::vote::{Head, Packet, TrueVote};
+use crate::vote::{Cover, Head, Opening, Packet, TrueVote};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -152,30 +153,40 @@ impl Counter {
                 vote.head(&old.packer)
                     .is_some_and(|h| page.streams.goes_on(old, h))
             });
-            let takes_back = vote
-                .exceptions()
-                .iter()
-                .any(|id| page.echoes.get(id).is_some_and(|e| e.has(b.index)));
+            // Below his old heads a bit may only go from 1 to 0.
+            let mut takes_back = false;
+            for old in b.vote.heads().iter().filter(|_| goes_on) {
+                let bits = (b.vote.bits_of(&old.packer), vote.bits_of(&old.packer));
+                let (Some(was), Some(is)) = bits else {
+                    continue;
+                };
+                let packets = page.streams.packets_of(old).unwrap_or(&[]);
+                for p in is.changed(was) {
+                    let (n, i) = split(p);
+                    let Some(packet) = packets.get(n) else {
+                        break;
+                    };
+                    takes_back |= is.has(p);
+                    // What he had not echoed and has now.
+                    new.extend(packet.ids.get(i));
+                }
+            }
             if !goes_on || takes_back {
                 return Err(AddError::Backwards {
                     before: b.vote.clone(),
                 });
             }
-            // What was an exception and is one no more.
-            new.extend(
-                b.vote
-                    .exceptions()
-                    .iter()
-                    .filter(|id| page.streams.covers(&vote, id)),
-            );
         }
         for h in vote.heads() {
             let old = before
                 .as_ref()
                 .and_then(|b| b.vote.head(&h.packer))
                 .map_or(0, |h| usize::try_from(h.count).unwrap_or(usize::MAX));
-            for p in page.streams.packets_of(h).unwrap_or(&[]).iter().skip(old) {
-                new.extend(p.ids.iter().filter(|id| !vote.excepts(id)));
+            let packets = page.streams.packets_of(h).unwrap_or(&[]);
+            for (n, p) in packets.iter().enumerate().skip(old) {
+                let ids = p.ids.iter().enumerate();
+                let ids = ids.filter(|(i, _)| vote.echoes(&h.packer, n, *i));
+                new.extend(ids.map(|(_, id)| *id));
             }
         }
 
@@ -225,40 +236,56 @@ impl Counter {
             before.is_some_and(|l| l.is_quorum(last)),
         )
     }
-    /// The votes as a proof for others, heaviest first and no more than
-    /// needed. For P4 it carries both quorums where they are there: it
-    /// then stays good for somebody without the last record.
-    pub fn count(&self, records: &Records, slip: &Slip, epoch: Epoch) -> Result<Count, Refusal> {
-        self.judge(records, slip, epoch)?;
-        let id = slip.id();
+    /// The votes as a proof for others, for all these payments at once,
+    /// heaviest votes first and no more than needed. It carries both
+    /// quorums where they are there: it then stays good for somebody
+    /// without the last record.
+    pub fn count(
+        &self,
+        records: &Records,
+        slips: &[Arc<Slip>],
+        epoch: Epoch,
+    ) -> Result<Count, Refusal> {
         let page = self.pages.get(&epoch).ok_or(Refusal::NoEpoch)?;
-        let echoes = page.echoes.get(&id).ok_or(Refusal::NoQuorum)?;
         let list = records.list(epoch).ok_or(Refusal::NoEpoch)?;
         let last = epoch.checked_sub(1).and_then(|e| records.list(e));
-        let both = last.filter(|l| l.is_quorum(echoes.weight.1));
-        let mut voters: Vec<&Voter> = page
-            .voters
-            .values()
-            .filter(|v| echoes.has(v.index))
-            .collect();
+        let mut voters: Vec<&Voter> = page.voters.values().collect();
         voters.sort_by_key(|v| core::cmp::Reverse(v.weight.0.saturating_add(v.weight.1)));
-        let (mut now, mut old) = (0u128, 0u128);
-        let mut covers = Vec::new();
-        for v in voters {
-            if list.is_quorum(now) && both.is_none_or(|l| l.is_quorum(old)) {
-                break;
+        let mut votes = Vec::new();
+        let mut number: BTreeMap<usize, u32> = BTreeMap::new();
+        let mut payments = Vec::new();
+        for slip in slips {
+            self.judge(records, slip, epoch)?;
+            let id = slip.id();
+            let echoes = page.echoes.get(&id).ok_or(Refusal::NoQuorum)?;
+            let both = last.filter(|l| l.is_quorum(echoes.weight.1));
+            let (mut now, mut old) = (0u128, 0u128);
+            let mut openings = Vec::new();
+            for v in voters.iter().filter(|v| echoes.has(v.index)) {
+                if list.is_quorum(now) && both.is_none_or(|l| l.is_quorum(old)) {
+                    break;
+                }
+                let Some(o) = page.streams.open(&v.vote, &id) else {
+                    continue;
+                };
+                now = now.saturating_add(v.weight.0);
+                old = old.saturating_add(v.weight.1);
+                let at = *number.entry(v.index).or_insert_with(|| {
+                    votes.push(v.vote.signed().clone());
+                    u32::try_from(votes.len().saturating_sub(1)).unwrap_or(u32::MAX)
+                });
+                openings.push((at, o));
             }
-            let Some(c) = page.streams.cover(&v.vote, &id) else {
-                continue;
-            };
-            now = now.saturating_add(v.weight.0);
-            old = old.saturating_add(v.weight.1);
-            covers.push(c);
+            openings.sort_by_key(|(at, _)| *at);
+            payments.push(Counted {
+                payment: id,
+                openings,
+            });
         }
         Ok(Count {
-            payment: id,
             epoch,
-            covers,
+            votes,
+            payments,
         })
     }
 
@@ -300,12 +327,19 @@ impl Counter {
             if let Some((payment, echo, fork)) = old.left_out(a, b) {
                 return Some(Evidence::LeftOut {
                     payment,
-                    echo,
-                    report: b.msg().clone(),
+                    echo: Cover {
+                        signed: a.signed().clone(),
+                        opening: echo,
+                    },
+                    report: b.msg(),
                     fork,
                 });
             }
         }
+        let cover = |v: &TrueVote, opening: Opening| Cover {
+            signed: v.signed().clone(),
+            opening,
+        };
         let mut notes: BTreeMap<Spend, Vec<&Arc<Slip>>> = BTreeMap::new();
         for s in slips {
             for n in &s.payment().spends {
@@ -314,17 +348,17 @@ impl Counter {
         }
         for group in notes.values().filter(|g| g.len() > 1) {
             for x in group {
-                let Some(first) = old.cover(a, &x.id()) else {
+                let Some(first) = old.open(a, &x.id()) else {
                     continue;
                 };
                 for y in group.iter().filter(|y| y.id() != x.id()) {
                     if e != f && (!records.knows(e) || records.permits(e, y)) {
                         continue;
                     }
-                    if let Some(second) = new.cover(b, &y.id()) {
+                    if let Some(second) = new.open(b, &y.id()) {
                         return Some(Evidence::Rivals {
-                            first: (x.id(), first),
-                            second: (y.id(), second),
+                            first: (x.id(), cover(a, first)),
+                            second: (y.id(), cover(b, second)),
                         });
                     }
                 }
