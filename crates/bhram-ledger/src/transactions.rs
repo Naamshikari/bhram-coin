@@ -818,7 +818,7 @@ mod tests {
         let claim = |micro| {
             let amount = Amount::from_micro(micro).unwrap();
             let p = Payload::Faucet { to: w.commit(), amount, nonce: 0 };
-            let mut t = Tx::new(l.genesis_hash, p, vec![], vec![], Amount::ZERO, 0);
+            let mut t = Tx::new(l.genesis_hash, p, vec![], vec![], Amount::ZERO, l.time_ms + 600_000);
             t.sign(&w).unwrap();
             t
         };

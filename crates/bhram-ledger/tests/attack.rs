@@ -22,6 +22,9 @@ fn budget(by: &KeyPair) -> Lock {
         spent: Amount::ZERO,
     })
 }
+fn end(c: &Chain) -> u64 {
+    c.ledger.time_ms() + 600_000
+}
 /// One note of `a` into `n` notes under `lock`, and the change.
 fn scatter(c: &Chain, a: &KeyPair, n: usize, lock: Option<Lock>, fee: u64) -> Tx {
     let note = c.ledger.notes_of(&a.commit())[0].clone();
@@ -31,7 +34,7 @@ fn scatter(c: &Chain, a: &KeyPair, n: usize, lock: Option<Lock>, fee: u64) -> Tx
     let value = amt(note.value.micro() - n as u64 - fee);
     outputs.push(TxOut { value, owner, lock: None });
     let inputs = vec![TxIn { note: note.id, unlock: Unlock::Key }];
-    let mut tx = Tx::new(c.net(), Payload::Transfer, inputs, outputs, amt(fee), 0);
+    let mut tx = Tx::new(c.net(), Payload::Transfer, inputs, outputs, amt(fee), end(c));
     tx.sign(a).unwrap();
     tx
 }
@@ -98,10 +101,11 @@ fn a_stranger_cannot_add_its_signature() {
     let owner = Lock::multi_key_owner(2, &members);
     let lock = Some(Lock::MultiKey { threshold: 2, members });
     let from = c.ledger.notes_of(&a.commit())[0].clone();
+    let (net, end) = (c.net(), end(&c));
     let one = |note, owner, lock, value| {
         let inputs = vec![TxIn { note, unlock: Unlock::Key }];
         let outputs = vec![TxOut { value: amt(value), owner, lock }];
-        Tx::new(c.net(), Payload::Transfer, inputs, outputs, amt(MIN_FEE_MICRO), 0)
+        Tx::new(net, Payload::Transfer, inputs, outputs, amt(MIN_FEE_MICRO), end)
     };
     let value = from.value.micro() - MIN_FEE_MICRO;
     let mut put = one(from.id, owner, lock, value);

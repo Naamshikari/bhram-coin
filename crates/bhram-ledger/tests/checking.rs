@@ -215,7 +215,7 @@ fn only_the_picked_proof_can_be_shown_and_once() {
     let edits: [fn(&mut Tx); 5] = [
         |t| t.proof = ModuleProof::Raw(vec![1; 256]),
         |t| t.proof = ModuleProof::None,
-        |t| t.valid_until = 99,
+        |t| t.valid_until_ms = 99,
         |t| {
             if let Payload::ShowProof { paper, .. } = &mut t.payload {
                 *paper += 1;
