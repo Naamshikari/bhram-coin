@@ -57,7 +57,30 @@ A circuit: witness of 2^m words z, z[0] = 1, z[1..=P] public; 2^c constraints `(
 5. Draw alpha, then mu. The linear claim: `a' + alpha b' + alpha^2 c' + sum_{i<=P} mu^(i+1) z[i]`, with z[0] read as 1 and the public words given.
 6. Section 4 from step 2 on, with terms `mu^(i+1) eq(bits of i)` and the deferred weights `Gamma = eq(rho,.)^T (A + alpha B + alpha^2 C)`, whose extension at pt the verifier computes from the matrices.
 
-## 6. Soundness
+## 6. Bit constraints in blocks (draft)
+
+The table is 2^b blocks of 256 words; word j of block u is word `256 u + j`. A *form* is a list of `(word j, shift s, mask m)`; its value on a block is the XOR of `shift(W[j], s) & m`, where shift is left by s for s >= 0 and right by -s otherwise. A *triple* gives three forms (A, B, C) for each constraint word j' < 256. Constraint `(i, j')`: bit i of A, AND bit i of B, equals bit i of C. Every block must satisfy it, and the all-zero block does.
+
+Points: `L_i(Z) = sigma_6(Z) / (Z + omega(i))` for i < 64 (1 at omega(i), 0 at the other first 64 points). For a word w, `L(Z)[w] = sum of L_i(Z) over the set bits i of w`. y = j' + 256 u has b + 8 bits.
+
+1. Draw r in F^(b+8).
+2. The prover sends `R_0..R_62`: the polynomial `P(Z) = sum_y eq(r, y) (L(Z)[A_y] L(Z)[B_y] + L(Z)[C_y])` divided by sigma_6, in monomials. Absorb `('q', R)`. Draw z; refuse if `sigma_6(z) = 0`. `claim = sigma_6(z) R(z)`.
+3. b + 8 cubic rounds (as section 5, label 'z') on `sum_y eq(r, y)(a_y b_y + c_y)` with `a_y = L(z)[A_y]` and so on; point y* in bit order.
+4. Send `(a', b', c')`; refuse unless `claim = eq(r, y*)(a' b' + c')`. Absorb `('o', ...)`. Draw alpha. `claim = alpha a' + alpha^2 b' + c'`.
+5. Split y* into its low 8 coordinates y_lo and high b coordinates y_hi. Define for each bit (i', j) of a block `N(i', j) = sum over forms` of the sides' coefficients (alpha, alpha^2, 1) times `eq(y_lo, j') L_i(z)`, for every term `(j, s, m)` of side A, B or C of row j' and every set bit i of m with `i' = i - s` in 0..64.
+6. Eight sum rounds (label 'j') on `sum_j sum_i N(i, j) S_i(j)`, `S_i(j) = sum_u eq(y_hi, u) bit_i(W[256 u + j])`; point l in bit order.
+7. Send `s_0..s_63` (absorb `('s', ...)`); refuse unless `claim = sum_i N~(i, l) s_i`.
+8. Draw two challenges v, v'. Put `v_n = v` for n < 32 and v' otherwise, and `^n` for raising to the power 2^n. The linear claim on the words: value `sum_n v_n^n sum_i x^i s_i^n`, terms `v_n^n eq(p_n)` for n < 64, where `p_n` is (l, y_hi) with every coordinate raised `^n` (l on the low 8 variables).
+
+## 7. One compression (draft)
+
+`crates/bhram-recursion/src/block.rs` builds the triple. Two 32-bit values share a word (lane 0 in bits 0..32). Words: 0..8 free; 8..12 chaining value (cv[2k], cv[2k+1]); 12..20 message; 20 counter; 21 (length, flags); 22..24 IV0..IV3; round r: 24 + 32 r .. 48 + 32 r majorities and carries in the order the G functions need them, then 8 words of the state; 248..256 the 64-byte output. Rows in that order: for a three-way sum x + y + m, the majority row `(x + m, y + m, v + m)` and then the carry row; for two-way, the carry row. Carry row of s + y with carries c: `A = ((s + c) & MAIN) + ends`, `B = ((y + c) & MAIN) + ends`, `C = (c + (c >> 1)) & MAIN`, with MAIN all bits but 31 and 63, and ends = `((c >> 1) & bit 31) + ((c << 63) & bit 63)`. Equality rows `(f + w, f + w, 0)`. 232 rows; rows 232..256 empty. The exact forms are listed in the vectors (section 10, to come).
+
+## 8. A whole circuit (draft)
+
+Commit the table; absorb root; section 5 steps 2 to 4 (the glue's zero check); draw alpha (glue); section 6; draw mu, then lambda. The linear claim: the glue's `a' + alpha b' + alpha^2 c'` plus lambda times the claim of section 6 plus `sum_{i<=P} mu^(i+1) z[i]`; terms likewise; deferred weights the glue's Gamma. Then section 4 from step 2.
+
+## 9. Soundness
 
 `crates/bhram-recursion/tools/bits.py` and `Shape::rounds()` compute the error of each round, by unique decoding (BCIKS20, Theorem 4.1), as in docs/FOLD-STAGE2.md.
 
@@ -67,4 +90,4 @@ Bit constraints for BLAKE3 blocks; the verifier as a circuit; accumulation of th
 
 ## Changes
 
-- 23 Dec 2026: first draft (sections 1 to 6).
+- 23 Dec 2026: first draft (sections 1 to 6); sections 6 to 8 on bits, one compression and the whole circuit.
