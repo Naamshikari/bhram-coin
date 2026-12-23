@@ -438,7 +438,7 @@ impl Node {
         let of = |m: &Mind| {
             let s = m.member.streams(epoch)?;
             let all = s.packets(&vote_key(packer, 0));
-            Some(all.iter().map(|p| p.ids.len() as u64).sum())
+            Some(all.iter().map(|p| p.ids.len() as u64).sum::<u64>())
         };
         let most: Option<u64> = self.minds.iter().filter_map(of).max();
         self.stream_most = self.stream_most.max(most.unwrap_or(0));
@@ -623,7 +623,7 @@ impl Node {
             self.vote_soon(cx);
         }
     }
-    /// Up to about 1,000 members: each one's own vote to the payee.
+    /// Each one's own vote to the payee.
     fn answer(&mut self, cx: &mut Cx<'_, Msg>) {
         if self.setup.plan.sampled {
             return;
