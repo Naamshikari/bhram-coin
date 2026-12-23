@@ -72,6 +72,8 @@ impl Play {
                     week_records: number(records) as u64,
                     life_epochs: 1,
                     max_life_epochs: 1 << 40,
+                    era_records: 1 << 40,
+                    ..Times::default()
                 });
             }
             ["member", m, bond] => self.seats.push((number(m), number(bond) as u64)),
@@ -90,6 +92,8 @@ impl Play {
                 let owners: Vec<OwnerCommit> = spends.iter().map(|_| key(0)).collect();
                 let last = number(last) as u64;
                 let payment = Payment {
+                    until: vec![0; spends.len()],
+                    proof_later: false,
                     rules: RULES,
                     last,
                     spends,
@@ -133,8 +137,8 @@ impl Play {
                 let vote = Arc::new(sim::unsigned(&ballot).unwrap());
                 let mut own = streams.resolve(vote).unwrap();
                 let want: BTreeSet<PaymentId> = numbers(ids).into_iter().map(pid).collect();
-                let same = own.echoed == want;
-                own.echoed = want;
+                let same = own.echoed().eq(want.iter());
+                own.echoed = want.into_iter().map(|id| (id, (0, key(m)))).collect();
                 self.reports.insert((e, m), own);
                 return same;
             }
@@ -195,7 +199,7 @@ impl Play {
                     state,
                 };
                 let r = self.records.as_ref().unwrap();
-                return r.mark(r.newest(), &note(number(n))) == Some(mark);
+                return r.mark(r.newest(), &note(number(n))).unwrap_or(NEW) == mark;
             }
             ["final", p, e, answer] => {
                 let c = self.count(number(p), number(e) as u64);

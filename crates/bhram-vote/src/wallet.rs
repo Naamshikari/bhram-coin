@@ -1,16 +1,44 @@
 //! The wallet's part: sign once (W1), show what you were paid (P4).
 
 use crate::records::Records;
-use crate::types::{Epoch, PaymentId, Slip, Spend};
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use crate::types::{Epoch, PaymentId, Slip, Spend, State};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    vec::Vec,
+};
 use bhram_core::encoding::put_bytes;
-use bhram_core::{CoreError, Decode, Encode, Reader};
+use bhram_core::{CoreError, Decode, Encode, OwnerCommit, Reader};
 
 /// Largest signed payment or count a purse keeps.
 pub const MAX_KEPT: usize = 64 * 1024 * 1024;
 
 /// Records after which a count is shown although nobody quarrels.
 const PATIENCE: u64 = 3;
+/// P4: members who store a payee's count, at least. He picks them
+/// himself, never on the word of the payer.
+pub const KEEPERS: u32 = 3;
+
+/// P4: does this count have to go into a block now?
+pub(crate) fn must_show(records: &Records, slip: &Slip, epoch: Epoch) -> bool {
+    records.in_quarrel(slip) || records.newest() >= epoch.saturating_add(PATIENCE)
+}
+fn note_gone(records: &Records, s: &Spend) -> bool {
+    let m = records.current(&s.note);
+    m.is_some_and(|m| m.version > s.version || matches!(m.state, State::Spent(_)))
+}
+fn note_names(records: &Records, s: &Spend, id: &PaymentId) -> bool {
+    let m = records.current(&s.note);
+    m.is_some_and(|m| m.version == s.version && m.names(id))
+}
+/// Is it settled? A note is spent or free again, or the last epoch is
+/// over and no record names the payment. (A final payment is named by the
+/// record of its epoch, Theorem 1.)
+pub(crate) fn is_over(records: &Records, slip: &Slip) -> bool {
+    let (id, p) = (slip.id(), slip.payment());
+    p.spends.iter().any(|s| note_gone(records, s))
+        || records.newest() >= p.last && !p.spends.iter().any(|s| note_names(records, s, &id))
+}
 
 /// What the wallet has to remember.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -21,6 +49,8 @@ pub enum PurseEntry {
     Paid {
         slip: Arc<Slip>,
         epoch: Epoch,
+        /// How many members are to keep it, see [`KEEPERS`].
+        keepers: u32,
         count: Vec<u8>,
     },
 }
@@ -40,10 +70,16 @@ impl Encode for PurseEntry {
                 slip.encode(out);
                 put_bytes(out, bytes);
             }
-            Self::Paid { slip, epoch, count } => {
+            Self::Paid {
+                slip,
+                epoch,
+                keepers,
+                count,
+            } => {
                 out.push(1);
                 slip.encode(out);
                 epoch.encode(out);
+                keepers.encode(out);
                 put_bytes(out, count);
             }
         }
@@ -62,6 +98,7 @@ impl Decode for PurseEntry {
             1 => Ok(Self::Paid {
                 slip,
                 epoch: r.u64()?,
+                keepers: r.u32()?,
                 count: r.bytes(MAX_KEPT, "kept bytes")?,
             }),
             _ => Err(CoreError::Invalid("purse entry")),
@@ -78,9 +115,8 @@ impl PurseStep {
         &self.0
     }
     /// Call it when [`PurseStep::write`] is on the disk. What to send to
-    /// two packers or to all members (W2). A count is only kept: send
-    /// the payment's id to several members, and the count when
-    /// [`Purse::to_show`] names it.
+    /// two packers or to all members (W2). A count goes to the
+    /// members who keep it, see [`Purse::to_keep`].
     pub fn written(self) -> Vec<u8> {
         self.0.bytes().clone()
     }
@@ -102,7 +138,9 @@ pub enum PurseError {
 pub struct Purse {
     signed: BTreeMap<Spend, PaymentId>,
     out: BTreeMap<PaymentId, (Arc<Slip>, Vec<u8>)>,
-    paid: BTreeMap<PaymentId, (Arc<Slip>, Epoch, Vec<u8>)>,
+    paid: BTreeMap<PaymentId, (Arc<Slip>, Epoch, u32, Vec<u8>)>,
+    /// Not in the log: after a restart he asks again.
+    keepers: BTreeMap<PaymentId, BTreeSet<OwnerCommit>>,
 }
 impl Purse {
     pub fn new() -> Self {
@@ -123,8 +161,13 @@ impl Purse {
                 }
                 self.out.insert(slip.id(), (slip.clone(), bytes.clone()));
             }
-            PurseEntry::Paid { slip, epoch, count } => {
-                let kept = (slip.clone(), *epoch, count.clone());
+            PurseEntry::Paid {
+                slip,
+                epoch,
+                keepers,
+                count,
+            } => {
+                let kept = (slip.clone(), *epoch, *keepers, count.clone());
                 self.paid.insert(slip.id(), kept);
             }
         }
@@ -162,16 +205,24 @@ impl Purse {
         self.signed.entry(spend).or_insert(by);
     }
     /// P4: he accepted this count ([`crate::count::payee_accepts`]).
+    /// `keepers`: how many members are to store it, by the amount and by
+    /// how long the payee may be away; never fewer than [`KEEPERS`].
     pub fn paid(
         &mut self,
         slip: Arc<Slip>,
         epoch: Epoch,
         count: Vec<u8>,
+        keepers: u32,
     ) -> Result<PurseStep, PurseError> {
         if count.len() > MAX_KEPT {
             return Err(PurseError::TooLarge);
         }
-        let e = PurseEntry::Paid { slip, epoch, count };
+        let e = PurseEntry::Paid {
+            slip,
+            epoch,
+            keepers: keepers.max(KEEPERS),
+            count,
+        };
         self.enter(&e);
         Ok(PurseStep(e))
     }
@@ -182,43 +233,47 @@ impl Purse {
     }
     /// P4: the counts that have to go into a block now. Ask with every
     /// record, after [`Purse::settle`]. Normally there is none, because
-    /// the members' reports are the count. **Whoever does not show them
-    /// within four days can lose the payment.**
+    /// the members' reports are the count. The keepers do the same for
+    /// him while he is offline.
     pub fn to_show<'a>(&'a self, records: &'a Records) -> impl Iterator<Item = &'a [u8]> {
         self.paid
             .values()
-            .filter(|(slip, epoch, _)| {
-                records.in_quarrel(slip) || records.newest() >= epoch.saturating_add(PATIENCE)
-            })
-            .map(|(_, _, b)| b.as_slice())
+            .filter(|(slip, epoch, ..)| must_show(records, slip, *epoch))
+            .map(|(.., b)| b.as_slice())
     }
-    /// With every record: forgets what is booked, and what can never
-    /// finish because the note is spent or free again. Returns it, for
-    /// the log and the screen.
+    /// A member says that he has stored the count (P4).
+    pub fn kept(&mut self, id: PaymentId, keeper: OwnerCommit) {
+        if self.paid.contains_key(&id) {
+            self.keepers.entry(id).or_default().insert(keeper);
+        }
+    }
+    /// P4: counts that too few members have stored, with
+    /// the members who have. Hand them to others directly after accepting;
+    /// before that the payee may not be offline for the week.
+    pub fn to_keep(&self) -> impl Iterator<Item = (PaymentId, &[u8], BTreeSet<OwnerCommit>)> {
+        self.paid.iter().filter_map(|(id, (_, _, want, bytes))| {
+            let have = self.keepers.get(id).cloned().unwrap_or_default();
+            u32::try_from(have.len())
+                .is_ok_and(|n| n < *want)
+                .then_some((*id, bytes.as_slice(), have))
+        })
+    }
+    /// With every record: forgets what is settled. Returns it, for the
+    /// log and the screen; notes that are not spent may pay again.
     pub fn settle(&mut self, records: &Records) -> Vec<PaymentId> {
-        let over = |slip: &Slip| {
-            slip.payment().spends.iter().any(|s| {
-                let m = records.current(&s.note);
-                m.version > s.version || matches!(m.state, crate::types::State::Spent(_))
-            })
-        };
         let gone: Vec<PaymentId> = self
             .out
             .values()
             .map(|(slip, _)| slip)
             .chain(self.paid.values().map(|(slip, ..)| slip))
-            .filter(|slip| over(slip))
+            .filter(|slip| is_over(records, slip))
             .map(|slip| slip.id())
             .collect();
-        self.out.retain(|_, (slip, _)| !over(slip));
-        self.paid.retain(|_, (slip, ..)| !over(slip));
-        // The signature stays known while its version lives: a payment
-        // that lost its other note was struck, and this note may pay
-        // again only when the record says nothing about it.
+        self.out.retain(|_, (slip, _)| !is_over(records, slip));
+        self.paid.retain(|_, (slip, ..)| !is_over(records, slip));
+        self.keepers.retain(|id, _| self.paid.contains_key(id));
         self.signed.retain(|s, by| {
-            let m = records.current(&s.note);
-            let open = m.version == s.version && !matches!(m.state, crate::types::State::Spent(_));
-            open && !(gone.contains(by) && m.state == crate::types::State::Nothing)
+            !note_gone(records, s) && (!gone.contains(by) || note_names(records, s, by))
         });
         gone
     }
