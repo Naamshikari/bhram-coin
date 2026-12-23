@@ -341,8 +341,9 @@ impl Ledger {
             let mut small: Vec<(u64, OwnerCommit)> = self
                 .validators
                 .iter()
-                
                 .filter(|(name, v)| self.usable(v) && v.bond > 0 && !due.contains_key(*name))
+                // Or a place would stay empty.
+                .filter(|(_, v)| self.may_sit(&self.key_due(v).commit()))
                 .map(|(name, v)| (v.bond, *name))
                 .collect();
             small.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));

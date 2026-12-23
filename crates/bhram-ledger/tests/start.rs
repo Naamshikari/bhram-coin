@@ -271,8 +271,9 @@ fn nobody_tops_up_and_the_chain_goes_on() {
     assert_eq!(minted(&c), before);
     assert_eq!(c.balance(&key(7, 0)), 30 * MICRO_PER_BHRAM);
 
-    // Two of those without a seat top up from what they earned: they are
-    // back, and two sevenths of the pool are paid again.
+    // Two of those without a seat top up from what they earned, and enter a
+    // new voting key, for a seat once lost is not had again with the old
+    // one: they are back, and two sevenths of the pool are paid again.
     let out: Vec<_> = all.iter().filter(|(_, v)| !c.seated(v)).take(2).collect();
     assert_eq!(out.len(), 2);
     let more: Vec<_> = out
@@ -283,7 +284,29 @@ fn nobody_tops_up_and_the_chain_goes_on() {
     for _ in 0..4 {
         day(&mut c);
     }
-    assert!(out.iter().all(|(_, v)| c.seated(v)));
+    assert!(!out.iter().any(|(_, v)| c.seated(v)));
+    let new: Vec<_> = (0..2u8).map(|i| key(8, i)).collect();
+    let turn: Vec<_> = out
+        .iter()
+        .zip(&new)
+        .map(|((w, v), k)| {
+            let p = Payload::RotateKey {
+                validator: v.commit(),
+                new_validator: k.commit(),
+                chain: c.chain_for(k),
+            };
+            c.act(w, p, &[], &[k])
+        })
+        .collect();
+    c.block(DAY_MS, &turn);
+    c.signers.extend(new.iter().cloned());
+    // Until their leader chains begin.
+    let mut days = 0;
+    while !new.iter().all(|k| c.seated(k)) {
+        day(&mut c);
+        days += 1;
+        assert!(days < 110, "no seat with a new key");
+    }
     let e = day(&mut c).epoch.unwrap();
     let part = emission::open_part(e.pool, 2);
     assert_eq!(e.issued, part - share(part, POOL_DUTY_BPS));

@@ -635,7 +635,7 @@ fn a_duty_question_does_not_exist_before_its_epoch() {
     d.blocks = c.blocks.clone();
     d.built.replace(c.built.borrow().clone());
     let r = d.push(b.unwrap());
-    assert_eq!(r.txs[0].returned, Some(Error::Duty("another epoch")));
+    assert_eq!(r.txs[0].returned, Some(Error::Duty("wrong epoch")));
     c.build(gap, &[]);
     let mut other = Vec::new();
     for extra in 0..6 {

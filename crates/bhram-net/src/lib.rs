@@ -73,8 +73,9 @@ const MAX_HANDSHAKES: usize = 64;
 /// Bytes of one peer's payments waiting for the node at any time.
 const PEER_BUDGET: usize = 5 * 1024 * 1024;
 /// The same for votes and blocks, apart, so that neither holds up the
-/// other. One block with the body of its record needs all of it.
-const CONSENSUS_BUDGET: usize = MAX_CONSENSUS;
+/// other. The room beside the largest message is for the votes that wait
+/// before it, or it could not come in until the last of them is read.
+const CONSENSUS_BUDGET: usize = MAX_CONSENSUS + PEER_BUDGET;
 const _: () = assert!(PEER_BUDGET >= MAX_TX);
 /// Smallest cost of a message, so tiny ones cannot flood the queues.
 const MIN_COST: usize = 64 * 1024;

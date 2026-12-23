@@ -626,10 +626,7 @@ impl Ledger {
         for (name, weight) in self.weights()? {
             let v = self.validators.get(&name).ok_or(Error::UnknownValidator)?;
             let key = self.key_due(v).commit();
-            let sits = now.members().iter().any(|m| m.vote_key == key);
-            // A key that had a seat and lost it never votes again: nobody
-            // can say what its owner still has on disk.
-            if sits || !self.records.key_was_used(&key) {
+            if self.may_sit(&key) {
                 seats.push(Seat {
                     bond: name,
                     vote_key: key,
@@ -642,6 +639,13 @@ impl Ledger {
             return Ok(now.as_ref().clone());
         }
         MemberList::new(seats).map_err(|_| Error::Block("member list"))
+    }
+
+    /// A key that had a seat and lost it never votes again: nobody can say
+    /// what its owner still has on disk.
+    pub(crate) fn may_sit(&self, key: &OwnerCommit) -> bool {
+        let next = self.records.list(self.vote_epoch().saturating_add(1));
+        next.is_some_and(|l| l.has(key)) || !self.records.key_was_used(key)
     }
 
     /// Who votes on blocks: the member list of the present vote epoch.
