@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- launchd agent. Print one with your paths: bhram service launchd
+     Install: save as ~/Library/LaunchAgents/org.bhram.node.plist, then
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.bhram.node.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.bhram.node</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@BHRAM@</string>
+    <string>run</string>
+    <string>--dir</string>
+    <string>@DIR@</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ExitTimeOut</key><integer>60</integer>
+  <key>StandardErrorPath</key><string>@DIR@/node.log</string>
+</dict>
+</plist>

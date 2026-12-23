@@ -1,0 +1,24 @@
+[package]
+name = "bhram-verify2"
+description = "Second, independent verifier of BHRAM 2 private pool proofs, written from PRIVATE-SPEC.md only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Hashing only. Field, extension, Merkle, FRI and constraints are written
+# here, plainly, so that a reader can check them against the text.
+blake3 = { version = "=1.8.9", default-features = false }
+sha3 = { version = "=0.10.9", default-features = false }
+
+[dev-dependencies]
+serde_json = "=1.0.157"
+
+# proptest does not build for WASI; the answers example (dev-dependencies
+# only serde_json) is run there to show the same answers in wasm.
+[target.'cfg(not(target_os = "wasi"))'.dev-dependencies]
+proptest = "=1.12.0"

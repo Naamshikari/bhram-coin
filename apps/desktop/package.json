@@ -1,0 +1,26 @@
+{
+  "name": "bhram-desktop",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "BHRAM wallet and node for Windows, macOS and Linux.",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "node scripts/build.ts",
+    "preview": "node scripts/build.ts --mock --serve 4173",
+    "test": "node --test \"tests/*.test.ts\"",
+    "shots": "node scripts/shots.ts",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.63.0",
+    "typescript": "6.0.3"
+  }
+}

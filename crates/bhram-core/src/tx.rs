@@ -231,7 +231,8 @@ pub enum Payload {
     /// canary's signature names who is paid. See docs/KEYS.md.
     CanaryClaim(Box<CanaryClaim>),
     /// `validator`, signing alone, asks for the emergency lock from the
-    /// first block at or after `at_ms`. No notes, no fee.
+    /// first block at or after `at_ms`; 0 takes its vote back. No notes, no
+    /// fee.
     EmergencyVote {
         validator: OwnerCommit,
         at_ms: u64,

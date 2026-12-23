@@ -1,0 +1,123 @@
+language 1;
+
+// A book of debts that can cancel each other in a circle.
+//
+// A owes B, B owes C, C owes A: all three debts shrink by the smallest
+// of them and no money moves. Everyone owes less by exactly what they
+// are owed less, so nobody ends better or worse than before, in any
+// order and however often it is done.
+//
+// A debt exists only if both sides signed it. An invented one can only
+// be cancelled against debts of people who signed, or paid with the
+// inventor's own money: it creates nothing. Whether a debtor can pay is
+// for the creditor to judge before signing.
+contract Clearing {
+  struct Debt { from: Key, to: Key, left: Amount<BHRAM> }
+
+  state { next: Int }
+  map debts: Int => Debt;
+  holds { nothing: Coin<BHRAM> }
+
+  // The book itself never has money.
+  invariant value(nothing) == 0.0 BHRAM;
+
+  create() {
+    next = 0;
+    nothing = zero<BHRAM>();
+    keep;
+  }
+
+  action owe_to(from: Key, to: Key, n: Amount<BHRAM>)
+    needs signed(from) and signed(to)
+    needs from != to and n > 0.0 BHRAM
+  {
+    debts[next] = Debt(from: from, to: to, left: n);
+    next += 1;
+    keep;
+  }
+
+  // `circle` lists debts so that each is owed to the debtor of the
+  // next. Every party signs this very list. `most` limits the amount.
+  action clear(circle: List<Int, 8>, most: Amount<BHRAM>)
+    needs len(circle) >= 2 and most > 0.0 BHRAM
+  {
+    var n = most;
+    for i in 0..len(circle) max 8 {
+      for j in 0..i max 8 {
+        check circle[j] != circle[i], "a debt is listed twice";
+      }
+      let d = debts[circle[i]];
+      var k = i + 1;
+      if k == len(circle) { k = 0; }
+      check d.to == debts[circle[k]].from, "these debts do not form a circle";
+      check signed(d.from), "someone in the circle did not agree";
+      if d.left < n { n = d.left; }
+    }
+    for id in circle {
+      var e = debts[id];
+      e.left -= n;
+      if e.left == 0.0 BHRAM { remove(debts, id); } else { debts[id] = e; }
+    }
+    keep;
+  }
+
+  // Pay a debt, or part of it, with real money.
+  action settle_debt(id: Int, money: Coin<BHRAM>)
+    needs value(money) > 0.0 BHRAM and value(money) <= debts[id].left
+    ensures paid(old(debts[id].to)) == old(value(money))
+  {
+    var d = debts[id];
+    d.left -= value(money);
+    pay(money, d.to);
+    if d.left == 0.0 BHRAM { remove(debts, id); } else { debts[id] = d; }
+    keep;
+  }
+
+  action forgive(id: Int)
+    needs signed(debts[id].to)
+  {
+    remove(debts, id);
+    keep;
+  }
+}
+
+test "a circle of three shrinks by its smallest debt" {
+  let a = key("a");
+  let b = key("b");
+  let c = key("c");
+  create();
+  call owe_to(a, b, 5.0 BHRAM) by a, b;
+  call owe_to(b, c, 3.0 BHRAM) by b, c;
+  call owe_to(c, a, 4.0 BHRAM) by c, a;
+  fails call clear([0, 1, 2], 9.0 BHRAM) by a, b: "did not agree";
+  fails call clear([0, 2, 1], 9.0 BHRAM) by a, b, c: "circle";
+  fails call clear([0, 1], 9.0 BHRAM) by a, b, c: "circle";
+  call clear([0, 1, 2], 9.0 BHRAM) by a, b, c;
+  expect debts[0].left == 2.0 BHRAM;
+  expect not has(debts, 1);
+  expect debts[2].left == 1.0 BHRAM;
+}
+
+test "part of a circle, then the rest in money" {
+  let a = key("a");
+  let b = key("b");
+  create();
+  call owe_to(a, b, 5.0 BHRAM) by a, b;
+  call owe_to(b, a, 5.0 BHRAM) by a, b;
+  call clear([0, 1], 2.0 BHRAM) by a, b;
+  expect debts[0].left == 3.0 BHRAM;
+  fails call settle_debt(0, 3.1 BHRAM);
+  call settle_debt(0, 3.0 BHRAM);
+  expect paid(b) == 3.0 BHRAM;
+  expect not has(debts, 0);
+}
+
+test "a debt cannot be invented or counted twice" {
+  let a = key("a");
+  let b = key("b");
+  create();
+  fails call owe_to(a, b, 5.0 BHRAM) by b;
+  call owe_to(a, b, 5.0 BHRAM) by a, b;
+  call owe_to(b, a, 5.0 BHRAM) by a, b;
+  fails call clear([0, 1, 0, 1], 1.0 BHRAM) by a, b: "twice";
+}

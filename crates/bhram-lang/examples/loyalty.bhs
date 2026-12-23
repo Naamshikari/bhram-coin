@@ -1,0 +1,55 @@
+language 1;
+
+// A shop's own points. Only this contract can make them, never more than
+// the cap, and anyone can redeem them for the price of goods by giving
+// them back.
+contract Loyalty {
+  asset Points { decimals 2, cap 1_000_000.00 }
+
+  terms { shop: Key }
+  state { redeemed: Amount<Points> }
+  holds { right: MintRight<Points> }
+
+  create(shop: Key) {
+    redeemed = 0.00 Points;
+    keep;
+  }
+
+  action issue(n: Amount<Points>, to: Key)
+    needs signed(shop)
+    ensures supply(Points) == old(supply(Points)) + n
+    ensures paid(to) == n
+  {
+    pay(mint(right, n), to);
+    keep;
+  }
+
+  action redeem(points: Coin<Points>)
+    needs value(points) > 0.00 Points
+    ensures supply(Points) == old(supply(Points)) - old(value(points))
+  {
+    redeemed += value(points);
+    burn(points);
+    keep;
+  }
+}
+
+test "points are issued and redeemed" {
+  let shop1 = key("shop");
+  let ana = key("ana");
+  create(shop1);
+  call issue(10.50 Points, ana) by shop1;
+  expect paid(ana) == 10.50 Points;
+  expect supply(Points) == 10.50 Points;
+  call redeem(3.00 Points);
+  expect supply(Points) == 7.50 Points;
+  expect redeemed == 3.00 Points;
+}
+
+test "only the shop issues, and never above the cap" {
+  let shop1 = key("shop");
+  create(shop1);
+  fails call issue(1.00 Points, key("ana")) by key("ana");
+  call issue(1_000_000.00 Points, key("ana")) by shop1;
+  fails call issue(0.01 Points, key("ana")) by shop1: "cap";
+}

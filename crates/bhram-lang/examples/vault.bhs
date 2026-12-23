@@ -1,0 +1,55 @@
+language 1;
+use std.keys;
+
+// Money with several owners. A payment needs a fixed number of
+// different owners to sign the same transaction.
+contract Vault {
+  terms { owners: List<Key, 16>, needed: Int }
+  holds { money: Coin<BHRAM> }
+
+  create(owners: List<Key, 16>, needed: Int, money: Coin<BHRAM>)
+    needs needed >= 1 and needed <= len(owners)
+  {
+    // An owner listed twice would make `needed` impossible to reach.
+    for i in 0..len(owners) max 16 {
+      for j in 0..i max 16 {
+        check owners[i] != owners[j], "an owner is listed twice";
+      }
+    }
+    keep;
+  }
+
+  action deposit(more: Coin<BHRAM>) {
+    put(money, more);
+    keep;
+  }
+
+  action spend(amount1: Amount<BHRAM>, to: Key)
+    needs count_signed(owners) >= needed
+    ensures paid(to) == amount1
+    ensures value(money) == old(value(money)) - amount1
+  {
+    pay(take(money, amount1), to);
+    keep;
+  }
+}
+
+test "two of three" {
+  let a = key("a");
+  let b = key("b");
+  let c = key("c");
+  create([a, b, c], 2, 10.0 BHRAM);
+  fails call spend(1.0 BHRAM, a) by a;
+  fails call spend(1.0 BHRAM, a) by a, a;
+  fails call spend(1.0 BHRAM, a) by a, key("stranger");
+  call spend(4.0 BHRAM, key("shop")) by a, c;
+  expect value(money) == 6.0 BHRAM;
+  call deposit(1.0 BHRAM);
+  fails call spend(8.0 BHRAM, a) by a, b, c: "smaller";
+}
+
+test "impossible vaults are refused" {
+  fails create([key("a"), key("a")], 2, 1.0 BHRAM): "twice";
+  fails create([key("a")], 2, 1.0 BHRAM);
+  fails create([key("a")], 0, 1.0 BHRAM);
+}

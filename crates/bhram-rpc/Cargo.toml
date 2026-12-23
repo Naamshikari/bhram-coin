@@ -1,0 +1,30 @@
+[package]
+name = "bhram-rpc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "BHRAM node API: types, server, generated TypeScript"
+
+[lints]
+workspace = true
+
+[features]
+default = ["server"]
+# Off: only the types, for clients.
+server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:tokio", "dep:lru", "dep:tracing"]
+
+[dependencies]
+bhram-core = { path = "../bhram-core" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"], optional = true }
+lru = { version = "0.16", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt", "sync", "time"], optional = true }
+tower = { version = "0.5", features = ["limit", "load-shed"], optional = true }
+tower-http = { version = "0.7", features = ["cors", "limit", "set-header"], optional = true }
+tracing = { version = "0.1", optional = true }
+ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

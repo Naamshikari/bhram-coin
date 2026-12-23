@@ -1,0 +1,34 @@
+//! The BHRAM 2 private pool: money moves in and out in the open, and
+//! inside it nobody but the two sides sees who paid whom or how much.
+//!
+//! * [`circuit`]: what is proven. [`proof`]: how.
+//! * [`second`]: the second, independent verifier; every proof needs both.
+//! * [`state`]: what every node keeps, including the turnstile: the pool
+//!   can never pay out more than was paid in, even if a proof lied.
+//! * [`wallet`], [`keys`], [`sealed`]: the owner's side.
+//!
+//! See docs/PRIVATE-POOL.md for the choices, their strength and limits.
+//! This is a test network without value, and neither the circuit nor
+//! this code has had an outside review.
+#![forbid(unsafe_code)]
+
+pub mod body;
+pub mod circuit;
+pub mod error;
+pub mod hash;
+pub mod keys;
+#[cfg(feature = "ledger")]
+pub mod module;
+pub mod proof;
+pub mod sealed;
+pub mod second;
+pub mod state;
+pub mod trace;
+pub mod tree;
+pub mod wallet;
+
+pub use body::{Body, Compact, KINDS, SHIELD, TRANSFER, UNSHIELD};
+pub use error::PoolError;
+pub use second::{Dispute, DISPUTE};
+pub use keys::{PoolAddress, SpendingKey, ViewingKey};
+pub use wallet::{shield, PoolWallet, Terms};
