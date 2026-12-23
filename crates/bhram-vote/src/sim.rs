@@ -6,7 +6,7 @@ use crate::member::Ballot;
 use crate::records::Records;
 use crate::types::{PaymentId, Slip};
 use crate::vote::{SignedVote, TrueVote, VoteMsg};
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 use bhram_core::encoding::Decode;
 use bhram_core::HybridSig;
 
