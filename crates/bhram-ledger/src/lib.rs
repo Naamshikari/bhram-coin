@@ -30,6 +30,8 @@ mod table;
 mod transactions;
 pub mod validators;
 
+/// The code, seals and draws that [`duty`] and [`checking`] rest on.
+pub use bhram_pieces as pieces;
 pub use emergency::{Emergency, LockAsk, LockProof, LockRecord};
 pub use error::{Error, Result};
 pub use genesis::{Genesis, GenesisValidator, ZoneOrigin};

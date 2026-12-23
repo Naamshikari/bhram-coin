@@ -572,7 +572,7 @@ impl Ledger {
         Ok(())
     }
 
-    fn duty_key(&mut self, signers: &[OwnerCommit], id: &Hash32, key: OwnerCommit) -> Result<()> {
+    fn duty_key(&mut self, signers: &Signers, id: &Hash32, key: OwnerCommit) -> Result<()> {
         let mut s = self.own_stake(signers, id)?;
         s.duty = key;
         self.stakes.insert(*id, s);
@@ -581,9 +581,9 @@ impl Ledger {
 
     /// Free to send, so everything cheap comes before the signature: one
     /// answer an epoch for a stake, by its own key.
-    fn precheck_duty(&self, signers: &[OwnerCommit], id: &Hash32, epoch: u64) -> Result<Stake> {
+    fn precheck_duty(&self, signers: &Signers, id: &Hash32, epoch: u64) -> Result<Stake> {
         let s = self.stakes.get(id).ok_or(Error::UnknownRecord)?;
-        if s.duty.is_zero() || signers != [s.duty] {
+        if s.duty.is_zero() || !signers.has(&s.duty) {
             return Err(Error::NotOwner);
         }
         if epoch != self.epoch {

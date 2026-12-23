@@ -411,7 +411,7 @@ impl Chain {
         let answer = c.answer(|q| {
             let columns = self.columns(q.lane, &q.record);
             let (column, beside) = columns.column(q.column)?;
-            bhram_pieces::CellProof::build(column, &beside, q.cell).ok()
+            bhram_ledger::pieces::CellProof::build(column, &beside, q.cell).ok()
         }, claim)?;
         let p = Payload::DutyAnswer {
             stake,
