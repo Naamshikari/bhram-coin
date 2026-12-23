@@ -163,6 +163,7 @@ fn sizes_and_times_of_a_tap() {
         let record = w.arm(&mut p, COIN, (i % 2) as u32);
         let mut payee = bhram_selfname::wallet::Payee {
             key: who(1),
+            into: who(1).0,
             store: bhram_selfname::wallet::MemStore::default(),
             synced_ms: w.now,
             flags: vec![],
