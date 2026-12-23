@@ -1,0 +1,96 @@
+import VoteProof.Honest
+/-! Section 6 with clocks: the freeing of a quarrelled note never takes a note from somebody who was paid. -/
+
+namespace Vote
+variable {N : Net} {s : State N}
+
+theorem few_bad (a : A1 N) : ∀ e, 3 * wt (N.L e) N.bad ≤ total (N.L e) := fun e => Nat.le_of_lt (a e)
+
+theorem made_grows (i : Inv s) {j : Nat} : ∀ k, j ≤ k → k ≤ s.closed → s.made j ≤ s.made k := by
+  intro k h
+  induction h with
+  | refl => intro _; exact Nat.le_refl _
+  | step _ ih => intro hk; exact Nat.le_trans (ih (Nat.le_of_succ_le hk)) (i.madeGrows _ hk)
+
+/-- Lemma 2 of the paper (fresh votes): a count of epoch `e` is accepted at most a day and two clock errors after record `e`. -/
+theorem accepted_soon (a : A1 N) (i : Inv s) {p : N.Pay} {e t : Nat} (h : s.accepted p e t)
+    (h1 : 1 ≤ e) (h2 : e ≤ s.closed) : t ≤ s.made e + N.D + 2 * N.c := by
+  obtain ⟨_, V, u, hu, qV, hV⟩ := i.acc p e t h
+  obtain ⟨k, rfl⟩ : ∃ k, e = k + 1 := ⟨e - 1, by omega⟩
+  obtain ⟨inc, cont, tm, rl, _, _, _, hin, qi, _⟩ := i.chain.2 k h2
+  obtain ⟨m, v, im, nb⟩ := overlap (few_bad a (k + 1)) qV qi
+  obtain ⟨b, vb, hb⟩ := hV m v
+  obtain ⟨hr, hF⟩ := hin m im
+  have := (i.repCur _ _ _ _ _ nb hr).2.2.2.1 p b vb
+  obtain ⟨_, _⟩ := hu
+  obtain ⟨_, _⟩ := hb
+  omega
+
+/-- From the record after the first one that shows a quarrel until its freeing, more than `d` of true time goes by. -/
+def LongWeek (s : State N) (d : Nat) : Prop :=
+  ∀ h i Q held', i < s.closed → FreeOK s h i (s.clock (i + 1)) Q held' → s.made (h + 1) + d < s.made (i + 1)
+
+/-- With the week counted from the time in record `h + 2` or later, the clocks guarantee it. -/
+theorem long_week (a : A1 N) (i : Inv s) (hl : 2 ≤ N.lag) {d : Nat} (hd : d + 2 * N.c < N.W) : LongWeek s d := by
+  intro h k Q held' hk hf
+  obtain ⟨_, hlk, _, _, _, _, hw⟩ := hf
+  -- the time in record h + lag is not much earlier than record h + 1 was made: its reporters had record h + lag - 1
+  obtain ⟨g, hg⟩ : ∃ g, h + N.lag = g + 1 := ⟨h + N.lag - 1, by omega⟩
+  obtain ⟨inc, _, tm, rl, _, _, _, hin, qi, low, _⟩ := i.chain.2 g (by omega)
+  obtain ⟨m, ⟨im, le⟩, nb⟩ := half_honest (few_bad a (g + 1)) qi low
+  obtain ⟨_, n1, _, _, n2⟩ := i.repCur _ _ _ _ _ nb (hin m im).1
+  have n3 := (n2 g rfl).2
+  have n4 := made_grows i (j := h + 1) g (by omega) (by omega)
+  -- the time in the freeing record is not much later than that record was made
+  obtain ⟨inc', _, tm', rl', _, _, _, hin', qi', _, high, _⟩ := i.chain.2 k hk
+  obtain ⟨m', ⟨im', le'⟩, nb'⟩ := half_honest (few_bad a (k + 1)) qi' high
+  obtain ⟨_, n5, _⟩ := i.repCur _ _ _ _ _ nb' (hin' m' im').1
+  have n6 := (hin' m' im').2
+  rw [hg] at hw
+  obtain ⟨_, _⟩ := n1
+  obtain ⟨_, _⟩ := n5
+  omega
+
+/-- Theorem 3 of the paper. Whoever accepted a payment: no record ever frees one of its notes. -/
+theorem accepted_not_freed (a : A1 N) (r : Reach s) {d : Nat} (hw : LongWeek s d) (hd : N.S + N.D + 2 * N.c ≤ d)
+    {x : N.Pay} {e t : Nat} (hx : s.accepted x e t) :
+    ∀ j, j ≤ s.closed → ∀ n, N.uses x n → (s.rcd j).ver n ≤ N.ver x n := by
+  have i := inv r
+  have hc := i.chain
+  have hf : FinalIn s e x := (i.acc x e t hx).1
+  have he : 1 ≤ e := by obtain ⟨_, _, ⟨k, h, _⟩ | ⟨k, h, _⟩⟩ := hf <;> omega
+  intro j
+  induction j with
+  | zero => intro _ n _; rw [hc.1]; exact Nat.zero_le _
+  | succ k ih =>
+    intro hk n un
+    have ih := ih (by omega) n un
+    have hmade := hc.2 k hk
+    obtain ⟨inc, cont, tm, rl, shown, Q, held', _, _, _, _, _, hduty, hsp, _, _, hv, hQs, hfree⟩ := hmade
+    by_cases q : Q n
+    · rcases hfree with h | ⟨h, hfr⟩
+      · exact absurd q (h n)
+      · have hhk := hfr.1
+        by_cases hle : e ≤ h + 1
+        · -- the count is old enough: he had time to show it
+          have nsp : ¬ (s.rcd (k + 1)).spent x := hQs x ⟨n, q, un⟩
+          rcases named hc (few_guilty a r) k (by omega) x e (by omega) hf with z | z | z
+          · exact absurd ((hsp x).2 (Or.inl z)) nsp
+          · have t1 := accepted_soon a i hx he (by omega)
+            have t2 := made_grows i (j := e) (h + 1) hle (by omega)
+            have t3 := hw h k Q held' hk hfr
+            have := hduty x e t hx (by omega) (by omega)
+            exact absurd ((hsp x).2 (Or.inr ⟨this, (good hc k (by omega)).held x z⟩)) nsp
+          · have := z n un; omega
+        · -- a count of a later epoch does not exist before the freeing
+          have key : ∀ j', h ≤ j' → j' ≤ s.closed → j' < e → Permits (s.rcd j') x → (s.rcd (k + 1)).ver n ≤ N.ver x n := by
+            intro j' h1 h2 h3 hp
+            by_cases h4 : j' ≤ k
+            · exact absurd hp (quarrel_not_permitted hfr q un h1 h4 h3 hf.1)
+            · rw [hp.1 n un]; exact ver_grows hc n j' (by omega) h2
+          rcases hf.2.2 with ⟨j', e1, e2, e3⟩ | ⟨j', e1, e2, e3, _⟩
+          · exact key j' (by omega) e2 (by omega) e3
+          · exact key j' (by omega) e2 (by omega) e3
+    · rw [(hv n).2 q]; exact ih
+
+end Vote

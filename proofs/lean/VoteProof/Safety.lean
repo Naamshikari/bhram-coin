@@ -203,6 +203,12 @@ theorem named (hc : Chain s) (hg : FewGuilty s) :
         · have : e = i + 1 := by omega
           subst this
           obtain ⟨hl, qx, hx⟩ := hx
+          have hch : Chance s i x := by
+            refine ⟨hl, ?_⟩
+            rcases hx with ⟨k, h, _, hp⟩ | ⟨k, h, _, hp, _⟩
+            · have : k = i := by omega
+              subst this; exact Or.inl hp
+            · exact Or.inr ⟨k, by omega, hp⟩
           have hm : Matches (s.rcd i) x := by
             rcases hx with ⟨k, h, _, hp⟩ | ⟨k, h, hk, hp, _⟩
             · have : k = i := by omega
@@ -212,7 +218,7 @@ theorem named (hc : Chain s) (hg : FewGuilty s) :
           obtain ⟨m, v, im, ng⟩ := overlap (hg (i + 1)) qx qi
           have hcm : cont m x := Classical.byContradiction fun h =>
             ng (Or.inr (Or.inr ⟨i + 1, cont m, tm m, rl m, x, (hin m im).1, v, h⟩))
-          have h1 : held' x := (hh' x).2 ⟨Or.inr ⟨m, im, hcm⟩, hm, hs, hno⟩
+          have h1 : held' x := (hh' x).2 ⟨Or.inr ⟨hch, m, im, hcm⟩, hm, hs, hno⟩
           refine key h1 (fun n qn un => ?_)
           rcases hf with hf | ⟨h, hf⟩
           · exact absurd qn (hf n)

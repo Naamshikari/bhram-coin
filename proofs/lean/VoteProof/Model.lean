@@ -66,8 +66,9 @@ structure State (N : Net) where
   clock : Nat → Nat                                       -- time written in a record (S4)
   accepted : N.Pay → Nat → Nat → Prop                     -- a payee took a count: payment, epoch, true time
 
-/-- The member signed a vote of epoch `e` that echoes `p`. -/
-def Voted (s : State N) (e : Nat) (m : N.Member) (p : N.Pay) : Prop := ∃ t, s.vote e m p t
+/-- The member signed that he echoes `p` in epoch `e`: in a vote or in his report, which is his last vote. -/
+def Voted (s : State N) (e : Nat) (m : N.Member) (p : N.Pay) : Prop :=
+  (∃ t, s.vote e m p t) ∨ ∃ c t r, s.report e m c t r ∧ c p
 
 /-- P1: a valid count. `V` are the members whose votes the payee holds, all of epoch `e`.
 First case C1, second case C3. (A payee may also refuse more than this; that only removes counts.) -/
@@ -94,6 +95,10 @@ def FreeOK (s : State N) (h k T : Nat) (Q : N.Note → Prop) (held' : N.Pay → 
   (∀ p, Touches Q p → (held' p ↔ (s.rcd k).held p)) ∧                         -- and nothing new now
   s.clock (h + N.lag) + N.W ≤ T                                               -- a week by the times in the records
 
+/-- S2: may a payment that stands in a report of epoch `k + 1` be held? Only if it could have a count from that epoch. -/
+def Chance (s : State N) (k : Nat) (p : N.Pay) : Prop :=
+  k + 1 ≤ N.last p ∧ (Permits (s.rcd k) p ∨ ∃ i, k = i + 1 ∧ Permits (s.rcd i) p)
+
 /-- S2, S3, S4: `r` with time `T`, made at true time `F`, is a correct record after record `k`.
 Which reports go in, which counts are shown and which quarrels are freed is chosen freely (by a crook, if he makes the block). -/
 def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
@@ -106,7 +111,7 @@ def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
     (∀ p, shown p → ∃ e, e ≤ k + 1 ∧ FinalIn s e p) ∧                          -- only real counts, of epochs up to this one
     (∀ p e a, s.accepted p e a → a + N.S < F → e ≤ k + 1 → shown p) ∧          -- A4 with P4: who was paid gets his count in, within the time S
     (∀ p, r.spent p ↔ (s.rcd k).spent p ∨ (shown p ∧ Matches (s.rcd k) p)) ∧
-    (∀ p, held' p ↔ ((s.rcd k).held p ∨ ∃ m, inc m ∧ cont m p) ∧ Matches (s.rcd k) p ∧ ¬ r.spent p ∧
+    (∀ p, held' p ↔ ((s.rcd k).held p ∨ (Chance s k p ∧ ∃ m, inc m ∧ cont m p)) ∧ Matches (s.rcd k) p ∧ ¬ r.spent p ∧
         ∀ q, r.spent q → ¬ Rival q p) ∧                                        -- S3: beaten payments are struck
     (∀ p, r.held p ↔ held' p ∧ ¬ Touches Q p) ∧
     (∀ n, (Q n → r.ver n = (s.rcd k).ver n + 1) ∧ (¬ Q n → r.ver n = (s.rcd k).ver n)) ∧
