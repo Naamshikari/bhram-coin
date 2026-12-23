@@ -9,7 +9,7 @@ const LOW: u64 = 0b1_1011;
 pub struct K(pub u64);
 
 /// Carry-less product of two words, as (low, high).
-fn clmul(a: u64, b: u64) -> (u64, u64) {
+pub(crate) fn clmul(a: u64, b: u64) -> (u64, u64) {
     let (mut lo, mut hi) = (0u64, 0u64);
     for i in 0..64 {
         if b >> i & 1 == 1 {
@@ -23,7 +23,7 @@ fn clmul(a: u64, b: u64) -> (u64, u64) {
 }
 
 /// Reduces hi * x^64 + lo.
-fn reduce(lo: u64, hi: u64) -> u64 {
+pub(crate) fn reduce(lo: u64, hi: u64) -> u64 {
     // hi * x^64 = hi * LOW, which has degree below 68; fold the 4 bits above 64 once more.
     let (l1, h1) = clmul(hi, LOW);
     let (l2, _) = clmul(h1, LOW);

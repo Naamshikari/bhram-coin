@@ -84,7 +84,7 @@ pub fn fft(f: &mut [K], base: u64) {
         for start in (0..n).step_by(2 * half) {
             let t = omega((base + start as u64) >> j);
             for i in start..start + half {
-                let g = f[i] + t * f[i + half];
+                let g = f[i] + crate::fast::mul(t, f[i + half]);
                 f[i] = g;
                 f[i + half] += g;
             }

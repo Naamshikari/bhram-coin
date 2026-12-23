@@ -7,6 +7,7 @@
 //!
 //! Nothing here is used by the pool yet.
 pub mod basis;
+pub mod fast;
 pub mod field;
 pub mod front;
 pub mod merkle;
