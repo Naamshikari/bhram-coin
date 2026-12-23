@@ -39,7 +39,7 @@ Stages 1 to 3 are one line of work and come first. 4 and 5 can run beside each o
 ## Stage 8: when a forged fold would make money
 FOLD-CHOICE.md is right: with the full A the fold carries the whole pool. So the switch needs all of these, and otherwise the first half simply stays:
 1. sized by the reviewed bound (270 kB form), reviewed outside;
-2. **a second belt:** besides the fold, each raw proof is read natively by a group of members drawn from the hash of the packet after it is certified, with both verifiers; three quarters of 40 must sign. If a third of all is crooked, a false proof passes this belt about once in ten million tries, *and* needs a forged fold as well. At 1,000 members it costs 4% of the present reading;
+2. **a second belt:** besides the fold, each raw proof is read natively by a group of members drawn by the beacon of the next record (so that nobody can try packets until the group suits him), with both verifiers; three quarters of 40 must sign. If a third of all is crooked, a false proof passes this belt about once in ten million tries, *and* needs a forged fold as well. At 1,000 members it costs 4% of the present reading;
 3. raw proofs kept until the final proof passed both verifiers natively; a disagreement stops the pool only;
 4. taking money out of the pool in blocks with the present ceiling: never more than went in, and a daily limit;
 5. records with layer and range, as FOLD-CHOICE 7.5 asks.
