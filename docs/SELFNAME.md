@@ -109,9 +109,9 @@ On the shared build server (2 processors, busy), release build. **No phone was m
 | | |
 |---|---|
 | Arming: memory | 602 MB, the private pool's size (559 MB) |
-| Arming: work | 4.1 s of processor time, 8,192 rows, 253 of 256 compressions used |
-| Proof | 197,758 bytes, 41 queries, rate 1/16; checking 7 ms |
-| Proven soundness | 101 bits (Johnson bound, 2025-2026 papers), 57 (unique decoding) |
+| Arming: work | 6.3 to 8.0 s of processor time with both checks (23 Dec, three runs; 6.7 to 7.2 s before the parameters of that day, so no difference that can be seen), 8,192 rows, 253 of 256 compressions used |
+| Proof | 210,235 bytes, 44 queries, rate 1/16, work of 20, 16 and 12 bits (197,022 bytes before, with 41 queries and 20, 12, 4); at most 217,876. Checking 9 to 13 ms by the first verifier |
+| Proven soundness | **101.2 bits by the bound of 2020** (BCIKS20, Theorem 8.3, best slack m = 5), the measure the private pool uses: batching 103.2, each folding 106.1, queries 101.9. By unique decoding alone 60. The parameters before had 95.1 by the bound of 2020, found by the author of the second verifier; the 101 claimed then rested on papers of 2025-2026 only |
 | Tap | 12,277 bytes; 5.9 ms to pay, 1.7 ms to check |
 | Linking, 1,000 pairs of notes | five simple distinguishers, best advantage 2.6% (noise 3.1%) |
 | Timing | the last bond to join made the note: 88% if armed at once, 12% after a random wait of up to a day |
@@ -119,7 +119,7 @@ On the shared build server (2 processors, busy), release build. **No phone was m
 
 Rejected shapes (measured): 64 pairs at rate 1/32: 1,200 MB; at rate 1/8: 303 MB but 247 KB. Linking against a real attacker is not measured, only these distinguishers.
 
-**Does it fit a phone?** By memory it asks no more than a private payment, so where that works this works, once per note, before leaving the internet. That is an expectation. The arming transaction is about 360 KB; for it the core's limits went up to 376 KiB for a module's proof and 400 KiB for a transaction.
+**Does it fit a phone?** By memory it asks no more than a private payment, so where that works this works, once per note, before leaving the internet. That is an expectation. The arming transaction is about 375 KB; for it the core's limits went up to 392 KiB for a module's proof and 416 KiB for a transaction.
 
 ## 9. Compared
 See docs/OFFLINE-COMPARED.md. The principle (a second spend reveals the spender) is Chaum, Fiat and Naor, 1988. The alternative that proves at the tap instead of before it (section 9 of version 1, "split") was not built or measured here.
@@ -147,6 +147,6 @@ The 32 bytes to be signed are `hardware::Subject::challenge()`. `Durable` is the
 **Where a node learns too much.** Asking a stranger's node for one bond's path just before arming tells it who arms. Use an own node, or load the whole tree. The path is not served by an API call of its own yet.
 
 ## 11. Two verifiers
-Every arming proof is checked by two programs, in the ledger and in the wallet that makes it (`second.rs`): Plonky3's verifier behind `proof.rs`, and `bhram_verify2::selfname`, written from [SELFNAME-SPEC.md](SELFNAME-SPEC.md) alone by someone who had seen neither the circuit nor this crate. They give the same answer, reason included, on all vectors and on 1,834 proofs with one changed byte.
+Every arming proof is checked by two programs, in the ledger and in the wallet that makes it (`second.rs`): Plonky3's verifier behind `proof.rs`, and `bhram_verify2::selfname`, written from [SELFNAME-SPEC.md](SELFNAME-SPEC.md) alone by someone who had seen neither the circuit nor this crate. They give the same answer, reason included, on all vectors and on 1,922 proofs with one changed byte (1,834 with the parameters before).
 
 If they ever differ, one is wrong. The arming is refused, and the node puts the proof on the chain by itself (kind 76, free, unsigned, valid only if they really differ). From that block on no note is armed, at every node alike, until a corrected version comes. Notes that are armed are claimed, paid and refunded as before, bonds leave as before, and the pool goes on. No coin could have been made in either case: the value of every note comes from the pool's bucket.

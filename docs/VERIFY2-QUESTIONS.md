@@ -189,6 +189,11 @@ against. Memory for hostile bytes is bounded (test `halves_memory`, all three ki
 
 ## Unclear places
 
+Settled on 23 Dec 2026: SELFNAME-SPEC.md now states each reading (S1: one notation
+for ranges at the top; S2: 1 and 4.1; S3: 4.4 F; S4: 7.5). The first program gives the
+same answers, reasons included, to all 1,834 changed bytes, and to the 1,922 of the
+present parameters.
+
 S1. Ranges are written three ways: "i in 0..77" in section 1 (77 values, end
 excluded), "i runs over 0..76" in 4.3 and "for i in 0..255" in 4.4 A.1 (end
 included), "i < 77" in 4.2. Read as 77 pairs and 256 range constraints, which the
@@ -240,3 +245,5 @@ the 106.4 / 107.2 / 102.0 of PRIVATE-POOL.md for kind 1 at m = 3, best m shown.
 - The self-naming proof is **under 100 bits by the 2020 bound** too: 96.4 at the best
   slack, all three terms below 98. SELFNAME.md's 101 rests on the 2025-2026 papers
   only, which PRIVATE-POOL.md set aside for the pool's claim of 100.
+  **Repaired on 23 Dec 2026:** 44 queries and work 20/16/12, 101.2 bits by the 2020
+  bound with all terms together. The table above describes the parameters before.
