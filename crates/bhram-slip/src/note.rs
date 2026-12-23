@@ -51,6 +51,30 @@ pub struct NoteKeys {
     blind: Zeroizing<[u8; 32]>,
 }
 
+/// `b`: one secret for all notes of an account. The proof shows that
+/// both spent notes have the same one, so a payment never mixes the
+/// notes of two accounts. It cannot spend anything. But whoever has it
+/// can tell which spent numbers belong to which tags of this account:
+/// it is guarded like a viewing key.
+pub fn blind(wallet: &[u8; 32]) -> [u8; 32] {
+    hash(wallet, &[b"note blind"])
+}
+
+/// `T = BK(K_tag, t || b)`.
+pub fn tag(number: &NoteNumber, blind: &[u8; 32]) -> NoteTag {
+    NoteTag(hash(&keys().tag, &[&number.0, blind]))
+}
+/// The tap commitment, `C = BK(K_tap, b || v || s)`: it ties the two
+/// halves of the proof to the same value and the same owner. `s` is
+/// fresh for every first half.
+pub fn tap(blind: &[u8; 32], value: u64, s: &[u8; 24]) -> [u8; 32] {
+    hash(&keys().tap, &[blind, &value.to_le_bytes(), s])
+}
+/// The public keys of [`tag`] and [`tap`], for the circuit.
+pub fn circuit_keys() -> (&'static [u8; 32], &'static [u8; 32]) {
+    (&keys().tag, &keys().tap)
+}
+
 impl NoteKeys {
     /// From the wallet's secret for this use and a salt: 16 fresh random
     /// bytes for every note, never a counter. The salt is handed out with
@@ -61,24 +85,18 @@ impl NoteKeys {
         let secret = Zeroizing::new(hash(wallet, &[b"note keys ", salt]));
         Self {
             tree: KeyTree::new(&secret),
-            blind: Zeroizing::new(hash(wallet, &[b"note blind", salt])),
+            blind: Zeroizing::new(blind(wallet)),
         }
     }
     pub fn number(&self) -> NoteNumber {
         NoteNumber(*self.tree.root())
     }
     pub fn tag(&self) -> NoteTag {
-        NoteTag(hash(&keys().tag, &[self.tree.root(), self.blind()]))
+        tag(&self.number(), &self.blind)
     }
-    /// Secret, a witness of the proof: it ties number and tag together.
+    /// Secret, a witness of the proof. See [`blind`].
     pub fn blind(&self) -> &[u8; 32] {
         &self.blind
-    }
-    /// The tap commitment of docs/TAP-PROOF.md for a note of this kind.
-    /// `b` is the note's own secret and stands where the spending key
-    /// stood; it is in the message, under a fixed public key.
-    pub fn tap(&self, value: u64, r: &[u8; 24]) -> [u8; 32] {
-        hash(&keys().tap, &[self.blind(), &value.to_le_bytes(), r])
     }
     /// Only [`crate::pen::Pen`] signs, because it remembers.
     pub(crate) fn sign(&self, version: u8, message: &[u8; 32]) -> Result<NoteSig> {
@@ -103,12 +121,11 @@ mod tests {
         let other = NoteKeys::derive(&[1; 32], &[3; 16]);
         assert_ne!(k.number(), other.number());
         assert_ne!(k.tag(), other.tag());
-        // The same number under another blind is another tag.
-        assert_ne!(
-            k.tag().0,
-            hash(&keys().tag, &[&k.number().0, other.blind()])
-        );
-        assert_ne!(k.tap(1, &[0; 24]), k.tap(2, &[0; 24]));
+        // One blind for the account, another for the next one.
+        assert_eq!(k.blind(), other.blind());
+        assert_ne!(blind(&[1; 32]), blind(&[2; 32]));
+        assert_ne!(k.tag(), tag(&k.number(), &[0; 32]));
+        assert_ne!(tap(k.blind(), 1, &[0; 24]), tap(k.blind(), 2, &[0; 24]));
         assert_ne!(
             commitment(&k.tag(), 1, &[0; 24]),
             commitment(&k.tag(), 2, &[0; 24])

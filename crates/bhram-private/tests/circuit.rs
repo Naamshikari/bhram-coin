@@ -298,6 +298,7 @@ fn a_note_has_one_nullifier() {
     tries.push(([0; 32], pos, s.tree));
     for (key, position, tree) in tries {
         let mut t = Trace {
+            width: col::WIDTH,
             values: trace(&s, &w),
             slot: 2,
         };
@@ -322,6 +323,7 @@ fn a_note_has_one_nullifier() {
     let mut block = hash::nullifier_block(&cm, pos, s.tree);
     block[63] = 1;
     let mut t = Trace {
+        width: col::WIDTH,
         values: trace(&s, &w),
         slot: 2,
     };
@@ -467,6 +469,7 @@ fn trace_computes_blake3() {
         for _ in 0..50 {
             let block: [u8; 64] = bytes(r);
             let mut t = Trace {
+                width: col::WIDTH,
                 values: F::zero_vec(ROWS * col::WIDTH),
                 slot: 0,
             };

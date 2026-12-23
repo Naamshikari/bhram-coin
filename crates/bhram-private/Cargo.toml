@@ -16,6 +16,7 @@ ledger = ["dep:bhram-ledger"]
 [dependencies]
 bhram-ledger = { path = "../bhram-ledger", default-features = false, optional = true }
 bhram-core = { path = "../bhram-core", default-features = false }
+bhram-slip = { path = "../bhram-slip" }
 # The second verifier. It shares no code with the first but BLAKE3.
 bhram-verify2 = { path = "../bhram-verify2" }
 # Proof system. All Plonky3 crates move together, exact version.

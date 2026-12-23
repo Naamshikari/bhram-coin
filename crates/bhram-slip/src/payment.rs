@@ -8,8 +8,9 @@ use bhram_core::error::Result;
 use bhram_core::hash::tagged_hash;
 
 digest_type!(
-    /// Hash of the whole public part. It is the context of both halves
-    /// of the proof, so neither can be moved to another payment.
+    /// Hash of the whole public part. The second half of the proof is
+    /// made for it. The first half is older than the payment; the id
+    /// covers everything the first half says.
     PaymentId
 );
 
@@ -40,11 +41,16 @@ impl Payment {
         PaymentId(hash(&keys().payment, &[&self.to_bytes()]))
     }
 
+    /// What the second half of the proof is made for.
+    pub fn context(&self) -> [u8; 32] {
+        tagged_hash("pool-context", &[&self.id().0])
+    }
+
     /// The statement of the proof, kind 2: root, tree, note numbers, new
     /// commitments, value in, value out, context. One text for the
     /// payee, the packer and the fold.
     pub fn statement(&self) -> [u8; STATEMENT_BYTES] {
-        let context = tagged_hash("pool-context", &[&self.id().0]);
+        let context = self.context();
         let mut out = [0; STATEMENT_BYTES];
         let mut rest = out.as_mut_slice();
         for part in [

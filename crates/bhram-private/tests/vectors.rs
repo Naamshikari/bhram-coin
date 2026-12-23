@@ -246,7 +246,7 @@ fn spoiled_proof(s: &Statement, t: RowMajorMatrix<F>) -> Vec<u8> {
     type Chal = SerializingChallenger32<BabyBear, HashChallenger<u8, Blake3, 32>>;
     let r = ChaCha20Rng::seed_from_u64;
     let tree = Tree::new(Leaf::new(Blake3 {}), Node::new(Blake3 {}), 0, r(1));
-    let fri = proof::fri_parameters(Fold::new(tree.clone()));
+    let fri = proof::fri_parameters(&proof::WHOLE, Fold::new(tree.clone()));
     let pcs = Pcs::new(Spoiled::default(), tree, fri, 5, r(2));
     let start = bhram_core::hash::tagged_hash("pool-proof-v1", &[]).to_vec();
     let config: StarkConfig<Pcs, Challenge, Chal> =
@@ -325,6 +325,7 @@ fn write_vectors() {
     let (mut sn, wn) = honest(81, [500, 0, 500, 0], 0, 0);
     let i = &wn.inputs[0];
     let mut t = Trace {
+        width: col::WIDTH,
         values: make(&wn, &sn),
         slot: 2,
     };

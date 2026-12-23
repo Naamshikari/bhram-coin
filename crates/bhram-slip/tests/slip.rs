@@ -1,7 +1,7 @@
 //! Slips, the pen, the payee and the packer.
 use bhram_core::encoding::{Decode, Encode};
 use bhram_core::error::{CoreError, Result};
-use bhram_slip::note::{commitment, VERSIONS};
+use bhram_slip::note::{commitment, tap, VERSIONS};
 use bhram_slip::packer::{Packed, Proofs};
 use bhram_slip::payment::{Asked, Outside};
 use bhram_slip::pen::{Book, Pen};
@@ -65,7 +65,7 @@ fn case() -> Case {
         tree: 0,
         root: [6; 32],
         spent: [notes[0].number(), notes[1].number()],
-        taps: [notes[0].tap(700, &[1; 24]), notes[1].tap(0, &[2; 24])],
+        taps: [(700, [1; 24]), (0, [2; 24])].map(|(v, s)| tap(notes[0].blind(), v, &s)),
         made: [[9; 32], commitment(&payee.tag(), 500, &offer.r)],
         sealed: [[7; 32], [8; 32]],
         fee: 10,

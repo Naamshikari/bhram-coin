@@ -27,10 +27,10 @@ fn sample() -> &'static (Statement, Witness, Proof) {
 
 #[test]
 fn proves_and_verifies_with_at_least_100_proven_bits() {
-    let (unique, johnson, conjectured) = proof::security();
+    let (unique, johnson, conjectured) = proof::security::<PoolAir>();
     println!("security bits: {unique} unique decoding, {johnson} Johnson (proven), {conjectured} conjectured");
     assert!(johnson >= 100);
-    let [batch, fold, query, sum] = proof::security_2020();
+    let [batch, fold, query, sum] = proof::security_2020(&proof::WHOLE);
     println!("by the bound of 2020: batching {batch:.1}, folding {fold:.1}, queries {query:.1}, together {sum:.1}");
     assert!(sum >= 100.0);
     let (s, w, _) = sample();
@@ -188,6 +188,7 @@ fn false_statements_get_no_proof() {
     let (cm, pos) = (w.inputs[0].commitment(), w.inputs[0].position | 1 << 31);
     let nk = w.inputs[0].nullifier_key;
     let mut t = Trace {
+        width: col::WIDTH,
         values: make(&w, &s),
         slot: 2,
     };

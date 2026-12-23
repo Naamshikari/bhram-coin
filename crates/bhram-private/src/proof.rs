@@ -7,6 +7,7 @@
 use crate::circuit::*;
 use crate::error::PoolError;
 use crate::trace::{self, Witness};
+use p3_air::{Air, BaseAir, DebugConstraintBuilder};
 use p3_baby_bear::BabyBear;
 use p3_blake3::Blake3;
 use p3_challenger::{HashChallenger, SerializingChallenger32};
@@ -18,7 +19,10 @@ use p3_fri::{FriParameters, HidingFriPcs};
 use p3_matrix::dense::RowMajorMatrix;
 use p3_merkle_tree::{MerkleTreeError, MerkleTreeHidingMmcs, PrunedProofError};
 use p3_symmetric::{CompressionFunctionFromHasher, SerializingHasher};
-use p3_uni_stark::{PcsError, StarkConfig, StarkGenericConfig, VerificationError};
+use p3_uni_stark::{
+    PcsError, QuotientAir, StarkConfig, StarkGenericConfig, VerificationError,
+    VerifierConstraintFolder,
+};
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 use zeroize::Zeroizing;
@@ -48,32 +52,69 @@ pub const FOLD_GRINDING: usize = 8;
 /// Trace rows plus the equal number of random rows.
 pub const LOG_DEGREE: usize = LOG_ROWS + 1;
 const RANDOM_CODEWORDS: usize = 5;
-/// Pieces of the quotient, folding rounds (by 8 each), and log2 of the
-/// length at which folding stops.
+/// Pieces of the quotient.
 const CHUNKS: usize = 8;
-const FOLDS: usize = 3;
-const LOG_FINAL: usize = 3;
 
 /// Hard limit, checked before anything is parsed. The largest proof of
 /// the right shape, with all queries far apart, is below 164,000 bytes.
 pub const MAX_PROOF_BYTES: usize = 170 * 1024;
 
-pub fn fri_parameters<M>(mmcs: M) -> FriParameters<M> {
+/// What differs between the circuits of the pool. Everything else, the
+/// rate, the salts and the work before the folds, is common to them.
+#[derive(Debug, Clone, Copy)]
+pub struct Params {
+    /// Starts the transcript, so no proof passes for one of another
+    /// circuit.
+    pub tag: &'static str,
+    pub log_rows: usize,
+    pub width: usize,
+    pub queries: usize,
+    pub query_grinding: usize,
+    /// Folding rounds by 8, and log2 of the length where they stop.
+    pub folds: usize,
+    pub log_final: usize,
+    pub max_bytes: usize,
+}
+
+/// The whole payment in one proof, version 1.
+pub const WHOLE: Params = Params {
+    tag: "pool-proof-v1",
+    log_rows: LOG_ROWS,
+    width: col::WIDTH,
+    queries: QUERIES,
+    query_grinding: QUERY_GRINDING,
+    folds: 3,
+    log_final: 3,
+    max_bytes: MAX_PROOF_BYTES,
+};
+
+/// What the library asks of a circuit to prove and to check it.
+pub trait Circuit:
+    Default
+    + QuotientAir<Config>
+    + for<'a> Air<VerifierConstraintFolder<'a, Config>>
+    + for<'a> Air<DebugConstraintBuilder<'a, F>>
+{
+    const PARAMS: Params;
+}
+impl Circuit for PoolAir {
+    const PARAMS: Params = WHOLE;
+}
+
+pub fn fri_parameters<M>(p: &Params, mmcs: M) -> FriParameters<M> {
     FriParameters {
         log_blowup: LOG_BLOWUP,
-        log_final_poly_len: LOG_FINAL,
+        log_final_poly_len: p.log_final,
         max_log_arity: 3,
-        num_queries: QUERIES,
+        num_queries: p.queries,
         batch_proof_of_work_bits: BATCH_GRINDING,
         commit_proof_of_work_bits: FOLD_GRINDING,
-        query_proof_of_work_bits: QUERY_GRINDING,
+        query_proof_of_work_bits: p.query_grinding,
         mmcs,
     }
 }
 
-/// Public for measuring other circuits with the same parameters.
-#[doc(hidden)]
-pub fn config(seed: [u8; 32]) -> Config {
+fn config(p: &Params, seed: [u8; 32]) -> Config {
     let mut rng = ChaCha20Rng::from_seed(seed);
     let hash = Blake3 {};
     let tree = TraceTree::new(
@@ -85,11 +126,11 @@ pub fn config(seed: [u8; 32]) -> Config {
     let pcs = Pcs::new(
         Radix2DitParallel::default(),
         tree.clone(),
-        fri_parameters(FoldTree::new(tree)),
+        fri_parameters(p, FoldTree::new(tree)),
         RANDOM_CODEWORDS,
         ChaCha20Rng::from_rng(&mut rng),
     );
-    let start = bhram_core::hash::tagged_hash("pool-proof-v1", &[]);
+    let start = bhram_core::hash::tagged_hash(p.tag, &[]);
     Config::new(pcs, Challenger::from_hasher(start.to_vec(), hash))
 }
 
@@ -118,18 +159,22 @@ pub fn prove(
         statement.value_in,
         statement.value_out,
     );
-    let mut h = blake3::Hasher::new_keyed(entropy);
-    h.update(b"BHRAM2 pool masks v1");
-    for v in &trace.values {
-        h.update(&p3_field::PrimeField32::as_canonical_u32(v).to_le_bytes());
-    }
-    h.update(&statement.context);
-    let seed = Zeroizing::new(*h.finalize().as_bytes());
+    let seed = mask_seed(entropy, &trace.values, &statement.context);
     let proof = prove_trace(statement, trace, *seed)?;
     // Never hand out a proof that others would refuse: a wrong witness is
     // reported here instead of as a rejected payment.
     crate::second::verify(statement, &proof)?;
     Ok(proof)
+}
+
+pub(crate) fn mask_seed(entropy: &[u8; 32], trace: &[F], context: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut h = blake3::Hasher::new_keyed(entropy);
+    h.update(b"BHRAM2 pool masks v1");
+    for v in trace {
+        h.update(&p3_field::PrimeField32::as_canonical_u32(v).to_le_bytes());
+    }
+    h.update(context);
+    Zeroizing::new(*h.finalize().as_bytes())
 }
 
 /// Prove whatever trace is given, right or wrong. The tests use it to
@@ -141,10 +186,20 @@ pub fn prove_trace(
     seed: [u8; 32],
 ) -> Result<Proof, PoolError> {
     let public = statement.to_field().ok_or(PoolError::ValueRange)?;
-    let proof = p3_uni_stark::prove(&config(seed), &PoolAir::default(), trace, &public)
+    prove_circuit::<PoolAir>(&public, trace, seed)
+}
+
+/// The same for any circuit of the pool.
+#[doc(hidden)]
+pub fn prove_circuit<A: Circuit>(
+    public: &[F],
+    trace: RowMajorMatrix<F>,
+    seed: [u8; 32],
+) -> Result<Proof, PoolError> {
+    let proof = p3_uni_stark::prove(&config(&A::PARAMS, seed), &A::default(), trace, public)
         .map_err(|_| PoolError::Prover)?;
     let bytes = postcard::to_allocvec(&proof).map_err(|_| PoolError::Prover)?;
-    if bytes.len() > MAX_PROOF_BYTES {
+    if bytes.len() > A::PARAMS.max_bytes {
         return Err(PoolError::Prover);
     }
     Ok(Proof(bytes))
@@ -190,6 +245,15 @@ pub fn explain(statement: &Statement, proof: &Proof) -> Result<(), Reason> {
         return Err(Reason::Size);
     }
     let public = statement.to_field().ok_or(Reason::ValueRange)?;
+    explain_circuit::<PoolAir>(&public, proof)
+}
+
+/// The same for any circuit of the pool.
+pub(crate) fn explain_circuit<A: Circuit>(public: &[F], proof: &Proof) -> Result<(), Reason> {
+    let params = A::PARAMS;
+    if proof.0.len() > params.max_bytes {
+        return Err(Reason::Size);
+    }
     let check = || -> Result<(), Reason> {
         let raw: RawProof = postcard::from_bytes(&proof.0).map_err(|_| Reason::Encoding)?;
         // One proof, one encoding.
@@ -210,19 +274,19 @@ pub fn explain(statement: &Statement, proof: &Proof) -> Result<(), Reason> {
             return Err(Reason::Shape);
         }
         // The height is the prover's claim. The selectors describe
-        // exactly 2^LOG_ROWS rows, so no other height means anything.
-        if raw.degree_bits != LOG_DEGREE {
+        // exactly 2^log_rows rows, so no other height means anything.
+        if raw.degree_bits != params.log_rows + 1 {
             return Err(Reason::Height);
         }
         // The library looks at the shape piece by piece between the other
         // checks. All of it first keeps the rules independent of that.
-        if !has_exact_shape(&raw) {
+        if !has_exact_shape(&params, &raw) {
             return Err(Reason::Shape);
         }
         // The verifier uses no randomness; the seed only fills the type.
-        let config = config([0; 32]);
+        let config = config(&params, [0; 32]);
         debug_assert_eq!(config.is_zk(), 1);
-        p3_uni_stark::verify(&config, &PoolAir::default(), &raw, &public).map_err(|e| reason(&e))
+        p3_uni_stark::verify(&config, &A::default(), &raw, public).map_err(|e| reason(&e))
     };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or(Err(Reason::Panic))
 }
@@ -230,49 +294,49 @@ pub fn explain(statement: &Statement, proof: &Proof) -> Result<(), Reason> {
 /// Every list has the one length the parameters allow. Only the number of
 /// hashes in the pruned trees depends on the challenges and is left to
 /// the library.
-fn has_exact_shape(p: &RawProof) -> bool {
+fn has_exact_shape(params: &Params, p: &RawProof) -> bool {
     /// Widths of the committed matrices, random codewords included, and
     /// the points each is opened at.
     const MASK: &[usize] = &[2 * RANDOM_CODEWORDS];
-    const TRACE: &[usize] = &[col::WIDTH + RANDOM_CODEWORDS];
     const QUOTIENT: &[usize] = &[2 * RANDOM_CODEWORDS; CHUNKS];
-    const TREES: [(&[usize], usize); 3] = [(MASK, 1), (TRACE, 2), (QUOTIENT, 1)];
     fn all<T>(list: &[T], len: usize, each: impl Fn(&T) -> bool) -> bool {
         list.len() == len && list.iter().all(each)
     }
+    let trace = [params.width + RANDOM_CODEWORDS];
+    let trees: [(&[usize], usize); 3] = [(MASK, 1), (&trace, 2), (QUOTIENT, 1)];
     let of = |len: usize| move |v: &Vec<Challenge>| v.len() == len;
     let salts = |s: &Vec<Vec<Vec<F>>>, matrices: usize| {
-        all(s, QUERIES, |q| all(q, matrices, |m| m.len() == 5))
+        all(s, params.queries, |q| all(q, matrices, |m| m.len() == 5))
     };
 
     let o = &p.opened_values;
     let (codewords, fri) = &p.opening_proof;
-    let widths = |tree: usize| TREES[tree].0;
+    let widths = |tree: usize| trees[tree].0;
     p.commitments.random.is_some()
-        && o.trace_local.len() == col::WIDTH
-        && o.trace_next.as_ref().is_some_and(of(col::WIDTH))
+        && o.trace_local.len() == params.width
+        && o.trace_next.as_ref().is_some_and(of(params.width))
         && o.preprocessed.is_none()
         && all(&o.quotient_chunks, CHUNKS, of(5))
         && o.random.as_ref().is_some_and(of(5))
-        && codewords.len() == TREES.len()
-        && codewords.iter().zip(TREES).all(|(tree, (widths, points))| {
+        && codewords.len() == trees.len()
+        && codewords.iter().zip(trees).all(|(tree, (widths, points))| {
             all(tree, widths.len(), |matrix| {
                 all(matrix, points, of(RANDOM_CODEWORDS))
             })
         })
-        && fri.commit_phase_commits.len() == FOLDS
-        && fri.commit_pow_witnesses.len() == FOLDS
-        && fri.input_openings.len() == TREES.len()
+        && fri.commit_phase_commits.len() == params.folds
+        && fri.commit_pow_witnesses.len() == params.folds
+        && fri.input_openings.len() == trees.len()
         && fri.input_openings.iter().enumerate().all(|(t, tree)| {
-            all(&tree.opened_values, QUERIES, |row| {
+            all(&tree.opened_values, params.queries, |row| {
                 row.len() == widths(t).len()
                     && row.iter().zip(widths(t)).all(|(m, w)| m.len() == *w)
             }) && salts(&tree.opening_proof.0, widths(t).len())
         })
-        && all(&fri.commit_phase_openings, FOLDS, |fold| {
-            all(&fold.sibling_values, QUERIES, of(7)) && salts(&fold.opening_proof.0, 1)
+        && all(&fri.commit_phase_openings, params.folds, |fold| {
+            all(&fold.sibling_values, params.queries, of(7)) && salts(&fold.opening_proof.0, 1)
         })
-        && fri.final_poly.len() == 1 << LOG_FINAL
+        && fri.final_poly.len() == 1 << params.log_final
         && p.ood_pow_witness == p3_field::PrimeCharacteristicRing::ZERO
 }
 
@@ -303,16 +367,16 @@ fn reason(e: &VerificationError<PcsError<Config>>) -> Reason {
 /// Proven bits of security (unique decoding, up to the Johnson bound),
 /// from the library's own calculator and the real circuit.
 #[doc(hidden)]
-pub fn security() -> (usize, usize, usize) {
+pub fn security<A: Circuit>() -> (usize, usize, usize) {
     use p3_air::symbolic::AirLayout;
-    use p3_air::BaseAir;
     use p3_uni_stark::{ConjecturedSecurity, OpeningShape, ProvenSecurity, StarkSecurityParams};
-    let air = PoolAir::default();
-    let fri = fri_parameters(());
-    let config = config([0; 32]);
+    let (p, air) = (A::PARAMS, A::default());
+    let log_degree = p.log_rows + 1;
+    let fri = fri_parameters(&p, ());
+    let config = config(&p, [0; 32]);
     let domain = <Pcs as p3_commit::Pcs<Challenge, Challenger>>::natural_domain_for_degree(
         config.pcs(),
-        ROWS,
+        1 << p.log_rows,
     );
     let layout = AirLayout {
         main_width: BaseAir::<F>::width(&air),
@@ -333,8 +397,8 @@ pub fn security() -> (usize, usize, usize) {
         OpeningShape::hiding(RANDOM_CODEWORDS),
         fri.grinding_sites(),
     );
-    let proven = ProvenSecurity::compute_from_proof(LOG_DEGREE, &params);
-    let conjectured = ConjecturedSecurity::compute_from_params(&params, LOG_DEGREE);
+    let proven = ProvenSecurity::compute_from_proof(log_degree, &params);
+    let conjectured = ConjecturedSecurity::compute_from_params(&params, log_degree);
     (
         proven.unique_decoding_bits,
         proven.list_decoding_bits,
@@ -347,24 +411,24 @@ pub fn security() -> (usize, usize, usize) {
 /// and has been under review the longest: bits of the batching round, of
 /// each folding round, of the queries, and of all of them together.
 #[doc(hidden)]
-pub fn security_2020() -> [f64; 4] {
+pub fn security_2020(p: &Params) -> [f64; 4] {
     let m = 3.0f64;
     let field = 5.0 * f64::from(p3_field_order()).log2();
     let rate = -(LOG_BLOWUP as f64);
-    let domain = (LOG_DEGREE + LOG_BLOWUP) as f64;
+    let domain = (p.log_rows + 1 + LOG_BLOWUP) as f64;
     // (m + 1/2)^7 / (3 rho^1.5) * n^2 / |E|, for a line.
     let gap = field - (7.0 * (m + 0.5).log2() - 3f64.log2() - 1.5 * rate + 2.0 * domain);
     // A curve of degree k - 1 through k words costs k - 1 times as much.
-    let batch = gap - f64::from(OPENED_VALUES - 1).log2() + BATCH_GRINDING as f64;
+    // Batched by one challenge: the mask, the trace at two points, the
+    // pieces of the quotient, all with their random codewords.
+    let opened = 10 + 2 * (p.width + RANDOM_CODEWORDS) + 10 * CHUNKS;
+    let batch = gap - ((opened - 1) as f64).log2() + BATCH_GRINDING as f64;
     let fold = gap - 7f64.log2() + FOLD_GRINDING as f64;
     let agree = (1.0 + 1.0 / (2.0 * m)).log2() + rate / 2.0;
-    let query = QUERIES as f64 * -agree + QUERY_GRINDING as f64;
-    let sum = -(2f64.powf(-batch) + 3.0 * 2f64.powf(-fold) + 2f64.powf(-query)).log2();
+    let query = p.queries as f64 * -agree + p.query_grinding as f64;
+    let sum = -(2f64.powf(-batch) + p.folds as f64 * 2f64.powf(-fold) + 2f64.powf(-query)).log2();
     [batch, fold, query, sum]
 }
 fn p3_field_order() -> u32 {
     <BabyBear as p3_field::PrimeField32>::ORDER_U32
 }
-/// Values batched by one challenge: mask 10, trace 338 at two points,
-/// quotient chunks 8 of 10.
-const OPENED_VALUES: u32 = 10 + 2 * 338 + 80;
