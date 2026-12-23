@@ -7,7 +7,8 @@ use crate::body::{SHIELD, TRANSFER, UNSHIELD};
 use crate::error::{PoolError, DISAGREEMENT};
 use crate::second::{Dispute, DISPUTE};
 use crate::state;
-use bhram_core::{Hash32, Tx};
+use crate::trap::Trap;
+use bhram_core::{Decode, GenesisHash, Hash32, OwnerCommit, Tx};
 use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::{Error, Result};
 
@@ -63,6 +64,16 @@ impl Module for PrivatePool {
     fn takes_proof(&self, kind: u8) -> bool {
         self.kinds().contains(&kind)
     }
+    fn exits(&self) -> &[u8] {
+        &[UNSHIELD]
+    }
+    fn trap_units(&self) -> Option<u32> {
+        Some(VERIFY_UNITS)
+    }
+    fn trap(&self, net: &GenesisHash, claimant: &OwnerCommit, proof: &[u8]) -> Result<()> {
+        let trap = Trap::from_bytes(proof)?;
+        Ok(trap.open(net, claimant)?)
+    }
     fn quote(&self, view: &View<'_>, tx: &Tx, kind: u8, _body: &[u8]) -> Result<Quote> {
         if kind == DISPUTE {
             state::running(view.store())?;
@@ -87,6 +98,8 @@ impl Module for PrivatePool {
             let accepted = Dispute::parse(tx)?.settle(tx)?;
             let (height, tx) = (cx.height(), tx.hash());
             state::stop(cx.store_mut(), height, tx, accepted)?;
+            // The ledger knows it too: that opens the short way to a repair.
+            cx.stop();
             return Ok(());
         }
         let proven = state::check(cx.store(), tx)?.verify()?;

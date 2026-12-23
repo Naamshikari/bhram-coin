@@ -93,6 +93,9 @@ impl Module for Islands {
     fn kinds(&self) -> &[u8] {
         &KINDS
     }
+    fn exits(&self) -> &[u8] {
+        &[LEAVE, COLLECT, CLAIM]
+    }
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<Quote> {
         let call = Call::parse(kind, body).map_err(up)?;
         let fee = fee_from_note(tx);

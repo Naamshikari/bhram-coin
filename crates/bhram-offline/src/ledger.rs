@@ -2,7 +2,7 @@
 //! internet that a bond lock is final.
 
 use crate::error::{ensure, Error, Result};
-use crate::module::{held, lot_key, Call, Host, Offline, KINDS, VERSION};
+use crate::module::{held, lot_key, Call, Host, Offline, KINDS, REDEEM, VERSION, WITHDRAW};
 use crate::types::{Anchor, ProvenLot};
 use bhram_core::{
     Amount, BlockHeader, Commit, CoreError, Decode, Encode, GenesisHash, Hash32, OwnerCommit,
@@ -82,6 +82,9 @@ impl Module for Offline {
     }
     fn kinds(&self) -> &[u8] {
         &KINDS
+    }
+    fn exits(&self) -> &[u8] {
+        &[REDEEM, WITHDRAW]
     }
     fn quote(&self, v: &View<'_>, _: &Tx, kind: u8, body: &[u8]) -> bhram_ledger::Result<Quote> {
         let call = Call::parse(kind, body).map_err(up)?;

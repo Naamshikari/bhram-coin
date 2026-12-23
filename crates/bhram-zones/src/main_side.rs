@@ -247,6 +247,18 @@ impl Module for MainSide {
         ]
     }
 
+    fn exits(&self) -> &[u8] {
+        &[
+            CLAIM,
+            COLLECT,
+            CANCEL,
+            HEADER,
+            CONFLICT,
+            DOUBLE_VOTE,
+            CLAIM_NOTE,
+        ]
+    }
+
     fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote> {
         if v.origin().is_some() {
             return refuse("zones hang on the main network only");
