@@ -13,6 +13,7 @@ mod events;
 mod keys;
 mod modules;
 mod node;
+mod pieces;
 mod pool;
 mod private_check;
 mod shared;

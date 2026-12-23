@@ -97,6 +97,24 @@ impl NodeApi {
             .ok_or(ApiError::NotFound("block"))?;
         Ok((bhram_core::Block::from_bytes(&b.block).map_err(broken)?, b))
     }
+    /// The same, and for this node's own user also a block that was dropped,
+    /// from pieces. That may take a while.
+    fn any_block(&self, h: u64) -> ApiResult<(bhram_core::Block, bhram_store::StoredBlock)> {
+        let s = &self.0;
+        match (self.block_at(h), s.pieces().filter(|_| s.feed.on())) {
+            (Err(ApiError::NotFound(what)), Some(p)) => {
+                let b = p.old_block(s, h).ok_or(ApiError::NotFound(what))?;
+                let stored = bhram_store::StoredBlock {
+                    height: h,
+                    hash: b.hash().0,
+                    block: b.to_bytes(),
+                    commit: None,
+                };
+                Ok((b, stored))
+            }
+            (found, _) => found,
+        }
+    }
     fn detail(&self, h: u64, i: u32) -> ApiResult<Detail> {
         self.0
             .store
@@ -242,7 +260,7 @@ impl Api for NodeApi {
     }
 
     fn block(&self, height: u64) -> ApiResult<bhram_rpc::Block> {
-        let (b, stored) = self.block_at(height)?;
+        let (b, stored) = self.any_block(height)?;
         let c = stored.commit.as_ref().map(|c| Commit::from_bytes(c)).transpose().map_err(broken)?;
         Ok(bhram_rpc::Block {
             height,
@@ -271,9 +289,9 @@ impl Api for NodeApi {
     fn tx(&self, hash: [u8; 32]) -> ApiResult<bhram_rpc::Tx> {
         let s = &self.0;
         if let Some((h, i)) = s.store.find_tx(&hash).map_err(broken)? {
-            let (b, _) = self.block_at(h).map_err(|e| match e {
+            let (b, _) = self.any_block(h).map_err(|e| match e {
                 ApiError::NotFound(_) => ApiError::Unavailable(format!(
-                    "this payment is final in block {h}, which this node no longer keeps"
+                    "this payment is final in block {h}, which this node no longer keeps and could not put together again"
                 )),
                 e => e,
             })?;
@@ -776,23 +794,10 @@ impl Api for NodeApi {
 }
 
 impl NodeApi {
-    /// Cuts the epochs asked about again from the stored blocks. Fine while
-    /// every node keeps those; `None` once one of them, or a raw proof in
-    /// it, has been dropped.
+    /// Pieces are kept only for stakes this node's own user asks about.
     fn duty_answer(&self, c: &bhram_ledger::duty::Challenge) -> Option<Vec<u8>> {
-        c.answer(|q| {
-            let first = q.record.first_height;
-            let before = match first.checked_sub(1)? {
-                0 => None,
-                h => Some(self.block_at(h).ok()?.0.header),
-            };
-            let blocks: Vec<bhram_core::Block> = (first..first.checked_add(q.record.blocks)?)
-                .map(|h| self.block_at(h).ok().map(|(b, _)| b))
-                .collect::<Option<_>>()?;
-            let columns = bhram_ledger::duty::EpochColumns::build(q.lane, before, &blocks);
-            let (column, beside) = columns.column(q.column)?;
-            Some((column.to_vec(), beside))
-        })
+        let s = &self.0;
+        s.pieces().filter(|_| s.feed.on())?.duty_answer(s, c)
     }
 }
 

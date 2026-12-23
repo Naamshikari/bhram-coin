@@ -3,12 +3,13 @@ use crate::api::{now_ms, NodeApi};
 use crate::config::Config;
 use crate::core::Core;
 use crate::keys::Secrets;
+use crate::pieces::{Answers, Pieces};
 use crate::shared::{Shared, Taken};
 use bhram_core::params::{HEARTBEAT_MS, MAX_BLOCK_BYTES};
 use bhram_core::{Decode, Encode, KeyPair, Tx, TxKind};
 use bhram_consensus::KeySigner;
 use bhram_ledger::{Genesis, Ledger};
-use bhram_net::{Handler, Message, Network, Offence, PeerId};
+use bhram_net::{Message, Network, Offence, PeerId};
 use bhram_rpc::{Access, Options as ApiOptions};
 use bhram_store::{Options as StoreOptions, Store};
 use std::collections::{HashMap, HashSet};
@@ -46,15 +47,6 @@ pub fn open_store(dir: &Path, g: &Genesis, cfg: &Config) -> Result<Store, bhram_
     Store::open(&dir.join(BLOCKS), bhram_core::NETWORK_ID, g.hash().0, opts)
 }
 
-/// Blocks travel inside consensus messages; there are no other
-/// questions between nodes yet.
-struct NoQuestions;
-impl Handler for NoQuestions {
-    fn answer(&self, _: PeerId, _: &[u8]) -> Option<Vec<u8>> {
-        None
-    }
-}
-
 pub struct Running {
     pub net: Network,
     pub shared: Arc<Shared>,
@@ -88,6 +80,9 @@ pub async fn start(s: Start) -> Result<Running, String> {
     .await
     .map_err(|e| e.to_string())??;
     let shared = Arc::new(shared);
+    let pieces = Pieces::open(&s.dir, bhram_core::Hash32(id.0), &s.secrets.node)
+        .map_err(|e| e.to_string())?;
+    shared.keep_pieces(pieces);
     let l = shared.ledger();
     tracing::info!(network = bhram_core::NETWORK_ID, genesis = %id, height = l.height(),
         voting = voter.is_some(), "node starting");
@@ -98,7 +93,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
         .map_err(|e| format!("cannot use {} for the API: {e}", s.config.api.listen))?;
     let api = listener.local_addr().map_err(|e| e.to_string())?;
     let net_cfg = s.config.net(id.0, *s.secrets.node, s.dir.join(PEERS))?;
-    let (net, rx) = Network::start(net_cfg, Arc::new(NoQuestions))
+    let (net, rx) = Network::start(net_cfg, Arc::new(Answers(shared.clone())))
         .await
         .map_err(|e| e.to_string())?;
     net.set_status(bhram_net::Status {
@@ -320,7 +315,7 @@ async fn leader_chains(
     }
 }
 
-/// Repeat what may have been lost; drop old blocks if asked to.
+/// Repeat what may have been lost; look after the pieces of history.
 async fn housekeeping(
     shared: Arc<Shared>,
     net: Network,
@@ -361,14 +356,12 @@ async fn housekeeping(
             })
             .await;
         }
-        if keep > 0 && tick.is_multiple_of(30) {
+        // A minute after the start, then every five.
+        if tick % 30 == 6 {
             let shared = shared.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let from = shared.ledger().height().saturating_sub(keep);
-                match shared.store.prune(from) {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!(blocks = n, "old blocks dropped"),
-                    Err(e) => tracing::warn!(error = %e, "old blocks not dropped"),
+                if let Some(p) = shared.pieces() {
+                    p.look_after(&shared, keep);
                 }
             })
             .await;
