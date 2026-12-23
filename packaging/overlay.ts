@@ -3,6 +3,11 @@
 // for updates. Half a set of keys is an error, never a silent downgrade.
 export type Env = Record<string, string | undefined>;
 
+// What only the bundler may see.
+export const SECRETS = ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "APPLE_CERTIFICATE",
+  "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "APPLE_PASSWORD", "WINDOWS_CERTIFICATE", "WINDOWS_CERTIFICATE_PASSWORD", "GH_TOKEN", "GITHUB_TOKEN"];
+export const withoutSecrets = (env: Env): Env => Object.fromEntries(Object.entries(env).filter(([k]) => !SECRETS.includes(k)));
+
 export function overlay(env: Env, genesis = false): Record<string, unknown> {
   const has = (k: string): boolean => Boolean(env[k]?.trim());
   const all = (what: string, keys: string[]): boolean => {

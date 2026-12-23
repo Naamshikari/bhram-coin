@@ -2,13 +2,13 @@
 //   node packaging/build.ts [--bundles deb,rpm] [--target universal-apple-darwin] [--debug]
 // 1. builds the node program and puts it where the bundler expects it
 // 2. writes the release settings that depend on the owner's keys
-// 3. runs the bundler, 4. writes SHA-256 sums next to the results
+// 3. compiles the app, then runs the bundler, 4. writes SHA-256 sums next to the results
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { overlay } from "./overlay.ts";
+import { overlay, withoutSecrets } from "./overlay.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const app = join(root, "apps/desktop"), shell = join(app, "src-tauri");
@@ -16,9 +16,11 @@ const arg = (name: string): string | undefined => {
   const i = process.argv.indexOf(name);
   return i > 0 ? process.argv[i + 1] : undefined;
 };
-const run = (cmd: string, args: string[], cwd = root): void => {
+// Compiling runs code of hundreds of packages. Only the bundler, which runs
+// none of it, gets to see the signing keys.
+const run = (cmd: string, args: string[], cwd = root, env: NodeJS.ProcessEnv = withoutSecrets(process.env)): void => {
   console.log(`> ${cmd} ${args.join(" ")}`);
-  execFileSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" && cmd.startsWith("np") });
+  execFileSync(cmd, args, { cwd, env, stdio: "inherit", shell: process.platform === "win32" && cmd.startsWith("np") });
 };
 const host = /host: (\S+)/.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))?.[1];
 if (!host) throw new Error("rustc did not say which system this is");
@@ -64,8 +66,9 @@ const bundles = arg("--bundles");
 const shellOut = process.env["CARGO_TARGET_DIR"] ?? join(shell, "target");
 const folder = join(shellOut, ...(target === host ? [] : [target]), profile, "bundle");
 rmSync(folder, { recursive: true, force: true });
-run("npx", ["tauri", "build", "--ci", "--config", settings, ...(profile === "debug" ? ["--debug"] : []),
-  ...(target === host ? [] : ["--target", target]), ...(bundles ? ["--bundles", bundles] : []), "--", "--locked"], app);
+const how = ["--ci", "--config", settings, ...(profile === "debug" ? ["--debug"] : []), ...(target === host ? [] : ["--target", target])];
+run("npx", ["tauri", "build", "--no-bundle", ...how, "--", "--locked"], app);
+run("npx", ["tauri", "bundle", ...how, ...(bundles ? ["--bundles", bundles] : [])], app, process.env);
 
 // ---- 4. results and sums ----
 const dist = join(root, "packaging/out");
