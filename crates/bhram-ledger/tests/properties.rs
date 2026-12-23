@@ -166,6 +166,41 @@ fn random_histories_conserve_money_and_replay_to_the_same_root() {
     }
 }
 
+/// The law kernel refuses no honest block, or the network would stand
+/// still: `push` fails if it does. Long: `cargo test -- --ignored`.
+#[test]
+#[ignore = "about ten minutes on eight threads"]
+fn many_random_histories_break_no_law() {
+    let next = std::sync::atomic::AtomicU64::new(1_000);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| loop {
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed >= 2_600 {
+                    break;
+                }
+                let c = std::panic::catch_unwind(|| history(seed, 90));
+                assert!(c.is_ok(), "seed {seed}");
+            });
+        }
+    });
+}
+
+/// Seed-free form of what the random run found: bonded and caught cheating in
+/// one block. The proof is good, so the block is, and the bond is gone.
+#[test]
+fn a_cheater_can_bond_and_be_caught_in_one_block() {
+    let mut c = Chain::new(2, EPOCH);
+    let (w, v) = (key(3, 0), key(5, 0));
+    c.fund(&w, 10);
+    let burned = c.ledger.supply().burned;
+    let bond = c.bond(&w, &v, bhram(900));
+    let proof = c.double(&v, c.ledger.height());
+    let r = c.block(MIN_BLOCK_MS, &[bond, proof]);
+    assert_eq!(r.txs.len(), 2);
+    assert_eq!(c.ledger.supply().burned, burned + bhram(900).micro());
+}
+
 #[test]
 fn snapshots_restore_exactly_and_forged_ones_do_not() {
     let c = history(7, 50);

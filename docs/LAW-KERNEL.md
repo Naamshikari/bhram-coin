@@ -140,6 +140,10 @@ module can still judge its own exits.
   what blocks do. A request that a module or a leader turned down leaves no trace
   in a block, so no check of blocks can prove that asking always works.
 - **See inside the pool.** There the law is only: never more out than in.
+- **Be wrong without harm.** A law that refuses an honest block stops the network
+  at that block. One such case was found by a random run (a validator that bonds
+  and is caught cheating in the same block) and is repaired. Random histories of
+  the ledger and of modules, rules and traps look for more.
 - **Repair itself.** A fault in this kernel, in `bhram-core`'s signatures and
   hashes or in the ledger's core needs a new program, installed by people.
 - **Limit the steps of a slow module.** Modules are native code today, and native

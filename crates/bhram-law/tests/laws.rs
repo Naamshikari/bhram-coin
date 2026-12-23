@@ -413,6 +413,40 @@ fn a_bond_is_its_owners_until_he_is_proved_a_cheat() {
         t.flows.punished = vec![p];
         assert!(own(&t));
     }
+    // Bonded and caught in the same block: the key is new to the state.
+    let payer = key(1);
+    let n = note(1, &payer, 6 * B, None);
+    let bond = |by: &KeyPair| {
+        let p = Payload::Bond {
+            validator: cheat.commit(),
+            owner: a,
+            amount: amt(6 * B),
+            chain: LeaderChain {
+                number: 1,
+                first_height: 50,
+                end: Hash32([1; 32]),
+            },
+        };
+        let input = TxIn {
+            note: n.id,
+            unlock: Unlock::Key,
+        };
+        let mut tx = Tx::new(GenesisHash([1; 32]), p, vec![input], vec![], amt(0), 0);
+        tx.sign(by).unwrap();
+        tx
+    };
+    for (tx, ok) in [(Some(bond(&payer)), true), (None, false)] {
+        let mut same = Tale::new(vec![n.clone()], tx.into_iter().collect());
+        same.after.burned = 6 * B;
+        same.held_after = vec![of(name, a, 0)];
+        same.flows.punished = vec![Punished {
+            lost: 6 * B,
+            ..charge.clone()
+        }];
+        assert_eq!(same.check().is_ok(), ok, "{:?}", same.check());
+        same.held_after = vec![of(name, b, 0)];
+        assert!(same.check().is_err(), "another owner");
+    }
     // The proof is against one; the other's bond goes with it.
     t.flows.punished = vec![Punished {
         lost: 9 * B,

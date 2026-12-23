@@ -236,12 +236,37 @@ fn flows(c: &Change<'_>) -> Result<(u128, u128), Breach> {
         "the fees are not what was paid",
     )?;
 
+    // Keys that became a validator's in this very block: a cheater may bond
+    // and be caught in the same one.
+    let mut names_of: BTreeMap<OwnerCommit, OwnerCommit> = BTreeMap::new();
+    for tx in c.txs {
+        let known = |k: &OwnerCommit| {
+            let new = names_of.get(k).copied();
+            new.or_else(|| c.records.validator(k))
+        };
+        let new = match &tx.payload {
+            Payload::Bond { validator, .. } if known(validator).is_none() => {
+                Some((*validator, *validator))
+            }
+            Payload::RotateKey {
+                validator,
+                new_validator,
+                ..
+            } => known(validator).map(|name| (*new_validator, name)),
+            _ => None,
+        };
+        names_of.extend(new);
+    }
     let mut names = BTreeSet::new();
     let mut lost = 0u128;
     for p in &f.punished {
         let (x, y) = &*p.votes;
         let proved = p.keys.commit() == x.validator
-            && c.records.validator(&x.validator) == Some(p.name)
+            && names_of
+                .get(&x.validator)
+                .copied()
+                .or_else(|| c.records.validator(&x.validator))
+                == Some(p.name)
             && Vote::verify_conflict(x, y, &p.network, &p.keys).is_ok();
         or(
             proved && names.insert(p.name),
@@ -469,7 +494,10 @@ fn locked_up(
     }
     for p in &c.flows.punished {
         let id = Hash32(p.name.0);
-        let h = c.held_before.iter().find(|h| h.id == id).ok_or(mine)?;
+        // One that bonded in this block is only in the second list. A wrong
+        // owner there leaves the right one short.
+        let mut held = c.held_before.iter().chain(c.held_after);
+        let h = held.find(|h| h.id == id).ok_or(mine)?;
         due.entry(heir_before(c, h.owner)).or_default().1 += u128::from(p.lost);
     }
     or(due.values().all(|(should, has)| has >= should), mine)?;

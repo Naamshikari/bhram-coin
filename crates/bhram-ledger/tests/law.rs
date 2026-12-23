@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// Kind 40 puts money in for a signer, 41 takes a record out through the
-/// outputs, 42 pays it by the module. A trap opens with the claimant's name
+/// outputs, 42 pays it by the module, 43 gives it up. A trap opens with the claimant's name
 /// backwards: this chest is broken by whoever knows that.
 struct Chest {
     version: u16,
@@ -65,7 +65,7 @@ impl Module for Chest {
         self.settings.clone()
     }
     fn kinds(&self) -> &[u8] {
-        &[40, 41, 42]
+        &[40, 41, 42, 43]
     }
     fn exits(&self) -> &[u8] {
         self.exits
@@ -136,6 +136,10 @@ impl Module for Chest {
         cx.store_mut().delete(&id);
         if kind == 42 {
             cx.pay(r.0, amt(r.1))?;
+        }
+        if kind == 43 {
+            cx.burn(amt(r.1 / 2))?;
+            cx.to_insurance(amt(r.1 - r.1 / 2))?;
         }
         Ok(())
     }
@@ -657,4 +661,118 @@ fn exits_have_a_daily_rate_and_what_is_above_waits_its_turn() {
         assert_eq!(c.balance(k), before[i] + net);
     }
     assert_eq!(c.ledger.module(ME).unwrap().0, 0);
+}
+
+/// Everything a module and its rules can do, in any order, together with
+/// bonds, stakes and cheaters. No honest block may break a law.
+fn wild(seed: u64, blocks: usize) -> Chain {
+    let mut r = Rng(seed);
+    let mut c = chain(chest(1, FINE), vec![chest(2, FINE)]);
+    let wallets: Vec<_> = (0..5).map(|i| key(3, i)).collect();
+    for w in &wallets {
+        c.fund(w, 10);
+    }
+    c.signers.extend((0..3).map(|i| key(5, i)));
+    for _ in 0..blocks {
+        let mut txs = Vec::new();
+        for _ in 0..r.below(6) {
+            let w = &wallets[r.below(5) as usize];
+            let v = key(5, r.below(3) as u8);
+            let have = c.balance(w);
+            if have < 2 * params::RULES_FEE_MICRO {
+                continue;
+            }
+            let part = 1 + r.below(have - params::RULES_FEE_MICRO);
+            let recs: Vec<(Hash32, Rec)> = c
+                .ledger
+                .module_store(ME)
+                .unwrap()
+                .iter()
+                .map(|(k, b)| (*k, Rec::from_bytes(b).unwrap()))
+                .collect();
+            let rec = recs.get(r.below(recs.len() as u64) as usize);
+            let open: Vec<Hash32> = c.ledger.rules().proposals.keys().copied().collect();
+            let mut votes = Vec::new();
+            let tx = match (r.below(14), rec) {
+                (0..=3, _) => put(&c, w, amt(part)),
+                (4..=6, Some((id, x))) if x.1 > MIN_FEE_MICRO => {
+                    let o = wallets.iter().find(|w| w.commit() == x.0).unwrap();
+                    take(&c, o, *id, amt(x.1))
+                }
+                (7..=9, Some((id, x))) => {
+                    let o = wallets.iter().find(|w| w.commit() == x.0).unwrap();
+                    let p = Payload::Module {
+                        kind: if r.below(4) == 0 { 43 } else { 42 },
+                        body: id.to_bytes(),
+                    };
+                    c.act(o, p, &[], &[])
+                }
+                (10, _) if r.below(8) == 0 => trap(&c, w, backwards(&w.commit())),
+                (10, _) => {
+                    let repair = c.ledger.stop_of(ME).is_some();
+                    let version = now(&c).version.max(1 + r.below(2) as u16);
+                    let name = [r.below(9) as u8];
+                    publish(&c, w, &change(&c, repair, version, &name))
+                }
+                (11, _) if !open.is_empty() => {
+                    let h = open[r.below(open.len() as u64) as usize];
+                    votes.extend((0..3).map(|i| vote(&c, i, h, true)));
+                    c.double(&v, c.ledger.height())
+                }
+                (12, _) => c.bond(w, &v, amt(part)),
+                (13, _) => {
+                    let p = Payload::Stake {
+                        owner: w.commit(),
+                        amount: amt(part),
+                    };
+                    c.act(w, p, &[], &[])
+                }
+                _ => c.faucet(w, bhram(50)),
+            };
+            txs.extend(votes);
+            txs.push(tx);
+        }
+        let gap = match r.below(6) {
+            0 => KERNEL_GAP_MS + r.below(DAY_MS),
+            1..=3 => HEARTBEAT_MS,
+            _ => DAY_MS,
+        };
+        if let (Some(b), _) = c.build(gap, &txs) {
+            c.push(b);
+        }
+        let n = c.blocks.len();
+        c.blocks.drain(..n - 1);
+    }
+    c
+}
+
+#[test]
+fn whatever_modules_and_rules_do_no_law_is_broken() {
+    let (mut trapped, mut changed, mut waited) = (0, 0, 0);
+    for seed in 0..12 {
+        let c = wild(seed, 160);
+        let record = &c.ledger.rules().record;
+        trapped += usize::from(!record.stopped.is_empty());
+        changed += usize::from(now(&c).settings != b"" || !record.thrown.is_empty());
+        waited += usize::from(!c.ledger.waiting(ME).is_empty());
+    }
+    println!("at the end: stopped {trapped}, changed {changed}, waiting {waited}");
+}
+
+#[test]
+#[ignore = "minutes on eight threads"]
+fn many_wild_histories_break_no_law() {
+    let next = std::sync::atomic::AtomicU64::new(100);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| loop {
+                let seed = next.fetch_add(1, Ordering::Relaxed);
+                if seed >= 900 {
+                    break;
+                }
+                let c = std::panic::catch_unwind(|| wild(seed, 200));
+                assert!(c.is_ok(), "seed {seed}");
+            });
+        }
+    });
 }
