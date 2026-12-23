@@ -27,7 +27,7 @@ pub mod trace;
 pub mod tree;
 pub mod wallet;
 
-pub use body::{Body, Compact, KINDS, SHIELD, TRANSFER, UNSHIELD};
+pub use body::{Body, Compact, FEE_STEPS, KINDS, SHIELD, TRANSFER, UNSHIELD};
 pub use error::PoolError;
 pub use second::{Dispute, DISPUTE};
 pub use keys::{PoolAddress, SpendingKey, ViewingKey};

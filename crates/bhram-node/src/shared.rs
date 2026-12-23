@@ -445,3 +445,126 @@ impl Shared {
         }
     }
 }
+
+// Real proofs: the prover checks itself in debug builds, for minutes.
+#[cfg(all(test, not(debug_assertions)))]
+mod tests {
+    use super::*;
+    use bhram_ledger::GenesisValidator;
+    use bhram_private::state::{meta, ANCHOR_MS};
+    use bhram_private::{body, shield, PoolWallet, SpendingKey, Terms, FEE_STEPS};
+    use bhram_store::Options;
+
+    struct Net {
+        voter: KeyPair,
+        chain: ChainSecret,
+        genesis: Genesis,
+        last: Option<Commit>,
+    }
+    impl Net {
+        fn new() -> Self {
+            let voter = KeyPair::from_seed(&[1; 32], KeyRole::Validator).unwrap();
+            let chain = voter.leader_chain(0, 1);
+            let genesis = Genesis {
+                time_ms: 1_800_000_000_000,
+                epoch_ms: 3_600_000,
+                validators: vec![GenesisValidator {
+                    keys: voter.public().clone(),
+                    chain: *chain.public(),
+                    owner: voter.commit(),
+                }],
+                modules: modules::versions(),
+                zone: None,
+                outside: 0,
+            };
+            Self { voter, chain, genesis, last: None }
+        }
+        fn node(&self) -> (tempfile::TempDir, Shared) {
+            let dir = tempfile::tempdir().unwrap();
+            let o = Options { reserve_bytes: 0, ..Options::default() };
+            let s = Store::open(dir.path(), NETWORK_ID, self.genesis.hash().0, o).unwrap();
+            (dir, Shared::open(self.genesis.clone(), s, None, false).unwrap())
+        }
+        /// These payments and no others become final, a minute later.
+        fn block(&mut self, s: &Shared, txs: &[Tx]) {
+            let l = s.ledger();
+            let (h, id) = (l.height() + 1, self.genesis.hash());
+            let time = l.time_ms().max(self.genesis.time_ms) + ANCHOR_MS;
+            let kept = self.last.as_ref().map(|c| c.split().0);
+            let reveal = self.chain.reveal(h).unwrap();
+            let who = self.voter.commit();
+            let block = l.build_block(time, who, reveal, None, kept, txs);
+            let (b, refused) = block.unwrap();
+            assert!(refused.is_empty(), "{refused:?}");
+            let b = b.unwrap();
+            let vote = Vote::sign(&self.voter, &id, VoteKind::Precommit, h, 0, Some(b.hash()), None);
+            self.last = Some(Commit::from_votes(h, 0, b.hash(), [vote.unwrap()]).unwrap());
+            let (next, _) = l.after_block(&b, Parent::Proven).unwrap();
+            s.became_final(&b, &next);
+        }
+    }
+
+    /// The way of private payments through a node's waiting room: one per
+    /// note, gone when the note is spent by another, and only a false proof
+    /// counts against who sent it.
+    #[test]
+    fn private_payments_wait_one_per_note_and_only_a_false_proof_is_broken() {
+        let mut net = Net::new();
+        let id = net.genesis.hash();
+        let (_a, node) = net.node();
+        let amt = |v| Amount::from_micro(v).unwrap();
+        let person = KeyPair::from_seed(&[9; 32], KeyRole::Wallet).unwrap();
+        let words = Mnemonic::from_entropy(&[3; 32]).unwrap();
+        let key = SpendingKey::from_mnemonic(&words, "", 0);
+        let end = |s: &Shared| s.ledger().time_ms().max(net.genesis.time_ms) + 600_000;
+        let gift = |s: &Shared, n| {
+            let gift = Payload::Faucet { to: person.commit(), amount: amt(50_000_000), nonce: n };
+            let mut t = Tx::new(id, gift, vec![], vec![], Amount::ZERO, end(s));
+            t.sign(&person).unwrap();
+            t
+        };
+        let first = gift(&node, 0);
+        net.block(&node, &[first]);
+        let terms = |s: &Shared, fee| Terms::at(id, amt(fee), s.ledger().time_ms());
+        let note = node.ledger().notes_of(&person.commit())[0].clone();
+        let change = TxOut { value: amt(39_990_000), owner: person.commit(), lock: None };
+        let input = TxIn { note: note.id, unlock: Unlock::Key };
+        let mut into = shield(&key, &terms(&node, FEE_STEPS[0]), vec![input], vec![change], &key.address(), amt(10_000_000), &[1; 32]).unwrap();
+        into.sign(&person).unwrap();
+        assert!(matches!(node.take(&into.to_bytes(), false).1, Taken::Pending { new: true }));
+        let mut wallet = PoolWallet::for_new_keys(key.viewing_key().clone());
+        wallet.apply(&body::parse(&into).unwrap().0);
+        net.block(&node, &[into]);
+        net.block(&node, &[]);
+        let record = meta(node.ledger().module_store(ModuleId::PrivatePool).unwrap()).unwrap();
+        assert!(wallet.settle(&record));
+        let own: Vec<_> = wallet.ready().map(|n| n.nullifier).collect();
+        let pay = |fee, v| {
+            wallet.transfer(&key, &terms(&node, fee), &key.address(), amt(v), &own, &[2; 32]).unwrap()
+        };
+        let (one, two, more) = (pay(FEE_STEPS[0], 1), pay(FEE_STEPS[0], 2), pay(FEE_STEPS[1], 3));
+
+        // A false proof is false for everybody. A good payment is refused by
+        // a node that is behind, and that is nobody's fault.
+        let mut lie = one.clone();
+        lie.proof = two.proof.clone();
+        assert!(matches!(node.take(&lie.to_bytes(), false).1, Taken::Broken(_)));
+        let (_b, behind) = Net::new().node();
+        for t in [&one, &more] {
+            let got = behind.take(&t.to_bytes(), false).1;
+            assert!(matches!(got, Taken::Refused(_)), "{got:?}");
+        }
+
+        assert!(matches!(node.take(&one.to_bytes(), false).1, Taken::Pending { new: true }));
+        assert!(matches!(node.take(&two.to_bytes(), false).1, Taken::Refused(_)));
+        assert!(matches!(node.take(&more.to_bytes(), false).1, Taken::Pending { new: true }));
+        assert!(node.pool().get(&one.hash()).is_none(), "the higher step took its place");
+        let plain = gift(&node, 1);
+        assert!(matches!(node.take(&plain.to_bytes(), false).1, Taken::Pending { new: true }));
+        // Another leader took `two`: `more` can never happen and must go.
+        net.block(&node, &[two]);
+        assert!(node.pool().get(&more.hash()).is_none());
+        assert!(node.pool().get(&plain.hash()).is_some());
+        assert!(matches!(node.take(&more.to_bytes(), false).1, Taken::Refused(_)));
+    }
+}
