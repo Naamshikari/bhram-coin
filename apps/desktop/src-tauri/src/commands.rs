@@ -16,10 +16,18 @@ type Answer<T> = Result<T, String>;
 type St<'a> = tauri::State<'a, State>;
 
 fn on<T: Send + 'static>(s: &St<'_>, f: impl FnOnce(&mut Core) -> Answer<T> + Send + 'static) -> Answer<T> {
-    ask(&s.sender()?, |c| {
-        c.touch();
+    s.signals.touch();
+    s.signals.queued();
+    let begun = s.signals.clone();
+    // Counted until it starts: what the worker only looks at meanwhile stops.
+    let r = s.sender().and_then(|j| ask(&j, move |c| {
+        begun.begun();
         f(c)
-    })?
+    }));
+    if r.is_err() {
+        s.signals.begun();
+    }
+    r?
 }
 
 #[tauri::command(async)]
@@ -28,8 +36,8 @@ pub fn view(s: St<'_>) -> Answer<View> {
 }
 
 #[tauri::command(async)]
-pub fn touch(s: St<'_>) -> Answer<()> {
-    on(&s, |_| Ok(()))
+pub fn touch(s: St<'_>) {
+    s.signals.touch();
 }
 
 #[derive(Serialize)]
@@ -124,10 +132,7 @@ pub fn wallet_unlock(s: St<'_>, password: Typed) -> Answer<()> {
 }
 #[tauri::command(async)]
 pub fn wallet_lock(s: St<'_>) -> Answer<()> {
-    on(&s, |c| {
-        c.desk.lock();
-        Ok(())
-    })
+    crate::app::lock_now(&s.sender()?, &s.signals)
 }
 #[tauri::command(async)]
 pub fn wallet_reveal(s: St<'_>, password: Typed) -> Answer<Vec<String>> {
@@ -363,11 +368,14 @@ pub fn network_start(s: St<'_>, password: Typed) -> Answer<()> {
 pub fn network_join(s: St<'_>, invitation: String, password: Typed) -> Answer<()> {
     on(&s, move |c| c.join(invitation.as_bytes(), &password.0))
 }
+/// Which network an invitation leads to, before the yes. Without a text the
+/// person chooses a file. None: they closed the file window.
 #[tauri::command(async)]
-pub fn network_choose(app: AppHandle, s: St<'_>, password: Typed) -> Answer<bool> {
-    let Some((_, b)) = pick(&app, "BHRAM invitation", &["bhram"], 4 * 1024 * 1024)? else { return Ok(false) };
-    on(&s, move |c| c.join(&b, &password.0))?;
-    Ok(true)
+pub fn network_look(app: AppHandle, invitation: Option<String>) -> Answer<Option<NetworkLook>> {
+    match invitation {
+        Some(t) => crate::link::look(t.as_bytes()).map(Some),
+        None => pick(&app, "BHRAM invitation", &["bhram"], 4 * 1024 * 1024)?.map(|(_, b)| crate::link::look(&b)).transpose(),
+    }
 }
 #[tauri::command(async)]
 pub fn network_invite(s: St<'_>) -> Answer<String> {
@@ -404,8 +412,8 @@ async fn find(app: &AppHandle, s: &St<'_>) -> Answer<Option<tauri_plugin_updater
     if !updates_configured(app) {
         return Err("This copy cannot check for updates.".into());
     }
-    if on(s, |c| Ok(c.settings.socks().is_some()))? {
-        return Err("Updates are fetched directly, which would show your internet address. Set the connection to Direct to check.".into());
+    if on(s, |c| Ok(!c.may_go_direct()))? {
+        return Err("Updates are fetched directly, which would show your internet address. Choose the normal connection to check, or get the new version by hand.".into());
     }
     app.updater().map_err(|e| e.to_string())?.check().await
         .map_err(|e| format!("Could not check for updates: {e}"))
