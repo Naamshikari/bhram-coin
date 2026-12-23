@@ -16,10 +16,8 @@ testnet = ["bhram-core/testnet", "bhram-ledger/testnet"]
 [dependencies]
 bhram-core = { path = "../bhram-core", default-features = false }
 bhram-ledger = { path = "../bhram-ledger", default-features = false }
+bhram-vote = { path = "../bhram-vote", default-features = false }
 # Only the state machine: no networking, no log, no signing from there.
 # Not externally audited; see docs/CONSENSUS.md.
 arc-malachitebft-core-consensus = { version = "=0.9.0", default-features = false, features = ["std"] }
 arc-malachitebft-core-types = "=0.9.0"
-# drand signatures. C and assembly inside, called through its safe API.
-blst = "=0.3.17"
-sha2 = "=0.10.9"

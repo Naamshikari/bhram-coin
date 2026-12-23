@@ -330,6 +330,10 @@ impl TrueVote {
     pub fn vote(&self) -> &Vote {
         &self.0.signed.vote
     }
+    /// As it travels, for passing it on.
+    pub fn message(&self) -> &VoteMsg {
+        &self.0
+    }
     pub fn signed(&self) -> &SignedVote {
         &self.0.signed
     }
