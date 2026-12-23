@@ -364,7 +364,9 @@ mod tests {
             .filter(|i| part.get(&note(*i).id) == Err(TreeError::NotOpened))
             .count();
         assert!(shut > 90, "{shut}");
-        assert_eq!(part.remove(&note(4).id), Err(TreeError::NotOpened));
+        let other = (0..100).find(|i| part.get(&note(*i).id).is_err());
+        let other = note(other.unwrap()).id;
+        assert_eq!(part.remove(&other), Err(TreeError::NotOpened));
         assert_eq!(Tree::from_bytes(&[2; 33]).unwrap().root(), Hash32([2; 32]));
         let mut nothing = vec![2];
         nothing.extend([0; 32]);

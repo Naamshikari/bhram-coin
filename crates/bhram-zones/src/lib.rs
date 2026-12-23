@@ -1,54 +1,54 @@
-//! Zones: small networks beside the main one.
+//! Zones: separate sets of coins beside the main network, moved in
+//! steps. The rules, their costs and the attacks are in docs/ZONES2.md.
 //!
-//! A zone is a BHRAM chain of its own, with 7 to 15 witnesses who all
-//! have a bond on the main network. It issues nothing: coins are locked
-//! in the zone's reserve on the main network ([`MainSide`]), appear in
-//! the zone ([`ZoneSide`]), and disappear there before they are paid out
-//! again here. The main network pays only what is in that one reserve,
-//! so nothing that happens in a zone, not even all its witnesses
-//! cheating together, can create a coin or touch another zone.
+//! A zone's coins are locked in one reserve on the main network, which
+//! keeps nothing of the zone but the root of a hash tree and what waits
+//! to go in. A step carries the zone's payments and the opened parts of
+//! the tree. **Every member of the main network computes every step
+//! himself** ([`Rules::run`]) before he votes for the block with it; a
+//! wrong step is a wrong block. So a zone's witnesses have nobody's
+//! money in their hands. They choose the order and can be slow; when
+//! they are too slow, anybody may take over ([`MainSide::check_author`]).
 //!
-//! What a user of a zone does trust: that no more than two thirds of its
-//! witnesses cheat together. They could sign one false history and empty
-//! the reserve, and would keep their bonds: nothing here can prove a
-//! single certified block false. What can be shown, in the delay before
-//! every payout, is a contradiction: two histories or two votes. That
-//! costs the bonds. The reserve is never larger than a third of them.
+//! There is no chain, no vote and no certificate inside a zone, and no
+//! waiting time on the way out.
 
+mod book;
 mod main_side;
 mod records;
-mod zone_side;
+mod rules;
+mod tree;
 
-pub use main_side::{keys, MainSide, Phase};
+pub use book::{Book, Made};
+pub use main_side::{keys, MainSide, Status};
 pub use records::*;
-pub use zone_side::{exit_key, ZoneSide};
+pub use rules::{entry_note, full_digest, network_of, Outcome, Rules};
+pub use tree::{Tree, TreeError};
 
 /// Fewest and most witnesses. The upper limit is what fits, with the
 /// opener, into the signatures of one transaction.
 pub const MIN_WITNESSES: usize = 7;
 pub const MAX_WITNESSES: usize = 15;
-/// Epochs between a claim on the main network and its payout. Shorter
-/// than the waiting time of a bond, so a cheater's bond is still there.
-pub const EXIT_EPOCHS: u64 = 2;
-/// Epochs in which a newer header can be shown before a zone that
-/// stopped or contradicted itself is closed.
-pub const CLOSE_EPOCHS: u64 = 24;
-/// Smallest amount that can cross, in micro-BHRAM.
-pub const MIN_CROSSING: u64 = 100 * bhram_core::params::MIN_FEE_MICRO;
-/// The reserve may be at most one part in this many of the bonds.
-pub const BOND_COVER: u64 = 3;
+/// A witness has the zone to himself for this many blocks, then the
+/// next one.
+pub const TURN_BLOCKS: u64 = 4;
+/// What waits at the door is overdue this many epochs after it came:
+/// at least one whole epoch. Then anybody may make the zone's steps.
+pub const DUE_EPOCHS: u64 = 2;
+/// Most waiting items one step takes.
+pub const MAX_TAKEN: u32 = 64;
+/// Smallest amount that can go in, in micro-BHRAM. Going out has no
+/// limit but the fee, so nothing is ever trapped for being small.
+pub const MIN_ENTRY: u64 = 100 * bhram_core::params::MIN_FEE_MICRO;
+/// Limits of a payment brought to the door of a zone, so that it always
+/// fits into one step with the parts of the tree it needs.
+pub const MAX_ASK_BYTES: usize = 120 * 1024;
+pub const MAX_ASK_NOTES: usize = 64;
 
-// Transaction kinds. 32 to 37 belong to the private pool, 40 to 46 to
-// offline cash, 56 to 63 to programs, 64 to 71 to islands.
+// Transaction kinds on the main network.
 pub const OPEN: u8 = 48;
 pub const ENTER: u8 = 49;
-pub const CLAIM: u8 = 50;
-pub const COLLECT: u8 = 51;
-pub const CANCEL: u8 = 52;
-pub const HEADER: u8 = 53;
-pub const CONFLICT: u8 = 54;
-pub const DOUBLE_VOTE: u8 = 55;
-pub const CLAIM_NOTE: u8 = 47;
-// Inside a zone:
-pub const IMPORT: u8 = 38;
+pub const ASK: u8 = 50;
+pub const STEP: u8 = 51;
+/// The one kind inside a zone besides a transfer.
 pub const LEAVE: u8 = 39;

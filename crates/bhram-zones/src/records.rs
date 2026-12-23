@@ -1,15 +1,14 @@
 //! Transaction bodies and stored records. Canonical bytes.
+use crate::Tree;
 use bhram_core::encoding::{put_list, put_option};
 use bhram_core::error::Result;
-use bhram_core::{
-    Amount, BlockHeader, Commit, Decode, Encode, Hash32, LeaderChain, OwnerCommit, Reader, Vote,
-};
-use bhram_ledger::{Genesis, ModuleProof, NoteProof};
+use bhram_core::params::MAX_MODULE_PROOF_BYTES;
+use bhram_core::{Amount, CoreError, Decode, Encode, Hash32, OwnerCommit, Reader, Tx};
 
 macro_rules! record {
     ($(#[$m:meta])* $name:ident, $max:expr, { $($(#[$fm:meta])* $f:ident : $t:ty),* $(,)? }) => {
         $(#[$m])*
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $name { $($(#[$fm])* pub $f: $t),* }
         impl Encode for $name {
             fn encode(&self, o: &mut Vec<u8>) { $(self.$f.encode(o);)* }
@@ -23,263 +22,253 @@ macro_rules! record {
     };
 }
 
-const CERT: usize = BlockHeader::MAX_BYTES + Commit::MAX_BYTES;
-
-record!(
-    /// A final header of a zone with the witnesses' signatures.
-    Certificate, CERT, { header: BlockHeader, commit: Commit }
-);
 record!(
     /// Lock coins for `to` in a zone.
-    Enter, 80, { zone: Hash32, to: OwnerCommit, amount: Amount }
+    Enter, 72, { zone: Hash32, to: OwnerCommit, amount: Amount }
 );
 record!(
-    /// Prove an [`Exit`] of the zone.
-    Claim, 48 + CERT + ModuleProof::MAX_BYTES,
-    { zone: Hash32, n: u64, cert: Certificate, proof: ModuleProof }
+    /// The zone's next step. The payments and the opened tree are the
+    /// proof of the same transaction, see [`StepData`]; its hash is here,
+    /// so the author's signature covers them.
+    Step, 92, {
+        zone: Hash32,
+        /// Counts from 0 without gaps.
+        number: u64,
+        /// How many waiting items it takes in, in their order.
+        taken: u32,
+        /// Fees of all payments in it, paid out to its author.
+        fees: Amount,
+        /// The zone's tree afterwards.
+        root: Hash32,
+        /// [`bhram_core::ModuleProof::commitment`] of the data.
+        data: Hash32,
+    }
 );
-record!(
-    /// Name a claim, to pay it out or to cancel it.
-    ClaimId, 40, { zone: Hash32, n: u64 }
-);
-record!(ShowHeader, 32 + CERT, { zone: Hash32, cert: Certificate });
-record!(Conflict, 32 + 2 * CERT, { zone: Hash32, a: Certificate, b: Certificate });
-record!(DoubleVote, 32 + 2 * Vote::MAX_BYTES, { zone: Hash32, a: Vote, b: Vote });
-record!(ClaimNote, 32 + NoteProof::MAX_BYTES, { zone: Hash32, proof: NoteProof });
 
-/// Open a zone. Every witness signs the transaction with the key it
-/// votes with on the main network. `reserve` is locked at once and
-/// belongs to `owner` inside the zone.
+/// Open a zone. Every witness signs with the key it votes with on the
+/// main network. `reserve` goes in at once and belongs to `owner` there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Open {
-    pub epoch_ms: u64,
     pub owner: OwnerCommit,
     pub reserve: Amount,
     /// Strictly ascending.
     pub witnesses: Vec<OwnerCommit>,
-    /// Their leader chains inside the zone, in the same order.
-    pub chains: Vec<LeaderChain>,
 }
 impl Encode for Open {
     fn encode(&self, o: &mut Vec<u8>) {
-        self.epoch_ms.encode(o);
         self.owner.encode(o);
         self.reserve.encode(o);
         put_list(o, &self.witnesses);
-        put_list(o, &self.chains);
     }
 }
 impl Decode for Open {
-    const MAX_BYTES: usize = 68 + (32 + LeaderChain::MAX_BYTES) * crate::MAX_WITNESSES;
+    const MAX_BYTES: usize = 44 + 32 * crate::MAX_WITNESSES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
-            epoch_ms: r.u64()?,
             owner: Decode::decode(r)?,
             reserve: Decode::decode(r)?,
             witnesses: r.list(crate::MAX_WITNESSES, "witnesses")?,
-            chains: r.list(crate::MAX_WITNESSES, "leader chains")?,
         })
     }
 }
 
-/// Coins on their way into a zone, numbered without gaps per zone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Entry {
-    pub to: OwnerCommit,
-    pub amount: Amount,
-}
-impl Encode for Entry {
-    fn encode(&self, o: &mut Vec<u8>) {
-        self.to.encode(o);
-        self.amount.encode(o);
-    }
-}
-impl Decode for Entry {
-    const MAX_BYTES: usize = 40;
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Self {
-            to: Decode::decode(r)?,
-            amount: Decode::decode(r)?,
-        })
-    }
-}
-
-/// The witnesses' statement that these entries stand in the final state
-/// of the main network. A quorum of them signs the transaction: the
-/// same quorum decides everything else in the zone too.
+/// Bring a finished, signed payment of the zone to its door on the main
+/// network, past the witnesses. Anybody may do it for anybody.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Import {
-    pub first: u64,
-    pub entries: Vec<Entry>,
+pub struct Ask {
+    pub zone: Hash32,
+    pub tx: Tx,
 }
-pub const MAX_IMPORT: usize = 256;
-impl Encode for Import {
+impl Encode for Ask {
     fn encode(&self, o: &mut Vec<u8>) {
-        self.first.encode(o);
-        put_list(o, &self.entries);
+        self.zone.encode(o);
+        self.tx.encode(o);
     }
 }
-impl Decode for Import {
-    const MAX_BYTES: usize = 12 + 40 * MAX_IMPORT;
+impl Decode for Ask {
+    const MAX_BYTES: usize = 32 + crate::MAX_ASK_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
-            first: r.u64()?,
-            entries: r.list(MAX_IMPORT, "entries")?,
+            zone: Decode::decode(r)?,
+            tx: Decode::decode(r)?,
         })
     }
 }
 
-/// Coins burned in a zone, to appear elsewhere. The claim and the payout
-/// on the main network each cost `fee`, taken from `amount`; nobody can
-/// raise it afterwards.
+/// What a member needs to compute a step from the root alone.
+#[derive(Debug, Clone)]
+pub struct StepData {
+    /// The zone before the step, opened where it is touched.
+    pub tree: Tree,
+    /// The payments brought to the door that this step takes, exactly as
+    /// they were brought.
+    pub asked: Vec<Tx>,
+    pub txs: Vec<Tx>,
+}
+/// No payment is that small; only a bound for the decoder.
+const MAX_STEP_TXS: usize = 1_024;
+impl Encode for StepData {
+    fn encode(&self, o: &mut Vec<u8>) {
+        self.tree.encode(o);
+        put_list(o, &self.asked);
+        put_list(o, &self.txs);
+    }
+}
+impl Decode for StepData {
+    const MAX_BYTES: usize = MAX_MODULE_PROOF_BYTES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            tree: Decode::decode(r)?,
+            asked: r.list(crate::MAX_TAKEN as usize, "asked payments")?,
+            txs: r.list(MAX_STEP_TXS, "payments of a step")?,
+        })
+    }
+}
+
+/// Coins that leave a zone: the body of a [`crate::LEAVE`] payment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exit {
     pub to: OwnerCommit,
     pub amount: Amount,
-    pub fee: Amount,
-    /// Another zone, or the main network.
+    /// Another zone, or the main network. A zone that is gone counts as
+    /// the main network.
     pub zone: Option<Hash32>,
 }
 impl Encode for Exit {
     fn encode(&self, o: &mut Vec<u8>) {
         self.to.encode(o);
         self.amount.encode(o);
-        self.fee.encode(o);
         put_option(o, &self.zone);
     }
 }
 impl Decode for Exit {
-    const MAX_BYTES: usize = 81;
+    const MAX_BYTES: usize = 73;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             to: Decode::decode(r)?,
             amount: Decode::decode(r)?,
-            fee: Decode::decode(r)?,
             zone: r.option()?,
         })
     }
 }
 
-/// A zone that is stopping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Closing {
-    /// Closed from this epoch on.
-    pub epoch: u64,
-    /// The witnesses signed two histories; nothing from this height on
-    /// counts. `None`: somebody says the zone stands still.
-    pub limit: Option<u64>,
-    /// Last good height shown and its state root.
-    pub last: Option<(u64, Hash32)>,
-}
-
-/// The main network's record of a zone.
+/// The main network's record of a zone: all it keeps of it, besides what
+/// waits at the door.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zone {
-    pub genesis: Genesis,
+    /// Permanent names of the witnesses, ascending.
+    pub witnesses: Vec<OwnerCommit>,
+    pub root: Hash32,
+    /// Steps made so far.
+    pub steps: u64,
+    /// All coins of the zone, those waiting at the door included.
     pub reserve: u64,
-    /// Entries so far.
-    pub entries: u64,
-    pub closing: Option<Closing>,
+    /// Items that came to the door so far, and those taken in.
+    pub came: u64,
+    pub taken: u64,
+}
+impl Encode for Zone {
+    fn encode(&self, o: &mut Vec<u8>) {
+        put_list(o, &self.witnesses);
+        self.root.encode(o);
+        for n in [self.steps, self.reserve, self.came, self.taken] {
+            n.encode(o);
+        }
+    }
+}
+impl Decode for Zone {
+    const MAX_BYTES: usize = 68 + 32 * crate::MAX_WITNESSES;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            witnesses: r.list(crate::MAX_WITNESSES, "witnesses")?,
+            root: Decode::decode(r)?,
+            steps: r.u64()?,
+            reserve: r.u64()?,
+            came: r.u64()?,
+            taken: r.u64()?,
+        })
+    }
 }
 
-/// A proven exit on the main network.
+/// Something at the door of a zone, numbered without gaps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pending {
-    pub exit: Exit,
-    /// Zone height of the proof.
+pub struct Item {
+    pub what: What,
+    /// Block it came in. A step takes only what came in an earlier one.
     pub height: u64,
-    pub ready_epoch: u64,
-    /// Paid. The record stays: it is what stops a second claim.
-    pub done: bool,
+    /// Overdue from this epoch on.
+    pub due: u64,
 }
-impl Pending {
-    /// Set aside for it: all but the fee already spent on the claim.
-    pub fn held(&self) -> u64 {
-        if self.done {
-            0
-        } else {
-            let e = &self.exit;
-            e.amount.micro().saturating_sub(e.fee.micro())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    /// Coins locked for `to`.
+    Coins { to: OwnerCommit, amount: Amount },
+    /// A payment, by [`crate::full_digest`].
+    Asked(Hash32),
+}
+impl Encode for Item {
+    fn encode(&self, o: &mut Vec<u8>) {
+        match &self.what {
+            What::Coins { to, amount } => {
+                o.push(0);
+                to.encode(o);
+                amount.encode(o);
+            }
+            What::Asked(h) => {
+                o.push(1);
+                h.encode(o);
+            }
         }
+        self.height.encode(o);
+        self.due.encode(o);
+    }
+}
+impl Decode for Item {
+    const MAX_BYTES: usize = 57;
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let what = match r.u8()? {
+            0 => What::Coins {
+                to: Decode::decode(r)?,
+                amount: Decode::decode(r)?,
+            },
+            1 => What::Asked(Decode::decode(r)?),
+            _ => return Err(CoreError::Invalid("item at a zone's door")),
+        };
+        Ok(Self {
+            what,
+            height: r.u64()?,
+            due: r.u64()?,
+        })
     }
 }
 
 /// Everything in the main network's table, told apart by a first byte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
-    Zone(Box<Zone>),
-    Entry(Entry),
-    Pending(Pending),
-    /// Where a validator is a witness, and the number of its leader chain
-    /// there.
-    Seat(Hash32, u32),
-    /// A note claimed from a closed zone.
-    Note,
+    Zone(Zone),
+    Item(Item),
 }
 impl Encode for Record {
     fn encode(&self, o: &mut Vec<u8>) {
         match self {
             Record::Zone(z) => {
                 o.push(0);
-                z.genesis.encode(o);
-                z.reserve.encode(o);
-                z.entries.encode(o);
-                o.push(u8::from(z.closing.is_some()));
-                if let Some(c) = &z.closing {
-                    c.epoch.encode(o);
-                    put_option(o, &c.limit);
-                    put_option(o, &c.last.map(|l| l.0));
-                    put_option(o, &c.last.map(|l| l.1));
-                }
-            }
-            Record::Entry(e) => {
-                o.push(1);
-                e.encode(o);
-            }
-            Record::Pending(p) => {
-                o.push(2);
-                p.exit.encode(o);
-                p.height.encode(o);
-                p.ready_epoch.encode(o);
-                o.push(u8::from(p.done));
-            }
-            Record::Seat(z, n) => {
-                o.push(3);
                 z.encode(o);
-                n.encode(o);
             }
-            Record::Note => o.push(4),
+            Record::Item(i) => {
+                o.push(1);
+                i.encode(o);
+            }
         }
     }
 }
 impl Decode for Record {
-    const MAX_BYTES: usize = 128 + Genesis::MAX_BYTES;
+    const MAX_BYTES: usize = 1 + Zone::MAX_BYTES;
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(match r.u8()? {
-            0 => Record::Zone(Box::new(Zone {
-                genesis: Decode::decode(r)?,
-                reserve: r.u64()?,
-                entries: r.u64()?,
-                closing: if r.bool()? {
-                    Some(Closing {
-                        epoch: r.u64()?,
-                        limit: r.option()?,
-                        last: Option::zip(r.option()?, r.option()?),
-                    })
-                } else {
-                    None
-                },
-            })),
-            1 => Record::Entry(Decode::decode(r)?),
-            2 => Record::Pending(Pending {
-                exit: Decode::decode(r)?,
-                height: r.u64()?,
-                ready_epoch: r.u64()?,
-                done: r.bool()?,
-            }),
-            3 => Record::Seat(Decode::decode(r)?, r.u32()?),
-            4 => Record::Note,
-            _ => return Err(bhram_core::CoreError::Invalid("zone record")),
+            0 => Record::Zone(Decode::decode(r)?),
+            1 => Record::Item(Decode::decode(r)?),
+            _ => return Err(CoreError::Invalid("zone record")),
         })
     }
 }
