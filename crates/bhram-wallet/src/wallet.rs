@@ -88,6 +88,7 @@ mod island_side;
 #[path = "wallet_programs.rs"]
 mod program_side;
 pub use program_side::read_package;
+use program_side::Limited;
 #[path = "wallet_joint.rs"]
 mod joint_side;
 pub use joint_side::{JointSigner, JointView};
