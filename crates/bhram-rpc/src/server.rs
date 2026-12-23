@@ -1,5 +1,5 @@
 use crate::*;
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -647,7 +648,17 @@ async fn too_large(req: Request<Body>, next: Next) -> Response {
     if said.is_none_or(|n| n <= MAX_BODY) {
         return next.run(req).await;
     }
-    let read = axum::body::to_bytes(req.into_body(), MAX_BODY * 2);
+    let mut body = req.into_body();
+    // Piece by piece: nothing of it is kept.
+    let read = async {
+        let mut left = MAX_BODY * 2;
+        while let Some(Ok(f)) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+            left = left.saturating_sub(f.data_ref().map_or(0, |d| d.len()));
+            if left == 0 {
+                break;
+            }
+        }
+    };
     let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
     Failure(StatusCode::PAYLOAD_TOO_LARGE, "TOO_LARGE", "the request is too large".into()).into_response()
 }
