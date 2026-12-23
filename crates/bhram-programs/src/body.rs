@@ -10,6 +10,8 @@ pub const UPGRADE: u8 = 58;
 pub const MAX_STEPS: usize = 8;
 pub const MAX_ASSET_NOTES: usize = 64;
 pub const MAX_LENT: usize = 16;
+/// Map entries one step removes.
+pub const MAX_CLEARED: usize = bhram_vm::MAX_WRITES;
 pub const MAX_GUARANTEES: usize = 8;
 pub const MAX_LIMITS: usize = 16;
 pub const MAX_ARGS_BYTES: usize = 32 * 1024;
@@ -113,6 +115,13 @@ pub enum Step {
         units: u64,
         to: OwnerCommit,
     },
+    /// Remove map entries a contract left behind when it ended. The
+    /// storage money goes to who paid it.
+    Clear {
+        instance: Hash32,
+        /// Places in the module's table.
+        entries: Vec<Hash32>,
+    },
 }
 impl Encode for Step {
     fn encode(&self, o: &mut Vec<u8>) {
@@ -151,6 +160,11 @@ impl Encode for Step {
                 units.encode(o);
                 to.encode(o);
             }
+            Self::Clear { instance, entries } => {
+                o.push(3);
+                instance.encode(o);
+                put_list(o, entries);
+            }
         }
     }
 }
@@ -176,6 +190,10 @@ impl Decode for Step {
                 asset: get(r)?,
                 units: r.u64()?,
                 to: get(r)?,
+            },
+            3 => Self::Clear {
+                instance: get(r)?,
+                entries: r.list(MAX_CLEARED, "entries")?,
             },
             _ => return Err(CoreError::Invalid("step")),
         })

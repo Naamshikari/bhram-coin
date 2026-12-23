@@ -574,3 +574,43 @@ impl Gen<'_> {
         }
     }
 }
+
+/// The code of single parts, for comparing with a package.
+pub(crate) struct Parts<'a> {
+    gen: Gen<'a>,
+}
+impl<'a> Parts<'a> {
+    pub fn new(
+        p: &'a Program,
+        messages: &'a mut Vec<String>,
+        vars: Vec<Type>,
+        ensures: &'a [(Expr, String)],
+        invariants: &'a [(Expr, String)],
+    ) -> Self {
+        Self {
+            gen: Gen {
+                p,
+                messages,
+                regs: vars,
+                temps: Vec::new(),
+                ensures,
+                invariants,
+                closing: false,
+                pos: Pos::default(),
+            },
+        }
+    }
+    pub fn stmt(&mut self, kind: StmtKind) -> Result<Block> {
+        let mut out = Block::new();
+        let pos = Pos::default();
+        self.gen.stmts(&[Stmt { pos, kind }], &mut out)?;
+        Ok(out)
+    }
+    /// Types of all registers used so far.
+    pub fn regs(&self) -> &[Type] {
+        &self.gen.regs
+    }
+    pub fn message(&self, i: u16) -> Option<&String> {
+        self.gen.messages.get(usize::from(i))
+    }
+}

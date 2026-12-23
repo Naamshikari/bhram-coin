@@ -139,6 +139,15 @@ impl Code {
         Ok(Self { id: Id(Package::hash(&bytes)), bytes, package })
     }
 
+    /// Who may call what, then the promises: only what was found in the
+    /// code. A package whose own words say more than its code does is
+    /// shown without any.
+    pub fn promises(&self) -> Vec<String> {
+        let needs = bhram_lang::conditions(&self.package).into_iter()
+            .flat_map(|(f, all)| all.into_iter().map(move |c| format!("{f} needs: {c}")));
+        needs.chain(bhram_lang::promises(&self.package).unwrap_or_default()).collect()
+    }
+
     fn arguments(&self, f: &Func, values: &[String]) -> Result<Vec<Value>> {
         bhram_lang::read_arguments(&self.package, &f.params, values)
             .map_err(|e| WalletError::NotAllowed(match &e.help { Some(x) => format!("{} ({x})", e.message), None => e.message.clone() }))
@@ -150,18 +159,18 @@ impl Code {
         ActionView { name: f.name.clone(),
             params: f.params.iter().map(|q| Named { name: q.name.clone(), kind: bhram_lang::show_type(&self.package, &q.ty), value: None }).collect(),
             uses: effect::ALL.iter().filter(|e| f.effects & e.0 != 0).map(|e| e.1).collect(),
-            fee: self.fee(f.cost, usize::try_from(args).unwrap_or(usize::MAX), 0, assets) }
+            fee: self.fee(fees::call_cost(&self.package, f), usize::try_from(args).unwrap_or(usize::MAX), fees::notes_needed(&self.package, f), assets) }
     }
 
     /// The same sum as `bhram_programs::price`.
     fn fee(&self, own: u64, args: usize, notes: usize, assets: u64) -> u64 {
         let bytes = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
         fees::run(fees::run_cost(notes).saturating_add(own)
-            .saturating_add(fees::step_cost(bytes, fees::state_bytes(&self.package), args)), assets)
+            .saturating_add(fees::step_cost(bytes, fees::load_cost(&self.package), args)), assets)
     }
 
     pub fn view(&self) -> PackageView {
-        PackageView { package: self.id, name: self.package.name.clone(), bytes: self.bytes.len(), promises: self.package.claims.clone(),
+        PackageView { package: self.id, name: self.package.name.clone(), bytes: self.bytes.len(), promises: self.promises(),
             can_change: self.package.upgrade.is_some(),
             open_assets: self.package.assets.iter().filter_map(|a| match a { Asset::Param { name } => Some(name.clone()), _ => None }).collect(),
             create: self.action(&self.package.create, fees::own_assets(&self.package)),
@@ -179,7 +188,7 @@ impl Code {
     pub fn contract(&self, id: Id, c: &Contract) -> Result<ContractView> {
         let p = &self.package;
         let named = |fields: &[bhram_vm::Field], bytes: &[u8]| self.named(fields, bytes);
-        Ok(ContractView { contract: id, package: self.id, name: p.name.clone(), promises: p.claims.clone(),
+        Ok(ContractView { contract: id, package: self.id, name: p.name.clone(), promises: self.promises(),
             terms: named(&p.terms, &c.terms)?, state: named(&p.state, &c.state)?,
             holds: p.holds.iter().zip(&c.holds).filter_map(|(f, n)| match f.ty {
                 Type::Coin(a) => Some(Named { name: f.name.clone(), kind: bhram_lang::show_type(p, &f.ty), value: Some(bhram_lang::show_amount(p, a, *n)) }),
@@ -233,7 +242,7 @@ fn pick(f: &Facts<'_>, need: &BTreeMap<Hash32, u64>) -> Result<Vec<Hash32>> {
 pub fn publish(code: &Code) -> Order {
     Order { kind: PUBLISH, body: code.bytes.clone(), deposit: 0, fee: fees::publish(code.bytes.len()), notes: Vec::new(), run: None,
         call: Some(CallPreview { contract: None, package: code.id, name: code.package.name.clone(), changes: Vec::new(), signs_inside: false,
-            promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), with: Vec::new(), until_ms: None }) }
+            promises: code.promises(), can_change: code.package.upgrade.is_some(), with: Vec::new(), until_ms: None }) }
 }
 
 pub fn upgrade(contract: Id, change: CodeChange) -> Order {
@@ -308,13 +317,13 @@ pub fn call(f: &Facts<'_>, code: &Code, at: Option<(Id, &Contract)>, given: &[Id
     if !signs && !f.with.is_empty() { return no("this action asks nobody for a signature"); }
     let lend: Vec<OwnerCommit> = if signs { f.names.iter().chain(&f.with).copied().collect() } else { Vec::new() };
     if lend.len() > bhram_programs::MAX_LENT { return no("too many signatures for one call"); }
-    let fee = code.fee(func.cost, raw.len(), notes.len(), if at.is_none() { fees::own_assets(p) } else { 0 });
+    let fee = code.fee(fees::call_cost(p, func), raw.len(), notes.len(), if at.is_none() { fees::own_assets(p) } else { 0 });
     let step = match at {
         None => Step::Create { package: h(code.id), assets: given.iter().map(|i| h(*i)).collect(), lend, args: raw },
         Some((id, _)) => Step::Call { instance: h(id), package: h(code.id), action: index, seq: None, lend, args: raw },
     };
     let view = CallPreview { contract: at.map(|a| a.0), package: code.id, name: p.name.clone(), changes: Vec::new(), signs_inside: signs,
-        promises: p.claims.clone(), can_change: p.upgrade.is_some(), with: f.with.iter().map(|w| Address(*w).to_string()).collect(),
+        promises: code.promises(), can_change: p.upgrade.is_some(), with: f.with.iter().map(|w| Address(*w).to_string()).collect(),
         until_ms: (!f.with.is_empty()).then(|| f.now_ms.saturating_add(JOINT_LIFE_MS)) };
     order(f, deposit, fee, notes, step, Some(view))
 }
@@ -389,7 +398,7 @@ pub fn traces(tx: &bhram_core::Tx) -> (Vec<Id>, Vec<Id>) {
     let at = run.steps.iter().enumerate().filter_map(|(i, s)| match s {
         Step::Create { .. } => Some(Id(bhram_programs::instance_id(&hash, u32::try_from(i).ok()?).0)),
         Step::Call { instance, .. } => Some(Id(instance.0)),
-        Step::Send { .. } => None,
+        Step::Send { .. } | Step::Clear { .. } => None,
     }).collect();
     (run.notes.iter().map(|n| Id(n.0)).collect(), at)
 }
@@ -418,7 +427,11 @@ pub fn format_units(units: u64, decimals: u8) -> String {
     let (whole, part) = s.split_at(s.len().saturating_sub(places));
     format!("{whole}.{part}")
 }
-pub fn contract(record: &[u8]) -> Result<Contract> { Contract::from_bytes(record).map_err(|_| WalletError::NotAllowed("this is not a contract".into())) }
+pub fn contract(record: &[u8]) -> Result<Contract> { 
+    let c = Contract::from_bytes(record).map_err(|_| WalletError::NotAllowed("this is not a contract".into()))?;
+    if c.mode == bhram_programs::MODE_ENDED { return no("this contract has ended"); }
+    Ok(c)
+}
 pub fn held(record: &[u8], me: &OwnerCommit) -> Option<AssetHeld> {
     bhram_programs::AssetNote::from_bytes(record).ok().filter(|n| n.owner == *me).map(|n| AssetHeld { asset: Id(n.asset.0), units: n.units })
 }

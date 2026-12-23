@@ -14,12 +14,14 @@ mod gen;
 mod hir;
 mod lex;
 mod parse;
+mod promises;
 pub mod prove;
 mod read;
 pub mod scenario;
 
 pub use error::{Error, Pos, Result};
 pub use format::format;
+pub use promises::{conditions, promises};
 pub use read::{read_arguments, read_value};
 
 use bhram_vm::{Asset, Entry, Env, Instance, Outcome, Package, Trap, Type, Value};
@@ -83,14 +85,15 @@ pub fn compile(source: &str) -> Result<Compiled> {
         .contract
         .as_ref()
         .map_or(Pos { line: 1, col: 1 }, |c| c.pos);
-    if let Err(e) = bhram_vm::verify(&package) {
-        // Limits of size and cost are found here; anything else would be
-        // a fault of this compiler, and is refused just the same.
-        return Err(Error::new(
-            start,
-            format!("the compiled code is refused: {e}"),
-        ));
-    }
+    // Limits of size and cost are found here; anything else would be a
+    // fault of this compiler, and is refused just the same.
+    let bounds = bhram_vm::verify(&package)
+        .map_err(|e| Error::new(start, format!("the compiled code is refused: {e}")))?;
+    many(&package, &bounds, start)?;
+    promises(&package).map_err(|why| {
+        Error::new(start, format!("a promise cannot be read back: {why}"))
+            .help("write it more simply, with values in the place of constants")
+    })?;
     let bytes = package.to_bytes();
     if Package::from_bytes(&bytes).as_ref() != Ok(&package) {
         return Err(Error::new(start, "the compiled package is too large"));
@@ -107,6 +110,27 @@ pub fn compile(source: &str) -> Result<Compiled> {
         program,
         tests,
     })
+}
+
+/// A call that would pay or change more than one call may is refused when
+/// it happens, perhaps for ever; the author learns it here.
+fn many(p: &Package, bounds: &[bhram_vm::verify::Bounds], pos: Pos) -> Result<()> {
+    for (f, b) in std::iter::once(&p.create).chain(&p.actions).zip(bounds) {
+        for (n, max, what) in [
+            (b.payments, bhram_vm::MAX_PAYMENTS, "make {n} payments"),
+            (b.writes, bhram_vm::MAX_WRITES, "change {n} map entries"),
+        ] {
+            if n > max as u64 {
+                let what = what.replace("{n}", &n.to_string());
+                return Err(Error::new(
+                    pos,
+                    format!("`{}` could {what}, and one call may do {max}", f.name),
+                )
+                .help("make the list or the loop shorter, or let each person take their own part"));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Compiled {

@@ -149,7 +149,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let (terms, state, holds) = v.map(|v| (v.terms, v.state, v.holds)).unwrap_or_default();
         Ok(JointView { id: Id(r.tx.hash().0), contract: r.contract, package: r.package, name: code.package.name.clone(), call: f.name.clone(),
             values: code.named(&f.params, &r.args).map_err(|_| odd("its values do not fit the action"))?, terms, state, holds,
-            promises: code.package.claims.clone(), can_change: code.package.upgrade.is_some(), vault, gets,
+            promises: code.promises(), can_change: code.package.upgrade.is_some(), vault, gets,
             fee: if i_pay || payer == me { r.tx.fee.micro() } else { 0 }, payer,
             complete: signers.iter().all(|s| s.signed), signers, until_ms: r.run.before_ms,
             expired: chain_ms.max(self.clock.now_ms()) >= r.run.before_ms, refused_now })

@@ -2,8 +2,10 @@ language 1;
 use std.time;
 
 // A subscription. The customer puts in money once; the shop can take the
-// agreed price once per period, never more, never early. The customer
-// can leave at any time with everything not yet due.
+// agreed price once per period, never more, never early. A period it did
+// not collect stays due as long as there was money for it; one without
+// money lapses when new money comes. The customer can leave at any time
+// with everything not yet due.
 contract Subscription {
   terms {
     customer: Key,
@@ -40,7 +42,11 @@ contract Subscription {
     keep;
   }
 
+  // New money pays for periods to come, not for those that had none.
   action top_up(more: Coin<BHRAM>) {
+    let open = periods(start, period, now()) + 1 - taken;
+    let covered = div_down(units(value(budget)), units(price));
+    if open > covered { taken += open - covered; }
     put(budget, more);
     keep;
   }
@@ -93,4 +99,18 @@ test "after a long time the shop gets at most the budget" {
   call cancel() by ana;
   expect paid(key("shop")) == 10.0 BHRAM;
   expect paid(ana) == 0.0 BHRAM;
+}
+
+test "new money does not pay for a pause" {
+  let ana = key("ana");
+  let shop1 = key("shop");
+  create(ana, shop1, 2.0 BHRAM, 30 days, 4.0 BHRAM);
+  call collect() by shop1;
+  wait 150 days;
+  call top_up(10.0 BHRAM);
+  call collect() by shop1;
+  fails call collect() by shop1: "nothing is due yet";
+  expect value(budget) == 10.0 BHRAM;
+  wait 30 days;
+  call collect() by shop1;
 }

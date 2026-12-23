@@ -264,7 +264,16 @@ fn bank(rate: u64) -> World {
             (9, 0, r),
         ],
     );
-    let args = vec![key(9), int(rate), int(2 * M), amt(1_000 * M), key(1)];
+    let args = vec![
+        key(9),
+        key(8),
+        int(rate),
+        int(M),
+        int(2 * M),
+        Value::Time(w.now + 3_000 * 24 * HOUR),
+        amt(1_000 * M),
+        key(1),
+    ];
     w.go("create", 9, &[], args).unwrap();
     w
 }
@@ -368,11 +377,21 @@ fn the_first_lender_cannot_inflate_a_share() {
     let r = 1 << 40;
     let mut w = World::new("lending", &[(9, 0, r), (2, 0, r)]);
     // Eve runs the oracle too, and starts with the least possible.
+    let last = Value::Time(w.now + 1_000 * 24 * HOUR);
     w.go(
         "create",
         9,
         &[],
-        vec![key(9), int(10_000), int(1), amt(1_001), key(9)],
+        vec![
+            key(9),
+            key(9),
+            int(10_000),
+            int(M),
+            int(M),
+            last,
+            amt(1_001),
+            key(9),
+        ],
     )
     .unwrap();
     // `repay` for a debt that does not exist is refused, so no gift.

@@ -159,7 +159,7 @@ fn cost(path: &str) -> Res {
             .fold(0u64, u64::saturating_add)
     };
     let len = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
-    let state = fees::state_bytes(p);
+    let (state, load) = (fees::state_bytes(p), fees::load_cost(p));
     println!(
         "deposit while a contract is open: at most {}",
         bhram(fees::contract_deposit(
@@ -176,14 +176,14 @@ fn cost(path: &str) -> Res {
         );
         println!("deposit per entry of `{}`: at most {}", m.name, bhram(d));
     }
-    println!("\n{:<20}{:>10}  smallest fee, at most", "", "cost");
+    println!("\n{:<20}{:>10}  fee, at most", "", "cost");
     for (f, assets) in
         std::iter::once((&p.create, fees::own_assets(p))).chain(p.actions.iter().map(|a| (a, 0)))
     {
-        let around = fees::step_cost(c.bytes.len() as u64, state, len(bytes(&f.params)));
-        let all = fees::run_cost(0)
+        let around = fees::step_cost(c.bytes.len() as u64, load, len(bytes(&f.params)));
+        let all = fees::run_cost(fees::notes_needed(p, f))
             .saturating_add(around)
-            .saturating_add(f.cost);
+            .saturating_add(fees::call_cost(p, f));
         println!(
             "{:<20}{:>10}  {}",
             f.name,
@@ -192,7 +192,7 @@ fn cost(path: &str) -> Res {
         );
     }
     println!(
-        "\nThe cost is the worst case, {} is the most an action may have.",
+        "\nThe fee is for one note of each other asset paid in; more notes, and paying more\nthan four people, cost a little extra. The cost is the worst case, {} is the most an action may have.",
         bhram_vm::MAX_ACTION_COST
     );
     Ok(true)
