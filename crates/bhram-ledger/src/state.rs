@@ -854,10 +854,15 @@ impl Ledger {
         // pay nothing, so without a limit they could stall a proposer.
         // This is about choosing, not about which blocks are valid.
         let mut wasted = 0u32;
+        // Who caused it, by key and note: the rest of theirs waits for
+        // another block before anybody else's does.
+        let mut stuck: BTreeSet<[u8; 32]> = BTreeSet::new();
         for tx in candidates {
-            if wasted > crate::module::MAX_VERIFY_UNITS
-                && matches!(tx.payload, bhram_core::Payload::Module { .. })
-            {
+            let module = matches!(tx.payload, bhram_core::Payload::Module { .. });
+            let mut from = tx.signer_commits().into_iter().map(|s| s.0);
+            let late = from.any(|s| stuck.contains(&s))
+                || tx.inputs.iter().any(|i| stuck.contains(&i.note.0));
+            if module && (late || wasted > crate::module::MAX_VERIFY_UNITS) {
                 continue;
             }
             let len = tx.to_bytes().len();
@@ -876,6 +881,10 @@ impl Ledger {
                     if !matches!(e, Error::BlockFull(_)) {
                         let units = trial.verify_units.saturating_sub(l.verify_units);
                         wasted = wasted.saturating_add(units);
+                        if units > 0 {
+                            stuck.extend(tx.signer_commits().iter().map(|s| s.0));
+                            stuck.extend(tx.inputs.iter().map(|i| i.note.0));
+                        }
                     }
                     // A temporary one stays in the pool; perhaps the
                     // next block has room.
