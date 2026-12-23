@@ -142,6 +142,41 @@ fn every_cell_and_every_constraint_matters() {
     assert_eq!(missing, Vec::<usize>::new(), "constraints nothing breaks");
 }
 
+/// The single cells no constraint reads may all be anything at once, in
+/// real and in dummy inputs: free one by one could still mean tied to
+/// each other.
+#[test]
+fn unused_cells_together() {
+    for dummy in [false, true] {
+        let (s, mut w) = honest(13, [500, 0, 400, 100], 0, 0);
+        w.inputs[1].dummy = dummy;
+        let c = Checker::new(&s);
+        let mut t = trace(&s, &w);
+        let mut changed = 0;
+        let mut x: u32 = 2_463_534_242;
+        for (at, v) in t.iter_mut().enumerate() {
+            let (row, column) = (at / col::WIDTH, at % col::WIDTH);
+            if !free(row, column) {
+                continue;
+            }
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let range = match column {
+                col::DIR => 2,
+                col::CARRY..col::M => 3,
+                _ => 1 << 30,
+            };
+            *v = F::from_u32(x % range);
+            changed += 1;
+        }
+        // 64 slots: 2 rows of 16 limbs, 4 rows of 8 carries less two
+        // cells, and dir everywhere but in 56 cells.
+        assert_eq!(changed, 64 * (32 + 32) - 2 + ROWS - 56);
+        assert_eq!(c.all(&t), Vec::<usize>::new());
+    }
+}
+
 /// What one cell at a time cannot show: these columns are not used in
 /// these slots, so the whole run may be anything. Nothing else may.
 #[test]

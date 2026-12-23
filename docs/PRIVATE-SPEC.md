@@ -23,9 +23,11 @@ Accepting means, except with negligible chance: the prover knows two spent notes
 
 1. `commitments[j] = Note(owner'_j, v'_j, b'_j)` for the made notes;
 2. for each spent note i there are keys `ask, nk` with `owner = Owner(ask, nk)`, `cm = Note(owner, v_i, b_i)`, and a position `pos < 2^28` with `nullifiers[i] = Null(nk, cm, pos, tree)`;
-3. for each spent note, `v_i = 0`, or `cm` is leaf `pos` of the tree of depth 28 with this root;
+3. for each spent note, `v_i = 0`, or `cm` is leaf `pos` of the tree of depth 28 with this root (a spent note that is not in the tree is called a dummy);
 4. all four values are below 2^49;
 5. `v_0 + v_1 + value_in = v'_0 + v'_1 + value_out` as integers.
+
+A note of value 0 has no single nullifier: a dummy proves its keys, its commitment and its nullifier, but `pos` is any number below 2^28 of the prover's choice. Section 9 says why that is harmless.
 
 Not part of the proof, checked elsewhere (section 9): that the root is known, that nullifiers are new and different from each other, and the balance of the pool.
 
@@ -222,7 +224,15 @@ Three column runs may hold other values than the prover's program writes, whole 
 | pos | OWNER, NOTE, NULL and output slots (0, 1, 2, 31, 32, 33, 62, 63), each slot by itself | the path uses it only from the first NODE slot on, where 27 sets it from the hashed position; 28 forces it to 0 at the top. The nullifier hashes the message words, not this column |
 | real | slots 62 and 63, 0 or 1 but the same in both | it belongs to an input: 32 and 23 use it in (I+1, 1) and (I+30, 31), and 33 holds it from slot I to there. Outputs have no dummy flag: their value always counts |
 
-Changing them changes nothing that is public or added up. The test `unused_column_runs` rewrites each whole run and checks that exactly these are free.
+Besides these runs, single cells of columns that are used elsewhere, in every slot. No constraint reads them; only the ranges of 4.4 A hold there:
+
+| column | free in | where it is read |
+|---|---|---|
+| a, c (all 16 limbs) | rows 0, 1 | rows 2..31: row 2 by 6, 7 and 8, rows 2..30 as input and 3..30 as output of a half-round, 30 and 31 by 13..16, 31 as the digest |
+| k (0, 1 or 2) | rows 0, 1, 2, 31, except k[0][0] and k[0][1] in row 2047 | rows 3..30, as k' of the half-round before (11); row 2047 by 34 |
+| dir (0 or 1) | every row except row 0 of a NODE slot | row 0 of a NODE slot, as dir' of the row before (21, 22, 27) |
+
+Changing any of all these changes nothing that is public or added up. Tests: `every_cell_and_every_constraint_matters` changes every cell by itself, `unused_cells_together` fills all these single cells at once with random values, `unused_column_runs` rewrites each whole run; exactly the cells listed here are free.
 
 ## 5. Proof bytes [P3]
 
@@ -251,7 +261,7 @@ Encoding is postcard 1.x: a list is its length as an unsigned LEB128 number foll
 
 Trees are always in the order mask, trace, quotient. For 14: `rows` is list(36 queries) of list(matrix) of list of F with row widths mask [10], trace [338], quotient [10 x 8]; `salts` is list(36) of list(matrix) of list of 5 F; `hashes` is a list of digests whose number follows from 7.4. For 15: `siblings` is list(36) of list of 7 E; `salts` is list(36) of list(1) of list of 5 F; `hashes` as before.
 
-Refuse with `ENCODING`: bytes run out; bytes left over; an option byte above 1; a field element not below p; a LEB128 number not in its shortest form or above 2^64-1; a list length above the bytes that remain; a list of roots (1, 2, 3, 12) whose length is not a power of two; field 7 present without 6, field 6 present but empty, or both present with different lengths.
+Refuse with `ENCODING`: bytes run out; bytes left over; an option byte above 1; a field element not below p; a LEB128 number not in its shortest form or above 2^64-1; a list length above the bytes that remain; a list of roots (1, 2, 3, and each inner list of 12) whose length is not a power of two; field 7 present without 6, field 6 present but empty, or both present with different lengths.
 
 ## 6. Transcript [P3]
 
@@ -334,8 +344,10 @@ If `zeta^2048 = 1`: `BAD_CHALLENGE`, before anything after zeta (no way to cause
 
 - equal indices must have equal rows and salts, else fail;
 - level by level from the leaves: take the present nodes' parents in ascending order; for each, its two children left to right; a child that is not itself present is the next unused digest of `hashes`;
-- `hashes` must be used up exactly, else `SHAPE`;
+- `hashes` must be used up exactly, else `SHAPE`. How many are needed follows from I alone, so this is decided before any root is compared: a tree with a wrong row and a wrong count gives `SHAPE`;
 - the last node must equal the root, else fail.
+
+Of several trees, each is checked completely before the next: a wrong root in the mask tree is reported even if a later tree has a wrong count.
 
 Check the three input trees with D = 17, I = the q_j. Failure is `INPUT_TREE`.
 
@@ -366,7 +378,7 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
 
 ## 9. Around the proof
 
-**Context of a transaction.** Integers LE; a list is a u32 count then items; `lock` is one byte 0 or 1 and then the lock.
+**Context of a transaction.** Integers LE; a list is a u32 count then items; an option is one byte, 0 (nothing) or 1 and then the value.
 
     unsigned(tx) = version (u16, now 2) | genesis hash | kind (u8: 32 shield, 33 transfer, 34 unshield)
                    | body length (u32) | body | inputs | outputs | fee (u64) | valid_until (u64)
@@ -375,7 +387,22 @@ Not checkable by a verifier, listed so that nobody mistakes it for noise. Every 
     id           = tagged("tx", unsigned(tx))
     context      = tagged("pool-context", id)
 
-The proof is not in the body. It travels beside the signers as the transaction's module proof (`Tx::proof`, form 1, the raw bytes), which is outside the id: the id does not depend on the proof, and the proof is made for the id. A pool transaction without a raw proof is refused (form 0), as is one with a pruned proof (form 2, which only a node serving old history uses). value_in = deposit for a shield, else 0. value_out = 0 for a shield, else outputs + fee. `shield.tx` is a complete example.
+    input        = note id (32) | unlock
+    unlock       = 0 (the owner's key) | 1, preimage length (u32), preimage | 2 (refund) | 3 (draw)      (first number: u8)
+    output       = amount (u64, micro units) | owner (32) | option of lock
+    lock         = 0 | unlock_at_ms (u64)
+                 | 1 | hash (32) | refund_to (32) | refund_at_ms (u64)
+                 | 2 | threshold (u8) | list of members (32 each)
+                 | 3 | spender (32) | limit (u64) | period_ms (u64) | start_ms (u64) | option of expires_at_ms (u64)
+                     | list of payees (32 each) | revocable (u8, 0 or 1) | period (u64) | spent (u64)           (first number: u8)
+
+    whole tx     = unsigned(tx) | list of signers | module proof
+    signer       = keys | signature                          (layout: KEYS.md; not needed to check the pool's proof)
+    module proof = 0 (none) | 1 | proof length (u32, 1 to 212,992; the pool refuses more than 174,080, see 7.1) | proof bytes | 2 | tagged hash (32)      (first number: u8)
+
+Nothing follows the module proof. Where another number or byte than the ones above stands, or bytes are left over, the transaction does not decode.
+
+The proof is not in the body. It travels beside the signers as the transaction's module proof (`Tx::proof`, form 1, the raw bytes), which is outside the id: the id does not depend on the proof, and the proof is made for the id. A pool transaction without a raw proof is refused (form 0), as is one with a pruned proof (form 2, which only a node serving old history uses). value_in = deposit for a shield, else 0. value_out = 0 for a shield, else the sum of the outputs' amounts + fee. `shield.tx` is a complete example.
 
 **Rules of the ledger**, in this order: a raw proof beside the signers; fee at least 10,000; the shape for the kind (a shield has inputs and a deposit; the others have no inputs, signers or deposit; only an unshield has outputs); the two nullifiers differ; the root is known for that tree number; neither nullifier was used; the balance after the transaction is within 0 and the supply cap; the proof (section 7, which starts with its size). Nothing is written before all hold.
 
@@ -385,6 +412,14 @@ The proof is not in the body. It travels beside the signers as the transaction's
 2. by `deposit_public(owner, value, blinding)`, for other modules of the ledger: value above 0, the commitment `Note(owner, value, blinding)` is computed there, and exactly `value` is added to the balance in the same step. The second leaf is 32 zero bytes.
 
 No interface takes a ready-made commitment. Whoever could append one could put a note of any value behind a smaller payment, and only its maker would know. In the program the type system enforces it: only the function that checks the proof makes the value that the writing function takes (tests: two examples in `state.rs` that must not compile, and `a_public_deposit_is_worth_what_was_paid`).
+
+**Many nullifiers of one dummy.** Whoever makes a payment can take any `pos` for a dummy, so one note of value 0 gives up to 2^28 nullifiers per tree, all of them accepted. This is harmless:
+
+- *Money:* a dummy counts as 0 (constraint 32), whatever its nullifier. A note with a value cannot be a dummy, so it has its one true position and one nullifier per tree number, and the tree number must be that of its root.
+- *Other people:* a nullifier is a hash keyed with the note's own `nk`. To use up the nullifier of somebody's note one would have to find a second input of the hash or know its key.
+- *Growth of the state:* choosing positions gives nothing that a dummy with fresh random keys or blinding does not give already. Every transaction adds exactly two nullifiers and two leaves, dummies or not, and pays the fee for it. Nullifiers are kept for ever: 2 x 32 bytes of keys per transaction, before the store's own overhead. At the smallest fee (0.01 BHRAM) 1 GB of keys costs 15.6 million transactions, 156,000 BHRAM in fees and about 2.5 TB of proofs that must be sent through blocks. The fee, not the dummy rule, is what limits this growth, for all payments alike.
+
+A second verifier has nothing to do here. A wallet must not take "this nullifier was seen" as more than what it is for a note of value 0.
 
 ## 10. Test vectors
 
@@ -404,3 +439,4 @@ Beyond these, compare the two verifiers on random damage of the valid proofs; bo
 1. Plonky3 0.8.0 accepts a commitment with 2, 4, ... roots and looks only at the first. Harmless for soundness, but a stricter verifier would have disagreed. Fixed: refused in 7.1.
 2. The author expected 4 quotient chunks; there are 8, because the masking raises the degree that is rounded up to a power of two. The program was consistent; the first draft of this text was wrong.
 3. No other difference: the Python transcription accepts and refuses the 67 vectors with the same reasons as the program, and again on 2,000 randomly damaged proofs (old parameters) and on 1,500 (rate 1/32, 36 queries, 22 Dec). It also compares the three seeds of section 6 as printed here with those it derives, so a change of parameters cannot leave an old constant in this text: after the change two of them were stale and are now corrected.
+4. The second verifier (`bhram-verify2`, written from this text by someone who had not seen the program; branch verify2, c5796f0) agrees on the 67 vectors. The program in turn gives the second verifier's answer, reason included, on its 8,099 damaged proofs and on its 5 pairs of faults whose order this text had left open (22 Dec 2026). Those orders are now stated in 7.4; the readings the second verifier chose were the program's. Since then a payment needs both (PRIVATE-POOL.md, Two verifiers), and the test `vectors.rs` compares them on all of these.
