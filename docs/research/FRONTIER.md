@@ -168,6 +168,7 @@ So the answer to "who pushes" becomes: **nobody**. Anyone may propose; bonds dec
 - *Offline:* a band signed before going offline lets a stable payment happen without internet, within the band and the offline limits. Not designed further here.
 **Relatives:** Stable Channels; discreet log contracts (oracle-signed settlement) [K]; RAI's moving target [K]; price bands of exchanges [K]. **Not found together:** a counterparty-signed band that bounds the payer's and payee's collusion at the tap, on linear coins, with no issuer.
 **Measure:** how many Bob-side takers at what fee; band renewal traffic; how often a week's fall exceeded common margins in public price history.
+**Worked out later the same day in docs/SWAP.md, with three corrections:** AnyHedge on Bitcoin Cash already does the two-sided swap, so the core is not new; the upper edge of the band protects nobody, one offered price is enough; and by theory the fee should go from Bob to Ann. Verdict there: not now.
 
 ### C. Safe by default for ordinary people
 
