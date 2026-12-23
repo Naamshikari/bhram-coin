@@ -18,9 +18,10 @@ pub fn program() -> PathBuf {
     }
     let name = format!("bhram{}", std::env::consts::EXE_SUFFIX);
     let kind = if cfg!(debug_assertions) { "debug" } else { "release" };
-    let beside = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join(&name);
+    // Cargo versions put a test at different depths below that folder.
+    let here = std::env::current_exe().unwrap();
     let there = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target").join(kind).join(&name);
-    [beside, there].into_iter().find(|p| p.is_file()).expect("build it first: cargo build -p bhram-node")
+    here.ancestors().map(|d| d.join(&name)).chain([there]).find(|p| p.is_file()).expect("build it first: cargo build -p bhram-node")
 }
 fn start(dir: &Path) -> Core {
     start_with(dir, program())
