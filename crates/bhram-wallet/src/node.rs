@@ -116,7 +116,7 @@ impl<N: Node> HttpChain<N> {
         let time_ms = l.block(self, height).await?.header.time_ms;
         *trust = l.save();
         let notes = self.prove_notes(trust, address, ids).await?;
-        Ok(notes.into_iter().map(|n| TxFact { id: n.id, height, time_ms,
+        Ok(notes.into_iter().map(|n| TxFact { id: n.id, height, time_ms, refused: false, inside: 0,
             kind: match open.get(&n.id).copied().flatten() {
                 Some(ModuleId::Offline) => "offline_paid",
                 Some(ModuleId::Island) => "island_paid",
@@ -140,6 +140,7 @@ impl<N: Node> HttpChain<N> {
         let hash = tx.hash();
         let mut spent: Vec<Id> = tx.inputs.iter().map(|i| Id(i.note.0)).collect();
         let (used, contracts) = crate::programs::traces(tx);
+        let inside = used.len();
         spent.extend(used);
         let mut created: Vec<NoteFact> = tx.output_notes().into_iter().filter(|n| n.owner == me)
             .map(|n| NoteFact { id: Id(n.id.0), value: n.value.micro(), height, owner: None, proven: true,
@@ -163,7 +164,7 @@ impl<N: Node> HttpChain<N> {
         }
         with.sort();
         with.dedup();
-        TxFact { id: Id(hash.0), height, time_ms, kind: match tx.kind() {
+        TxFact { id: Id(hash.0), height, time_ms, refused: false, inside, kind: match tx.kind() {
                 TxKind::Module(bhram_private::SHIELD) => "private_in".into(),
                 TxKind::Module(bhram_private::UNSHIELD) => "private_out".into(),
                 TxKind::Module(bhram_programs::PUBLISH) => "program_published".into(),

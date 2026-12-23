@@ -143,6 +143,12 @@ impl NoteId {
     pub fn from_tx(tx: &TxHash, index: u32) -> Self {
         Self(tagged_hash("note", &[&tx.0, &index.to_le_bytes()]))
     }
+    /// What goes back of the `index`-th input of a transaction that was
+    /// refused after its work. A number of its own: the outputs of that
+    /// transaction never came to be, and nobody may take this for one.
+    pub fn refund(tx: &TxHash, index: u32) -> Self {
+        Self(tagged_hash("refund-note", &[&tx.0, &index.to_le_bytes()]))
+    }
     /// The `index`-th note written into genesis.
     pub fn genesis(index: u32) -> Self {
         Self(tagged_hash("genesis-note", &[&index.to_le_bytes()]))

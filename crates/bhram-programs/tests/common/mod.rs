@@ -6,7 +6,7 @@ pub mod chain;
 use bhram_core::params::{HEARTBEAT_MS, MIN_FEE_MICRO};
 use bhram_core::*;
 pub use bhram_lang::{compile, Compiled};
-use bhram_ledger::module::{Module, ModuleId, ModuleVersion, Store};
+use bhram_ledger::module::{ModuleId, ModuleVersion, Store};
 use bhram_ledger::params::MIN_BLOCK_MS;
 use bhram_ledger::{Error, Ledger};
 use bhram_programs::*;
@@ -86,12 +86,9 @@ pub fn call(p: &Compiled, at: Hash32, action: &str, lend: &[&KeyPair], args: Vec
 
 impl World {
     pub fn new(epoch_ms: u64) -> Self {
-        Self::with(epoch_ms, Arc::new(Programs))
-    }
-    pub fn with(epoch_ms: u64, m: Arc<dyn Module>) -> Self {
         let mut c = Chain::new(1, epoch_ms);
-        c.genesis.modules = vec![ModuleVersion::of(m.as_ref())];
-        c.ledger = Ledger::genesis_with(&c.genesis, vec![m]).unwrap();
+        c.genesis.modules = vec![ModuleVersion::of(&Programs)];
+        c.ledger = Ledger::genesis_with(&c.genesis, vec![Arc::new(Programs)]).unwrap();
         Self { c }
     }
     pub fn store(&self) -> &Store {

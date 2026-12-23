@@ -116,6 +116,7 @@ pub fn call_view(c: &CallPreview) -> CallView {
             asset: x.asset.map(|i| i.to_string()),
         }).collect(),
         signs_inside: c.signs_inside,
+        fee_note: c.fee_note.into(),
         promises: c.promises.clone(),
         can_change: c.can_change,
     }

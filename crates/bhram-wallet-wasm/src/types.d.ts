@@ -79,7 +79,7 @@ export interface Preview {
 }
 /** asset null: BHRAM, fee included. gives: at most this leaves; otherwise at least this comes. The network enforces it. */
 export interface AssetChange { asset: Id | null; symbol: string; decimals: number; gives: boolean; units: string }
-export interface CallPreview { contract: Id | null; package: Id; name: string; changes: AssetChange[]; signs_inside: boolean; promises: string[]; can_change: boolean;
+export interface CallPreview { contract: Id | null; package: Id; name: string; changes: AssetChange[]; signs_inside: boolean; /** Say it before `confirm`; may be empty. */ fee_note: string; promises: string[]; can_change: boolean;
   /** Who else has to sign, and until when. */ with?: string[]; until_ms?: number }
 export interface Named { name: string; type: string; value?: string }
 export interface ActionView { name: string; params: Named[]; uses: string[]; fee: Micro }

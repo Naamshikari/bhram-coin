@@ -92,6 +92,7 @@ function effects(c: CallView): Node[] {
   };
   return [...side(true, "You give at most"), ...side(false, "You get at least"),
     ...(c.changes.length ? [h("p", { class: "hint" }, "The network refuses it if it would turn out worse than this.")] : []),
+    ...(c.feeNote ? [h("p", { class: "note" }, c.feeNote)] : []),
     ...(c.signsInside ? [h("p", { class: "note" }, "This contract sees your signature and may act in your name, within its rules, for this one use.")] : [])];
 }
 

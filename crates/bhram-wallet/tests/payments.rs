@@ -127,7 +127,7 @@ impl Chain for ToyChain {
         let l = self.0.ledger.borrow();
         Ok(l.blocks.iter().enumerate().skip(after as usize).flat_map(|(i, b)| b.iter().map(move |t| (i, t)))
             .filter(|(_, t)| t.owner == a || t.pays.iter().any(|p| p.0 == a))
-            .map(|(i, t)| TxFact { id: t.id(), height: i as u64 + 1, time_ms: 0, kind: "transfer".into(),
+            .map(|(i, t)| TxFact { id: t.id(), height: i as u64 + 1, time_ms: 0, refused: false, inside: 0, kind: "transfer".into(),
                 spent: t.spends.clone(), received: 0, sent: 0, private_received: 0, private_sent: 0,
                 created: t.pays.iter().enumerate().filter(|(_, p)| p.0 == a && p.1 > 0).map(|(n, p)| NoteFact {
                     id: h(&[&t.id().0, &[n as u8]]), value: p.1, height: i as u64 + 1, lock: None, owner: None, proven: true }).collect(), fee: t.fee, contracts: vec![], with: vec![] }).collect())

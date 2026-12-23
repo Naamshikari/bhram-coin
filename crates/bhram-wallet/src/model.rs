@@ -236,6 +236,12 @@ pub struct TxFact {
     /// The same for private notes.
     #[serde(default, with = "crate::amount::micro")] pub private_received: u64,
     #[serde(default, with = "crate::amount::micro")] pub private_sent: u64,
+    /// It is in a block, but the contract refused it: only the fee is
+    /// gone, and none of its outputs exist.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub refused: bool,
+    /// So many of the last in `spent` are assets it would have used up;
+    /// refused, it did not.
+    #[serde(default)] pub inside: usize,
     /// Contracts it started or called.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub contracts: Vec<Id>,
     /// Counterparty addresses, for display.
@@ -420,7 +426,9 @@ pub enum Status {
     /// copy turns up.
     Settling { until_ms: u64 },
     /// Proven impossible. `by`: another final transaction used the same
-    /// money. Without `by`: its last valid block has passed without it.
+    /// money, or, if it is this payment itself, the contract refused it in
+    /// a block and only the fee is gone. Without `by`: its last valid block
+    /// has passed without it.
     Refused { #[serde(default, skip_serializing_if = "Option::is_none")] by: Option<Id> },
 }
 
@@ -613,7 +621,7 @@ impl State {
         for p in &mut self.payments {
             if p.status != Status::Pending { continue; }
             if let Some(t) = known.get(&p.id).or_else(|| p.inputs.iter().find_map(|i| spent.get(i))) {
-                p.status = if t.id == p.id {
+                p.status = if t.id == p.id && !t.refused {
                     Status::Final { height: t.height, time_ms: t.time_ms }
                 } else { Status::Refused { by: Some(t.id) } };
                 p.node_said = None;

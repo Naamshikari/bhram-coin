@@ -24,14 +24,8 @@ use std::collections::{btree_map, BTreeMap, BTreeSet};
 
 /// 2: a contract can end with map entries, loading is priced by cells,
 /// and what a package may contain is stricter.
-/// 3: the same, and a refused run pays its fee.
-pub const MODULE_VERSION: u16 = if REFUSED_RUNS_PAY { 3 } else { 2 };
-
-/// THE OWNER'S DECISION, open since 23 Dec 2026. `false`: a call that the
-/// program refuses costs nothing, so somebody with many keys can keep
-/// proposers busy for nothing. `true`: it pays its fee and does nothing
-/// else. Changing this word is all there is to do in the code.
-pub const REFUSED_RUNS_PAY: bool = false;
+/// 3: a run or publication refused after its work pays its fee.
+pub const MODULE_VERSION: u16 = 3;
 
 /// Work one transaction and one block may ask for. The ledger's limit
 /// for all modules is 300; programs leave half to the others.
@@ -209,7 +203,7 @@ impl Module for Programs {
     }
 
     fn refused_pays(&self, kind: u8) -> bool {
-        REFUSED_RUNS_PAY && kind != UPGRADE
+        kind != UPGRADE
     }
     fn refused(&self, cx: &mut Cx<'_>, _tx: &Tx, kind: u8, body: &[u8]) -> Result<()> {
         let units = match kind {

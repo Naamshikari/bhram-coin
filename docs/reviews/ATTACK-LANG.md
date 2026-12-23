@@ -27,7 +27,7 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 | L6, L13 | repaired | `flip`: the stake stays until the time for a guess is over, then anybody can send it back |
 | L7 | repaired | `lending`: a price starts at 1,000,000 or more, with a scale for each contract, and at 1,000 lending stops |
 | L8 | repaired in `ledgerfix` | Every note beyond four more than a run spends pays 1,050 micro. That is a tenth of the price of bytes for contracts, and it is a fee, not a deposit |
-| L9 | **partly**, in `ledgerfix` | Refused work holds back only its own signers and notes first. Somebody with many keys can still do it. The full cure is written behind one word, `REFUSED_RUNS_PAY` in `bhram-programs`, with a test, and is off until the owner says yes. Then a call or publication refused after its work pays the stated fee, taken from the first notes without a lock, whoever's they are; all else goes back. Somebody who was only overtaken by another call pays too |
+| L9 | repaired | The owner decided on 23 Dec: a call or publication refused after its work pays its fee and does nothing else (module version 3). Honest nodes turn away what already fails, for nothing, and the wallet tries every call first and says beforehand that the fee is taken even if the contract refuses |
 | L10 | repaired | Loading is priced by cells too, terms included; structs without fields are refused; a function's room is added up once |
 | L11 | repaired in the compiler | More than 64 payments or changes in the worst case is refused. The network does not refuse such bytecode |
 | L12 | repaired | `lending`: a last day, a rate that rises above 80 % use, a keeper who can replace the price key after 7 days |
@@ -38,9 +38,9 @@ Run on the owner's PC (job 080, release): the tests of L1 to L9 and L11 pass, an
 | L21 | shown | The wallet says first who can replace the code and after how many days. A notice shorter than a contract's own waits is still possible |
 | L22 | repaired | Lengths and `create` are checked; the text about `retire` is right |
 
-**What this breaks.** Programs module version 2: the genesis file states it, so a running test network has to start again. New code numbers for `escrow`, `auction`, `flip`, `subscription`, `pool`, `lending`; `lending` starts with other values. `vault`, `loyalty`, `safe`, `savings` and `clearing` keep theirs.
+**What this breaks.** Programs module version 3: the genesis file states it, so a running test network has to start again. New code numbers for `escrow`, `auction`, `flip`, `subscription`, `pool`, `lending`; `lending` starts with other values. `vault`, `loyalty`, `safe`, `savings` and `clearing` keep theirs.
 
-**Still open:** L9 against many keys; L8 is priced low. 
+**Still open:** L8 is priced low. 
 
 **The outside reader of `lending`** (Grok, 23 Dec; an opinion, each point checked against the code):
 - *A safe loan is closed right after the last day and its borrower loses 5 %.* True, repaired: 30 days to repay first. The reward stays, or nobody would close loans at a price that may be old.

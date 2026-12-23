@@ -64,7 +64,7 @@ impl Round {
         if sent == 0 && received == 0 { return Ok(()); }
         // The same bytes are the same payment, whatever id is claimed.
         let id = self.own.iter().find(|(_, raw)| *raw == i.raw).map_or(i.tx, |(id, _)| *id);
-        self.fresh.push(TxFact { id, height: i.height, time_ms: i.time_ms,
+        self.fresh.push(TxFact { id, height: i.height, time_ms: i.time_ms, refused: false, inside: 0,
             kind: if sent > 0 { "private_send" } else { "private_received" }.into(),
             spent: gone.into_iter().map(|n| n.0).collect(), created: vec![], received: 0, sent: 0,
             private_received: received, private_sent: sent, fee: 0, contracts: vec![], with: vec![] });

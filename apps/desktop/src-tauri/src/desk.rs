@@ -846,6 +846,10 @@ fn own_payment(p: &bhram_wallet::Payment) -> Payment {
     };
     let (state, time_ms, height, reason) = match &p.status {
         Status::Final { height, time_ms } => (PaymentState::Final, *time_ms, Some(*height), None),
+        Status::Refused { by: Some(by) } if *by == p.id => (
+            PaymentState::Refused, p.created_ms, None,
+            Some("The contract refused it, because something changed after it was tried out. Nothing else happened, but the fee was taken. You can try again.".to_string()),
+        ),
         Status::Refused { by: Some(_) } => (
             PaymentState::Refused, p.created_ms, None,
             Some("Another payment used the same coins first, for example from another computer with this wallet.".to_string()),

@@ -603,6 +603,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
             }
         }
         if let Some(g) = self.protocol.offline() { crate::programs::credit(&g, &mut s.state.history, &paid); }
+        crate::programs::refunds(&mut s.state, &paid);
         for mut n in reported {
             n.proven = false;
             s.state.notes.entry(n.id).or_insert(n);

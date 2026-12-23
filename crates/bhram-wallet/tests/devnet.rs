@@ -1180,6 +1180,43 @@ fn at(a: &str) -> String { format!("@{a}") }
 fn start(package: Id, values: Vec<String>) -> Action { Action::ProgramStart { package, assets: vec![], values, budget: None, with: vec![] } }
 fn call(contract: Id, name: &str, values: Vec<String>) -> Action { Action::ProgramCall { contract, call: name.into(), values, budget: None, slip_bps: 0, with: vec![] } }
 
+/// Two press the same button; one is in the block first. The other pays
+/// the fee, is told so beforehand and afterwards, and its wallet goes on
+/// with the right notes.
+#[test]
+fn whoever_is_overtaken_pays_the_fee_and_nothing_else() {
+    let d = Dev::new(1);
+    let ((mut shop, _), (mut ana, aa)) = (wallet(&d), wallet(&d));
+    for w in [&mut shop, &mut ana] { act(w, &d, Action::Faucet { amount: 50 * B }); }
+    let source = "language 1;
+contract Present { state { given: Bool } holds { pot: Coin<BHRAM> }
+ create(pot: Coin<BHRAM>) { given = false; keep; }
+ action grab(to: Key) needs not given { given = true; pay(take(pot, value(pot)), to); keep; } }";
+    let c = bhram_lang::compile(source).unwrap();
+    act(&mut shop, &d, Action::ProgramPublish { package: hex(&c.bytes) });
+    act(&mut shop, &d, start(Id(c.hash), vec!["2.0 BHRAM".into()]));
+    let at_ = shop.contracts().unwrap()[0];
+    let grab = || call(at_, "grab", vec![at(&aa)]);
+    let had = truth(&d, &aa);
+    let (p, first) = (block_on(ana.prepare(grab())).unwrap(), block_on(shop.prepare(grab())).unwrap());
+    assert!(p.call.as_ref().unwrap().fee_note.contains("the fee is still taken"));
+    block_on(shop.confirm(&first.draft)).unwrap();
+    let x = block_on(ana.confirm(&p.draft)).unwrap();
+    d.mine();
+    sync(&mut ana);
+    assert_eq!(ana.payment(x.id).unwrap().status, Status::Refused { by: Some(x.id) });
+    // The shop's call paid the present to her all the same.
+    assert_eq!(truth(&d, &aa), had + 2 * B - p.fee);
+    assert_eq!(ana.balance().unwrap().available, had + 2 * B - p.fee);
+    let seen = ana.history(0, 9).unwrap().into_iter().find(|t| t.id == x.id).unwrap();
+    assert!(seen.refused && seen.sent - seen.received == p.fee, "{seen:?}");
+    // What fails already is not sent at all.
+    assert!(block_on(ana.prepare(grab())).is_err());
+    // Every note she counts on is really there.
+    let all = send(&aa, ana.balance().unwrap().available - 10 * p.fee);
+    act(&mut ana, &d, all);
+}
+
 #[test]
 fn a_shop_makes_its_own_points() {
     let d = Dev::new(1);

@@ -376,6 +376,7 @@ export interface CallView {
   name: string;
   changes: { gives: boolean; amount: string; symbol: string; asset: string | null }[];
   signsInside: boolean;
+  feeNote: string;
   promises: string[];
   canChange: boolean;
 }

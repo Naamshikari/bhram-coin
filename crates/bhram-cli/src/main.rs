@@ -1049,6 +1049,7 @@ fn call_preview(c: &CallPreview) -> String {
         s.push_str(&format!("{} {} {}{}\n", if x.gives { "You give at most" } else { "You receive at least" }, format_units(x.units, x.decimals), x.symbol,
             x.asset.map(|a| format!(" (asset {a})")).unwrap_or_default()));
     }
+    if !c.fee_note.is_empty() { s.push_str(c.fee_note); s.push('\n'); }
     if c.signs_inside { s.push_str("The contract gets your signature for this one call.\n"); }
     s
 }

@@ -596,6 +596,13 @@ impl Ledger {
             if free < tx.fee.micro() {
                 return Err(Error::Module("the fee needs notes without a lock".into()));
             }
+            // If it is refused, its outputs never come to be. Whoever sees
+            // the transaction in a block must not take one for money, so
+            // only those who are refunded have any.
+            let back = |who| spent.iter().any(|n| self.heir(&n.owner) == self.heir(who));
+            if tx.outputs.iter().any(|o| !back(&o.owner)) {
+                return Err(Error::Module("only change may go out beside a call; pay others inside it".into()));
+            }
         }
         let foreign = !(quote.import.is_zero() && quote.export.is_zero());
         if foreign && self.genesis.zone.is_none() {

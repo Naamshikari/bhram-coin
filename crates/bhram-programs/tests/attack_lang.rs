@@ -2,15 +2,12 @@
 //! succeeded on lang c165814.
 mod common;
 use bhram_core::*;
-use bhram_ledger::module::{Cx, Module, ModuleId, Quote, Store, View};
 use bhram_ledger::params::MIN_BLOCK_MS;
-use bhram_ledger::Error;
 use bhram_programs::*;
 use bhram_vm::verify::measure;
 use bhram_vm::{fees, run, verify, Asset, Block, Entry, Env, Field, Func, Instance, Instr, NoStorage};
 use bhram_vm::{Op, Package, StructDef, Type, Value};
 use common::*;
-use std::result::Result;
 use std::time::Instant;
 
 const DAY: u64 = 86_400_000;
@@ -309,7 +306,7 @@ contract Busy { state { n: Int } holds { c: Coin<BHRAM> }
     assert!(inside(&[honest.clone()]), "alone it goes in");
     assert!(
         inside(&txs),
-        "ten free refusals shut every module out of the block"
+        "ten refusals shut every module out of the block"
     );
 }
 
@@ -459,39 +456,10 @@ contract Sums { state { n: Int } create() { n = 0; keep; }
     }
 }
 
-/// The programs as they would be if the owner says that refused runs pay.
-struct Paying;
-impl Module for Paying {
-    fn id(&self) -> ModuleId {
-        Programs.id()
-    }
-    fn version(&self) -> u16 {
-        3
-    }
-    fn kinds(&self) -> &[u8] {
-        Programs.kinds()
-    }
-    fn refused_pays(&self, kind: u8) -> bool {
-        kind != UPGRADE
-    }
-    fn refused(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<(), Error> {
-        Programs.refused(cx, tx, kind, body)
-    }
-    fn quote(&self, v: &View<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<Quote, Error> {
-        Programs.quote(v, tx, kind, body)
-    }
-    fn apply(&self, cx: &mut Cx<'_>, tx: &Tx, kind: u8, body: &[u8]) -> Result<(), Error> {
-        Programs.apply(cx, tx, kind, body)
-    }
-    fn held(&self, store: &Store) -> Result<u128, Error> {
-        Programs.held(store)
-    }
-}
-
-// L9, the full cure, not switched on: `REFUSED_RUNS_PAY`
+// L9, the owner's decision of 23 Dec 2026
 #[test]
-fn a_refused_run_can_pay_its_fee_and_do_nothing_else() {
-    let mut w = World::with(DAY, std::sync::Arc::new(Paying));
+fn a_refused_run_pays_its_fee_and_does_nothing_else() {
+    let mut w = World::new(DAY);
     let (eve, ana) = (key(3, 0), key(3, 1));
     w.c.fund(&eve, 3);
     w.c.fund(&ana, 2);
@@ -510,11 +478,33 @@ contract Half { state { n: Int } holds { pot: Coin<BHRAM> }
     bad.fee = Some(50_000);
     let before = (w.c.balance(&eve), w.bucket(), contract(w.store(), &id));
     let tx = w.run_tx(&[&eve], bad.clone());
-    w.go(tx.clone());
+    // An honest node does not pass it on, so it costs nothing there. Only
+    // in a block, where something came between, or by an own proposer.
+    w.refused_tx(&tx, "refused: no");
+    let done = w.c.block(MIN_BLOCK_MS, &[tx.clone()]);
+    let t = &done.txs[0];
+    assert!(t.failed.as_ref().unwrap().to_string().contains("refused: no"));
+    let hash = tx.hash();
+    for (i, n) in t.created.iter().enumerate() {
+        assert_eq!(n.id, NoteId::refund(&hash, i as u32));
+        assert_ne!(n.id, NoteId::from_tx(&hash, i as u32));
+    }
     // Only the fee is gone, and the same transaction cannot come again.
     let after = (w.c.balance(&eve), w.bucket(), contract(w.store(), &id));
     assert_eq!(after, (before.0 - 50_000, before.1, before.2));
     assert!(w.c.ledger.check_tx(&tx).is_err());
+
+    // Nobody sees an output that never came to be: only change goes out.
+    let mut gift = w.run_tx(&[&eve], bad.clone());
+    let out = gift.outputs[0].value;
+    gift = w.c.signed(
+        gift.payload.clone(),
+        gift.inputs.iter().map(|i| i.note).collect(),
+        vec![(ana.commit(), out.micro())],
+        50_000,
+        &[&eve],
+    );
+    w.refused_tx(&gift, "only change may go out");
 
     // What is seen at once is refused as before, for nothing.
     bad.ahead = 0;
