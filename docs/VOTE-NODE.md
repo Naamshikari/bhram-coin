@@ -22,13 +22,13 @@ A payment stays the transaction it is today; it only names the version of each n
 **What stays, said plainly:** the block rounds (Malachite, `bhram-consensus`) are needed for section 6. "The old round voting goes completely" is true for payments: none waits for a round any more. Leader chains stay too: they choose block leaders and give offline cash its random numbers.
 
 ## 3. The payment
-`Tx` of `bhram-core`, with two changes: `TxIn.version: u32`, and `valid_until` means the last vote epoch for voted kinds. The id stays the transaction hash and covers both. So note ids, wallet, script gate, law kernel, offline cash and the store's index need no second numbering. `bhram-vote` gets the id and four fields: rules, last epoch, notes with versions, parents.
+`Tx` of `bhram-core` with three new fields: `last_epoch` (a voted payment has it in place of `valid_until`), `versions` (of its input notes; usually empty) and `rules`. The id stays the transaction hash and covers them. So note ids, wallet, script gate, law kernel, offline cash and the store's index need no second numbering. `bhram-vote` gets the id and four fields: rules, last epoch, notes with versions, parents.
 
 A **slip message** is the `Tx` and, for each parent that no record names as spent, its id and output index (and its count, if asked). A note id is a hash of parent and index, so the hint cannot lie and needs no signature.
 
-A transaction is **voted** if every note it spends is a plain note of one owner, or a private note in one owner's proof. It goes to a **block** alone if it spends nothing (evidence, settling) or a note with a lock that two may open.
+A transaction is **voted** if every note it spends is a plain note of one owner. It goes to a **block** alone if it spends nothing (evidence, settling) or a note with a lock that two may open. Private payments stay in blocks until the pool's new note is there (stage 5). A recovery with the backup key spends plain notes, so it is voted like any other.
 
-A voted transaction may also have an action: bond, stake, shield, pay a contract. The block that books its notes as spent carries the action out in the same step. If the action has become impossible, the value less the fee comes back to the owner as a note of the same transaction. **The wallet says "final" of the money, not of the action.**
+A voted transaction may also have an action: bond, stake, shield, pay a contract. It goes into the next block with its count, and that block carries the action out in the same step. If the action has become impossible, the value less the fee comes back to the owner as a note of the same transaction. **The wallet says "final" of the money, not of the action.**
 
 ## 4. Messages
 Each is bounded before it is read and checked before it is passed on.
@@ -90,6 +90,8 @@ One sync carries all echoes since the last vote, at most 20 a second. A full dis
 ## 6. Record and block
 A block may close one epoch. It then carries a **record note**: `epoch | bitmap of members | root of their reports | counts shown | hash of the body`. The **body** is what follows from it: transactions that became *spent* (without signatures, about 250 B each), changed *held* sets, struck, freed, list for `e+2`. It does not travel in the block.
 
+- **The record also ends the ledger's epoch.** There is one kind of epoch, and only a record closes it: pay, silence, new keys, duty. No clock does.
+- Counts of a block's own transactions and counts of parents for the record are two lists: a payment is booked once.
 - The leader collects reports until he has a quorum and ten seconds have passed, or all are in. `plan()` names reports he must leave out: rivals in one report, a child without its final parent (or he adds the parent's count). A report that covers a missing or wrong slip is left out too.
 - What a slip is judged by follows from record `e-1` alone: rules, fee, last epoch. "The note exists" means *created by this record at the latest*, not *still unspent*. Parents first.
 - Whoever votes for the block holds all named reports and their slips, runs `plan()` himself and compares the hash. If he lacks some he asks; no vote until then.
@@ -100,9 +102,16 @@ A block may close one epoch. It then carries a **record note**: `epoch | bitmap 
 
 Between count and record money is final but not in the ledger. The node keeps such payments in an **overlay**: balance = ledger + overlay, rebuilt from the counts on disk.
 
-First version: at most 16 MB per body, about 60,000 payments in ten minutes. What is over stays held for itself and enters the next record.
+First version: up to 16 MB per body (about 60,000 payments in ten minutes) can be stored and sent. **Nothing yet keeps a record below that**; open.
 
 **Blocks stand still:** a member reports for `e` only with record `e-1` in hand, so epoch `e` stays open and payments go on. Then payments do not run out either; the theorist confirms this as intended.
+
+## 6b. Bonds
+- **Start** (owner, 22 Dec): starters alone are a quorum, also with `off = floor((n-1)/3)` of them silent: each weighs more than `2 x others / (n - 3 off)`, at least 100 BHRAM and at least the largest starter bond. With seven: two may be off, and together they weigh more than 14 times all newcomers. CHRONOFOLD-VOTE.md names a weaker weight, enough only while all starters are on.
+- **Pay:** each member of the list has an equal part for its report. Unclaimed parts are never issued. A report left out can be shown in any block for three epochs (`LateReport`). A fee cannot stay unissued, so its unclaimed part is burned, and a late report does not get it back.
+- **Exit:** asked for in epoch `r`, the money can leave after record `r+2` and seven days more.
+- **A seat once lost** is not had again with the same vote key: whoever was silent for a day of epochs enters a new key first.
+- More than 100 members: the bond is refused.
 
 ## 7. Order for everything else
 | What | Ordered by | Counts from |
@@ -112,7 +121,7 @@ First version: at most 16 MB per body, about 60,000 payments in ten minutes. Wha
 | Into the pool | vote with an action | record's block |
 | Out of the pool | vote for the nullifiers, then block (one shared counter) | record's block |
 | New anchors | record | record |
-| Zones | block: step of the last booked root; deposits only when *spent* | block |
+| Zones | block; every member computes the step himself (docs/ZONES2.md); no zone has a chain of its own any more | block |
 | Bond, unbond, vote key | block | list two records later |
 | Duty stake, islands, offline locks | vote with an action | record's block |
 | Evidence | block | next list; the bond is gone at once |
@@ -123,7 +132,7 @@ First version: at most 16 MB per body, about 60,000 payments in ten minutes. Wha
 Both marks (recovery, lock) belong to "the record permits P", so payees see them.
 
 ## 8. A new network
-Record 0 is empty; `L_1` and `L_2` are the validators of the genesis file with equal weight. Epoch 1 knows only C1 with record 0; C3 starts in epoch 2. Epoch 1 opens at the genesis time. Test coins of the faucet are block transactions. `NETWORK_ID` rises: old transactions have no version, an old chain cannot be carried on. The genesis file loses `outside` and gains the times: epoch (real: 600,000 ms), payee's day, week (7 days **and at least 900 records**), life of a payment. Tests use seconds and run the same code.
+Record 0 is empty; `L_1` and `L_2` are the validators of the genesis file with equal weight. Epoch 1 knows only C1 with record 0; C3 starts in epoch 2. Epoch 1 opens at the genesis time. Test coins of the faucet are block transactions. `NETWORK_ID` rises: old transactions have no version, an old chain cannot be carried on. The genesis file loses `outside`. It states the length of an epoch (real: 600,000 ms); day and week follow in the fixed ratio of 144 and 1,008 epochs, so a test runs the same rules faster. The week is also at least 900 records.
 
 ## 9. Joining and catching up
 1. Blocks, list by list from the genesis file; or a saved state whose root a final block names.
@@ -151,7 +160,16 @@ Several engines in one process, simulated clock and disk, real signatures:
 Then seven programs with real links (`bhram devnet --check`), then the owner's PC.
 
 ## 12. Answers of the theorist, 22 Dec
-Reports as counts: yes, C1 only. Reports outside the block: yes, if nobody votes without holding them. Wrong slips, voted action, recovery, lock, start: yes, with the conditions written above. Drawn members asked directly: **unsafe**. Region counters: right, root before dice.
+Reports as counts: yes, C1 only. Reports outside the block: yes, if nobody votes without holding them. Wrong slips, voted action, recovery, lock, start: yes, with the conditions written above. Drawn members asked directly: **unsafe**. Region counters: right, root before dice. Later, after the Lean proof: evidence also for a rival in the next epoch and for a report that leaves out an echo; the week starts with record `h+2`; clocks may be wrong by 12 hours at most, so the node should warn far earlier (**not built**).
 
-## 13. Built so far
-Nothing.
+## 13. Built so far (written; see the last report for what ran)
+| Part | File |
+|---|---|
+| Fields, record note, evidence, late report; outside beacon gone | `bhram-core/src/{tx,block,params}.rs` |
+| Counts, records, booking, pay, start, exit; draw gone | `bhram-ledger/src/{paid,closing,state,transactions}.rs` |
+| Driver: payments, votes, packets, counts, reports, what a block rests on | `bhram-consensus/src/votes.rs` |
+| Record bodies with blocks and in the block log; drand gone | `bhram-consensus/src/{app,engine,wire,wal}.rs` |
+| Vote engines for the tests of all crates | `bhram-ledger/src/testkit.rs` |
+| Several nodes in one process | `bhram-consensus/tests/votes.rs` |
+
+Not built: the node program itself (disk, links, API, pool), the store's room for bodies, wallet, simulator, tests of the other crates on records; sending only what changed in a vote; `Have`; region counters.
