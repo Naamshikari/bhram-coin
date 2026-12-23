@@ -19,7 +19,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 13 | Agent budgets | script, wallet | built | |
 | 14 | Private pool: shield, transfer, unshield, turnstile | private | built | design check found no break; 101.8 proven bits by the 2020 bound, proof 158 KB, 1.5 s and 288 MB; ledger test open until the new core is in |
 | 15 | Private payments authorised by the proof | private | building | |
-| 16 | Second independent proof verifier | verify2 | building | from the specification at private 9a37cc5 only |
+| 16 | Second independent proof verifier | verify2 | built | c5796f0: 67 vectors agree, 8,099 damaged proofs refused, native = wasm32; comparison with the first program on the damage file still open; not wired into the node yet |
 | 17 | Proof compression per epoch | fold | building | |
 | 18 | Versioned slot for lattice folding | fold | building | |
 | 19 | Offline cash: the owner's ten points | offline | building | |
@@ -33,7 +33,7 @@ Owner's order, 22 Dec 2026: every item is built to its best form, none is postpo
 | 27 | Peer network: node to node, no central server | net | building | |
 | 28 | Adaptive (fungal) links with eclipse protection | net | open | |
 | 29 | Stem routing | net | open | |
-| 30 | Tor and Nym routes in the apps | privnet | open | |
+| 30 | Tor and Nym routes in the apps | privnet | built | docs/PRIVNET.md. 22 Dec, on networks of our own: `bhram-route` (Tor and Nym), a node and the desktop app (both Tor) pay, wait when the route is down, and never go another way. Open: the real networks (real-networks.ps1), Windows and macOS builds |
 | 31 | Faucet with limits, impossible in a mainnet build | core | built | |
 | 32 | Website, network explorer, web wallet | web | building | |
 | 33 | Desktop app Windows, macOS (DMG), Linux | desktop | building | |

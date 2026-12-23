@@ -123,9 +123,24 @@ pub fn node_config(s: &Settings, api: u16) -> String {
     format!(
         "# Written by the BHRAM app at every start.\n\
          [network]\nlisten = [{listen}]\nseeds = [{}]\nmax_inbound = {inbound}\n\
-         [api]\nlisten = \"127.0.0.1:{api}\"\n",
-        seeds.join(", ")
+         [api]\nlisten = \"127.0.0.1:{api}\"\n\
+         [route]\nopen_waiting = {}\n",
+        seeds.join(", "),
+        s.open_waiting
     )
+}
+
+/// Where the node keeps what belongs to Tor and Nym; the same folder with
+/// the node and without it, so that neither forgets what was private.
+fn route_dir(dir: &Path) -> PathBuf {
+    dir.join("route")
+}
+/// Options and settings to run `bhram-route` in the node's place.
+pub fn prepare_route(dir: &Path, s: &Settings, api: u16) -> Result<Vec<String>, String> {
+    let c = serde_json::json!({ "ask": { "way": s.route, "nodes": [s.remote], "api": format!("127.0.0.1:{api}") } });
+    let at = route_dir(dir);
+    write_atomic(&at.join("config.json"), c.to_string().as_bytes()).map_err(|e| format!("The settings for Tor and Nym could not be saved: {e}"))?;
+    Ok(vec!["run".into(), "--dir".into(), at.display().to_string(), "--stop-with-stdin".into()])
 }
 
 fn unlock_file(dir: &Path) -> Option<PathBuf> {

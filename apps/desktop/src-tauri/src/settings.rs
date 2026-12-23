@@ -9,6 +9,7 @@ pub enum Route {
     #[default]
     Direct,
     Tor,
+    Nym,
     Proxy,
 }
 
@@ -18,8 +19,12 @@ pub struct Settings {
     pub start_at_login: bool,
     pub route: Route,
     pub proxy: String,
-    /// Web address of the node to ask when the route is not direct.
+    /// The node to ask when the route is not direct: its onion or Nym
+    /// address, or for a proxy its web address.
     pub remote: String,
+    /// Back on the normal route: also send those payments openly that were
+    /// given to Tor or Nym and are not final yet.
+    pub open_waiting: bool,
     pub peers: Vec<String>,
     pub zoom: u16,
     pub lock_after_minutes: u16,
@@ -34,6 +39,7 @@ impl Default for Settings {
             route: Route::Direct,
             proxy: String::new(),
             remote: String::new(),
+            open_waiting: false,
             peers: Vec::new(),
             zoom: 100,
             lock_after_minutes: 15,
@@ -50,12 +56,12 @@ pub struct Change {
     pub route: Option<Route>,
     pub proxy: Option<String>,
     pub remote: Option<String>,
+    pub open_waiting: Option<bool>,
     pub peers: Option<Vec<String>>,
     pub zoom: Option<u16>,
     pub lock_after_minutes: Option<u16>,
 }
 
-pub const TOR: &str = "127.0.0.1:9050";
 const MAX_PEERS: usize = 32;
 
 /// `name:port`, `1.2.3.4:port` or `[::1]:port`.
@@ -86,7 +92,20 @@ pub fn check_peer(text: &str) -> Result<(), String> {
     hosts.split(',').filter(|h| !h.is_empty()).try_for_each(check_host_port).map_err(|_| bad())
 }
 
-/// A public node. Only https, or http to an .onion name (Tor encrypts it).
+/// A node inside Tor or Nym. `bhram-route` checks it completely.
+fn check_hidden(way: Route, text: &str) -> Result<(), String> {
+    let (host, port) = text.split_once(':').unwrap_or((text, "80"));
+    let letters = |s: &str, more: &[u8]| s.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
+    if way == Route::Nym {
+        let ok = text.len() <= 200 && letters(text, b".@") && text.split_once('@').is_some_and(|(a, b)| a.contains('.') && b.len() >= 32);
+        return if ok { Ok(()) } else { Err("Type the Nym address of a node. It has a point and an @ in it.".into()) };
+    }
+    let ok = host.strip_suffix(".onion").is_some_and(|k| k.len() == 56 && letters(k, b"")) && port.parse::<u16>().is_ok_and(|p| p > 0);
+    if ok { Ok(()) } else { Err("Type the onion address of a node: 56 letters and digits, then .onion.".into()) }
+}
+
+/// A public node on the web, or with a Tor of one's own as the proxy an
+/// .onion name (Tor encrypts it).
 pub fn check_remote(text: &str) -> Result<(), String> {
     let bad = || "Type the web address of a public node, starting with https://.".to_string();
     let (scheme, rest) = text.split_once("://").ok_or_else(bad)?;
@@ -108,10 +127,18 @@ impl Settings {
     /// The proxy every connection must use, or None for a direct one.
     pub fn socks(&self) -> Option<&str> {
         match self.route {
-            Route::Direct => None,
-            Route::Tor => Some(TOR),
+            Route::Direct | Route::Tor | Route::Nym => None,
             Route::Proxy => Some(&self.proxy),
         }
+    }
+
+    /// This wallet asks somebody else's node, and its own is off.
+    pub fn away(&self) -> bool {
+        self.route != Route::Direct
+    }
+    /// Tor or Nym, through the program `bhram-route`.
+    pub fn hidden(&self) -> bool {
+        matches!(self.route, Route::Tor | Route::Nym)
     }
 
     pub fn with(&self, c: Change) -> Result<Settings, String> {
@@ -125,9 +152,17 @@ impl Settings {
         if let Some(v) = c.remote {
             s.remote = v.trim().trim_end_matches('/').to_string();
         }
+        if let Some(v) = c.open_waiting {
+            s.open_waiting = v;
+        }
         if let Some(v) = c.route {
             s.route = v;
         }
+        if s.hidden() {
+            s.remote = s.remote.trim_start_matches("http://").to_string();
+        }
+        // A yes to that is for the moment it was given in.
+        s.open_waiting &= !s.away();
         if let Some(v) = c.peers {
             s.peers = v.iter().map(|p| p.trim().to_string()).collect();
         }
@@ -145,8 +180,10 @@ impl Settings {
         if self.route == Route::Proxy {
             check_host_port(&self.proxy)?;
         }
-        if self.route != Route::Direct {
-            check_remote(&self.remote)?;
+        match self.route {
+            Route::Direct => {}
+            Route::Proxy => check_remote(&self.remote)?,
+            way => check_hidden(way, &self.remote)?,
         }
         if self.peers.len() > MAX_PEERS {
             return Err(format!("At most {MAX_PEERS} computers can be listed."));
@@ -234,10 +271,24 @@ mod tests {
             })
             .unwrap();
         assert_eq!(p.socks(), Some("127.0.0.1:1080"));
-        assert_eq!(p.with(Change { route: Some(Route::Tor), ..Default::default() }).unwrap().socks(), Some(TOR));
         assert_eq!(s.socks(), None);
-        // Hidden routes need a node to ask; there is no silent fallback.
+        // A web address is no address inside Tor. Hidden routes need a node to ask; there is no silent fallback.
+        assert!(p.with(Change { route: Some(Route::Tor), ..Default::default() }).is_err());
         assert!(s.with(Change { route: Some(Route::Tor), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn tor_and_nym_need_an_address_of_their_own_kind() {
+        let onion = format!("{}.onion", "b2".repeat(28));
+        let nym = format!("{0}.{0}@{0}", "F".repeat(43));
+        let go = |route, remote: &str| Settings::default().with(Change { route: Some(route), remote: Some(remote.into()), open_waiting: Some(true), ..Default::default() });
+        let s = go(Route::Tor, &format!(" http://{onion}/ ")).unwrap();
+        assert_eq!((s.remote.as_str(), s.socks(), s.away(), s.open_waiting), (onion.as_str(), None, true, false));
+        assert!(go(Route::Tor, &format!("{onion}:8645")).is_ok() && go(Route::Nym, &nym).is_ok());
+        for (way, bad) in [(Route::Tor, nym.as_str()), (Route::Nym, &onion), (Route::Tor, "a.onion"), (Route::Tor, ""), (Route::Nym, "a.b@c"),
+            (Route::Tor, &format!("{onion}:0")), (Route::Tor, &format!("{onion}\""))] {
+            assert!(go(way, bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -263,7 +314,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let store = Store::new(&d.path().join("x"));
         assert_eq!(store.load(), Loaded::Ok(Settings::default()));
-        let s = Settings { route: Route::Tor, remote: "https://node.example.org".into(), helping: true, ..Default::default() };
+        let s = Settings { route: Route::Tor, remote: format!("{}.onion", "b".repeat(56)), helping: true, ..Default::default() };
         store.save(&s).unwrap();
         assert_eq!(store.load(), Loaded::Ok(s));
         std::fs::write(d.path().join("x/settings.json"), "{\"route\":\"tor\"").unwrap();

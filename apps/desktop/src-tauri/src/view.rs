@@ -274,6 +274,7 @@ pub struct Ready {
     pub safe: bool,
     pub programs: bool,
     pub recovery: bool,
+    /// Tor and Nym: one program reaches both.
     pub nym: bool,
 }
 impl Ready {
@@ -301,7 +302,7 @@ pub const READY: Ready = Ready {
     safe: true,
     programs: true,
     recovery: true,
-    nym: false,
+    nym: true,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
