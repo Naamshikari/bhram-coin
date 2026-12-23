@@ -37,7 +37,11 @@ fn a_merge_binds_its_children_and_refuses_false_ones() {
     // another number or layer
     for (id, layer) in [(3, 1), (3, 3), (2, 2), (2, 1), (1, 0), (0, 2), (4, 2), (8, 2), (3, 64)] {
         assert!(ok(&Record { id, layer, ..top.clone() }).is_err());
-        assert!(ok(&Record { id: if id == 3 { 2 } else { 3 }, layer, ..m[0].clone() }).is_err());
+        // the same against m[0], whose own number and layer are 2 and 1
+        assert_eq!((m[0].id, m[0].layer), (2, 1));
+        if (id, layer) != (2, 1) {
+            assert!(ok(&Record { id, layer, ..m[0].clone() }).is_err(), "{id} {layer}");
+        }
     }
     // every word of the accumulator, some of the proof, lengths
     for i in 0..top.acc.len() {
