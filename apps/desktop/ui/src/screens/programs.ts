@@ -40,7 +40,7 @@ function watchDialog(): void {
 /** Ready contracts that come with the app: name in the app, what it is. */
 const READY: [string, string][] = [
   ["escrow", "Escrow: a purchase with a referee"], ["subscription", "Subscription: a fixed sum per period"], ["loyalty", "Loyalty: points of a shop"],
-  ["vault", "Shared vault: several owners must agree"], ["savings", "Vault: savings with a day to say no"], ["safe", "Guarded vault: the same with a third key"], ["auction", "Auction: the highest bid wins"],
+  ["vault", "Shared vault: several owners must agree"], ["savings", "Vault: savings with a day to say no"], ["pocket", "Pocket and vault: a daily limit, a day to say no, an heir"], ["safe", "Guarded vault: the same with a third key"], ["auction", "Auction: the highest bid wins"],
   ["pool", "Swap pool: exchange two assets"], ["lending", "Lending: borrow against a deposit"], ["clearing", "Clearing: settle debts in a circle"], ["flip", "Coin flip: a fair bet between two"],
 ];
 /** "least_a" reads as "Least a". */

@@ -1,0 +1,485 @@
+language 1;
+
+// The app's money for ordinary people: a small pocket for every day and a
+// vault for the rest, in one contract. It is the vault of `Savings` with
+// a pocket and an heir.
+//
+// The owner's key is in daily use on a phone or computer. The recovery
+// key is kept somewhere else. The heir is somebody's address, or the
+// owner's own, which means nobody.
+//
+// Money leaves in five ways only:
+// * The pocket. The owner's key pays at once, but never more than `limit`
+//   in any 24 hours, however the payments are split.
+// * The owner's key asks for more. 24 hours pass and nobody said no.
+// * The recovery key asks for all, for its own address. 7 days pass, or
+//   30 after a no, and the owner's key said nothing.
+// * Both keys together ask for all. 24 hours pass.
+// * The heir asks for all after 365 days in which neither key signed
+//   anything here. 30 more days pass, still without a signature.
+// The owner's key can also send all to the recovery address, at once.
+//
+// Safer at once, looser after 24 hours: a lower limit counts immediately,
+// a higher one after the wait, and any new limit takes the place of one
+// that is still waiting.
+//
+// What it cannot do: tell a forced signature from a free one, help against
+// somebody with both keys, or cover money outside of it. What was already
+// paid out to the owner is ordinary money. Everybody can read here how
+// much there is, the limit and the addresses.
+contract Pocket {
+  const DAY: Int = 24 hours;
+  const RECOVERY_WAIT: Int = 7 days;
+  const DISPUTE_WAIT: Int = 30 days;
+  const SILENCE: Int = 365 days;
+  const HEIR_WAIT: Int = 30 days;
+
+  // Who has asked for money, or nobody, or the keys disagree.
+  enum Stage { Quiet, Owner, Recovery, Both, Dispute }
+  struct Out { sum: Amount<BHRAM>, at: Time }
+
+  terms { owner: Key, recovery: Key }
+  state {
+    stage: Stage,
+    // `sum` counts for the owner's request; the other two are for all.
+    sum: Amount<BHRAM>, target: Key, ready: Time,
+    limit: Amount<BHRAM>,
+    raising: Bool, higher: Amount<BHRAM>, higher_from: Time,
+    // What the pocket paid lately.
+    outs: List<Out, 16>,
+    heir: Key, seen: Time, heir_asked: Bool, heir_ready: Time,
+  }
+  holds { money: Coin<BHRAM> }
+
+  invariant stage != Stage.Owner or sum <= value(money);
+  invariant stage != Stage.Recovery or target == recovery;
+  invariant not raising or higher > limit;
+  invariant not heir_asked or heir != owner;
+
+  // The owner signs, or anybody could start one in the owner's name with
+  // a recovery address of their own, and wait for a deposit.
+  create(owner: Key, recovery: Key, heir: Key, limit: Amount<BHRAM>, money: Coin<BHRAM>)
+    needs owner != recovery
+    needs signed(owner)
+  {
+    stage = Stage.Quiet;
+    sum = 0.0 BHRAM;
+    target = recovery;
+    ready = now();
+    raising = false;
+    higher = limit;
+    higher_from = now();
+    outs = [];
+    seen = now();
+    heir_asked = false;
+    heir_ready = now();
+    keep;
+  }
+
+  action deposit(more: Coin<BHRAM>)
+    needs stage == Stage.Quiet or stage == Stage.Owner
+  {
+    put(money, more);
+    keep;
+  }
+
+  // The pocket. A day is any 24 hours, not a date, so nobody gets two
+  // pockets around midnight.
+  action spend(n: Amount<BHRAM>, to: Key)
+    needs signed(owner)
+    needs stage == Stage.Quiet or stage == Stage.Owner
+    needs n > 0.0 BHRAM and n <= value(money)
+    ensures paid(to) == n
+    ensures value(money) == old(value(money)) - n
+    ensures n <= limit
+  {
+    if raising and after(higher_from) {
+      limit = higher;
+      raising = false;
+    }
+    var used = n;
+    var recent: List<Out, 16> = [];
+    for o in outs {
+      if before(o.at + DAY) {
+        used += o.sum;
+        push(recent, o);
+      }
+    }
+    check used <= limit, "more than the pocket of these 24 hours";
+    check len(recent) < 16, "the pocket was used 16 times in 24 hours";
+    push(recent, Out(sum: n, at: now()));
+    outs = recent;
+    check stage != Stage.Owner or sum + n <= value(money), "this money is already on its way out";
+    seen = now();
+    heir_asked = false;
+    pay(take(money, n), to);
+    keep;
+  }
+
+  action set_limit(n: Amount<BHRAM>)
+    needs signed(owner)
+    needs stage == Stage.Quiet or stage == Stage.Owner
+    ensures value(money) == old(value(money))
+  {
+    if raising and after(higher_from) { limit = higher; }
+    if n > limit {
+      raising = true;
+      higher = n;
+      higher_from = now() + DAY;
+    } else {
+      raising = false;
+      limit = n;
+    }
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  // One request at a time. It says openly how much goes where.
+  action ask(n: Amount<BHRAM>, to: Key)
+    needs signed(owner)
+    needs stage == Stage.Quiet
+    needs n > 0.0 BHRAM and n <= value(money)
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Owner;
+    sum = n;
+    target = to;
+    ready = now() + DAY;
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  action take_request_back()
+    needs signed(owner)
+    needs stage == Stage.Owner
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Quiet;
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  // The recovery key's no, also before anybody asked: the phone was
+  // stolen. It closes the pocket too. The money stays. From then on the
+  // owner's key alone gets nothing any more, so nobody has to stay awake
+  // against a machine that asks again and again.
+  action refuse()
+    needs signed(recovery)
+    needs stage == Stage.Quiet or stage == Stage.Owner
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Dispute;
+    raising = false;
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  // For a lost owner key: everything to the recovery address.
+  action fetch()
+    needs signed(recovery)
+    needs stage == Stage.Quiet or stage == Stage.Dispute
+    ensures value(money) == old(value(money))
+  {
+    if stage == Stage.Dispute {
+      ready = now() + DISPUTE_WAIT;
+    } else {
+      ready = now() + RECOVERY_WAIT;
+    }
+    stage = Stage.Recovery;
+    target = recovery;
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  // The owner's no. The money stays.
+  action refuse_fetch()
+    needs signed(owner)
+    needs stage == Stage.Recovery
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Dispute;
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  // With both keys everything can go to a new address, at any stage. It
+  // is the way out when one of the keys is stolen but both are at hand.
+  action agree(to: Key)
+    needs signed(owner) and signed(recovery)
+    ensures value(money) == old(value(money))
+  {
+    stage = Stage.Both;
+    target = to;
+    ready = now() + DAY;
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  // Anyone may finish a request whose wait is over.
+  action finish()
+    needs stage == Stage.Owner and after(ready)
+    ensures paid(target) == sum
+    ensures value(money) == old(value(money)) - sum
+  {
+    stage = Stage.Quiet;
+    pay(take(money, sum), target);
+    keep;
+  }
+  action finish_all()
+    needs stage == Stage.Recovery or stage == Stage.Both
+    needs after(ready)
+    ensures paid(target) == old(value(money))
+  {
+    pay(money, target);
+    close;
+  }
+
+  // The owner's stop at any time: everything at once to the recovery
+  // address. Never while a stranger may have the recovery key.
+  action rescue()
+    needs signed(owner)
+    ensures paid(recovery) == old(value(money))
+  {
+    pay(money, recovery);
+    close;
+  }
+
+  // At once in both directions: an heir can do nothing for a year, and
+  // every signature starts that year again.
+  action set_heir(k: Key)
+    needs signed(owner)
+    needs stage == Stage.Quiet or stage == Stage.Owner
+    ensures value(money) == old(value(money))
+  {
+    heir = k;
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  // A sign of life and nothing else. It also sends an heir away who came
+  // too early.
+  action alive()
+    needs signed(owner) or signed(recovery)
+    ensures value(money) == old(value(money))
+  {
+    seen = now();
+    heir_asked = false;
+    keep;
+  }
+
+  action inherit()
+    needs signed(heir) and heir != owner
+    needs not heir_asked and after(seen + SILENCE)
+    ensures value(money) == old(value(money))
+  {
+    heir_asked = true;
+    heir_ready = now() + HEIR_WAIT;
+    keep;
+  }
+
+  action finish_inherit()
+    needs heir_asked and after(heir_ready)
+    ensures paid(heir) == old(value(money))
+  {
+    pay(money, heir);
+    close;
+  }
+}
+
+test "the pocket pays at once, up to the limit in any 24 hours" {
+  let me = key("me");
+  create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
+  fails call spend(50.000001 BHRAM, key("shop")) by me: "pocket";
+  fails call spend(1.0 BHRAM, key("thief")) by key("thief");
+  fails call spend(1.0 BHRAM, key("cold")) by key("cold");
+  call spend(30.0 BHRAM, key("shop")) by me;
+  expect paid(key("shop")) == 30.0 BHRAM;
+  wait 23 hours;
+  call spend(20.0 BHRAM, key("shop")) by me;
+  fails call spend(0.000001 BHRAM, key("shop")) by me: "pocket";
+  wait 1 hours;
+  fails call spend(30.000001 BHRAM, key("shop")) by me: "pocket";
+  call spend(30.0 BHRAM, key("shop")) by me;
+  expect value(money) == 920.0 BHRAM;
+}
+
+test "sixteen payments a day" {
+  let me = key("me");
+  create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
+  call spend(1.0 BHRAM, me) by me;
+  wait 1 hours;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  call spend(1.0 BHRAM, me) by me;
+  fails call spend(1.0 BHRAM, me) by me: "16 times";
+  wait 23 hours;
+  call spend(1.0 BHRAM, me) by me;
+}
+
+test "a lower limit counts at once, a higher one after a day" {
+  let me = key("me");
+  create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
+  call set_limit(900.0 BHRAM) by me;
+  wait 23 hours;
+  fails call spend(51.0 BHRAM, me) by me: "pocket";
+  call set_limit(10.0 BHRAM) by me;
+  wait 2 hours;
+  fails call spend(11.0 BHRAM, me) by me: "pocket";
+  call spend(10.0 BHRAM, me) by me;
+  fails call set_limit(60.0 BHRAM) by key("cold");
+  call set_limit(60.0 BHRAM) by me;
+  wait 24 hours;
+  call spend(60.0 BHRAM, me) by me;
+  expect limit == 60.0 BHRAM;
+}
+
+test "a raise that is due counts before the next change" {
+  let me = key("me");
+  create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
+  call set_limit(100.0 BHRAM) by me;
+  wait 24 hours;
+  call set_limit(80.0 BHRAM) by me;
+  call spend(80.0 BHRAM, me) by me;
+  expect value(money) == 920.0 BHRAM;
+}
+
+test "more than the pocket leaves after a day, and the pocket goes on" {
+  let me = key("me");
+  create(me, key("cold"), me, 50.0 BHRAM, 100.0 BHRAM) by me;
+  call ask(70.0 BHRAM, key("shop")) by me;
+  fails call spend(31.0 BHRAM, me) by me: "on its way";
+  call spend(30.0 BHRAM, me) by me;
+  wait 23 hours;
+  fails call finish();
+  wait 1 hours;
+  call finish();
+  expect paid(key("shop")) == 70.0 BHRAM;
+  expect value(money) == 0.0 BHRAM;
+}
+
+test "a robber leaves with one pocket; the owner stops the rest" {
+  let me = key("me");
+  create(me, key("cold"), me, 50.0 BHRAM, 1000.0 BHRAM) by me;
+  call spend(50.0 BHRAM, key("robber")) by me;
+  call ask(950.0 BHRAM, key("robber")) by me;
+  call set_limit(950.0 BHRAM) by me;
+  wait 20 hours;
+  call rescue() by me;
+  expect paid(key("cold")) == 950.0 BHRAM;
+  expect close;
+}
+
+test "the phone is gone: the recovery key closes the pocket" {
+  let me = key("me");
+  let cold = key("cold");
+  create(me, cold, me, 50.0 BHRAM, 1000.0 BHRAM) by me;
+  call set_limit(1000.0 BHRAM) by me;
+  fails call refuse() by key("thief");
+  call refuse() by cold;
+  wait 24 hours;
+  fails call spend(1.0 BHRAM, key("thief")) by me;
+  fails call set_limit(1.0 BHRAM) by me;
+  fails call set_heir(key("thief")) by me;
+  fails call ask(1.0 BHRAM, key("thief")) by me;
+  call fetch() by cold;
+  wait 29 days;
+  fails call finish_all();
+  wait 1 days;
+  call finish_all();
+  expect paid(cold) == 1000.0 BHRAM;
+}
+
+test "a stolen recovery key gets nothing, and both keys move the money away" {
+  let me = key("me");
+  let cold = key("cold");
+  create(me, cold, me, 50.0 BHRAM, 100.0 BHRAM) by me;
+  fails call rescue() by cold;
+  call fetch() by cold;
+  fails call spend(1.0 BHRAM, me) by me;
+  wait 6 days;
+  fails call finish_all();
+  call refuse_fetch() by me;
+  fails call agree(key("thief")) by cold;
+  call agree(key("new")) by me, cold;
+  fails call fetch() by cold;
+  wait 24 hours;
+  call finish_all();
+  expect paid(key("new")) == 100.0 BHRAM;
+}
+
+test "the heir comes after a year of silence and one more month" {
+  let me = key("me");
+  let child = key("child");
+  create(me, key("cold"), child, 50.0 BHRAM, 100.0 BHRAM) by me;
+  wait 364 days;
+  fails call inherit() by child;
+  wait 1 days;
+  fails call inherit() by key("thief");
+  call inherit() by child;
+  fails call inherit() by child;
+  wait 29 days;
+  fails call finish_inherit();
+  wait 1 days;
+  call finish_inherit();
+  expect paid(child) == 100.0 BHRAM;
+  expect close;
+}
+
+test "an heir who comes too early is sent away by any signature" {
+  let me = key("me");
+  let child = key("child");
+  create(me, key("cold"), child, 50.0 BHRAM, 100.0 BHRAM) by me;
+  wait 365 days;
+  call inherit() by child;
+  wait 29 days;
+  call spend(1.0 BHRAM, me) by me;
+  wait 1 days;
+  fails call finish_inherit();
+  fails call inherit() by child;
+  wait 364 days;
+  call inherit() by child;
+  fails call alive() by child;
+  call alive() by key("cold");
+  wait 30 days;
+  fails call finish_inherit();
+  expect value(money) == 99.0 BHRAM;
+}
+
+test "without an heir nobody inherits" {
+  let me = key("me");
+  create(me, key("cold"), me, 50.0 BHRAM, 100.0 BHRAM) by me;
+  wait 999 days;
+  fails call inherit() by me;
+  call set_heir(key("child")) by me;
+  fails call inherit() by key("child");
+  wait 365 days;
+  call inherit() by key("child");
+  call set_heir(me) by me;
+  wait 30 days;
+  fails call finish_inherit();
+}
+
+test "nobody can start a pocket in someone else's name" {
+  fails create(key("me"), key("thief"), key("me"), 1.0 BHRAM, 1.0 BHRAM) by key("thief");
+  fails create(key("me"), key("me"), key("me"), 1.0 BHRAM, 1.0 BHRAM) by key("me");
+}

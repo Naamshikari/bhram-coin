@@ -21,7 +21,7 @@ fn examples() -> Vec<(String, String)> {
 #[test]
 fn examples_compile_and_pass_their_tests() {
     let all = examples();
-    assert_eq!(all.len(), 11);
+    assert_eq!(all.len(), 12);
     let mut bad = Vec::new();
     for (name, source) in all {
         let c = match compile(&source) {
