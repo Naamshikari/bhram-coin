@@ -268,6 +268,21 @@ enum ValidatorCmd {
         #[command(flatten)]
         pass: Pass,
     },
+    /// Vote for new rules that somebody published, by their hash. They come
+    /// only if more than two thirds of all bonds want them for long enough
+    /// and are ready on the day. This program never says yes by itself.
+    RulesVote {
+        /// 64 hex digits; 64 zeros take every vote on rules back.
+        rules: String,
+        /// This program has the new rules, or they only change settings.
+        #[arg(long)]
+        ready: bool,
+        /// Do not ask; the word that you would have to type.
+        #[arg(long, value_name = "WORD")]
+        confirm: Option<String>,
+        #[command(flatten)]
+        pass: Pass,
+    },
     /// Take this validator's vote for the emergency lock back. Possible
     /// once an epoch, while the lock is not decided.
     LockWithdraw {
@@ -632,6 +647,7 @@ fn status(c: &Client, json: bool) -> Res {
 }
 
 const LOCK_WORD: &str = "LOCK";
+const RULES_WORD: &str = "RULES";
 const LOCK_WARNING: &str = "\
 THE EMERGENCY LOCK STOPS ORDINARY PAYMENTS FOR EVERYBODY.
 Vote for it only if signatures can be forged or soon will be.
@@ -738,6 +754,21 @@ fn validator(dir: &Path, c: &Client, cmd: ValidatorCmd) -> Res {
             }
             report(bonding::lock_vote(c, &voting_key(dir, &pass)?, at_ms)?)?;
             show_votes(c)
+        }
+        ValidatorCmd::RulesVote { rules, ready, confirm, pass } => {
+            let rules = bhram_core::Hash32::from_str(&rules).map_err(text)?;
+            println!("Your vote is for the rules {rules}. Read what they change before you say yes.");
+            let typed = match confirm {
+                Some(w) => w,
+                None => {
+                    println!("Type {RULES_WORD} to vote.");
+                    stdin_line()?.to_string()
+                }
+            };
+            if typed.trim() != RULES_WORD {
+                return Err("nothing was sent".into());
+            }
+            report(bonding::rules_vote(c, &voting_key(dir, &pass)?, rules, ready)?)
         }
         ValidatorCmd::LockWithdraw { pass } => {
             report(bonding::lock_vote(c, &voting_key(dir, &pass)?, bhram_ledger::emergency::LOCK_WITHDRAWN)?)?;
