@@ -274,6 +274,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bhram-recursion"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
 name = "bhram-script"
 version = "0.2.0"
 dependencies = [

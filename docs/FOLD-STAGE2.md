@@ -40,7 +40,7 @@ These numbers count bits per round, the usual measure (round-by-round soundness)
 
 | part | state |
 |---|---|
-| fields K, F; Cantor basis; additive FFT | written with tests (9867cda), compiling |
+| fields K, F; Cantor basis; additive FFT | written with tests (9867cda), not compiled yet (PC job 121-recursion) |
 | Reed-Solomon encoding, Merkle trees, transcript | next |
 | constraint system (blocks of one compression, glue) | |
 | prover and verifier of one proof, unique-decoding shapes | |
