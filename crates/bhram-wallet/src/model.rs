@@ -39,6 +39,9 @@ pub enum Action {
     Send { to: String, #[serde(with = "crate::amount::micro")] amount: u64, #[serde(default, skip_serializing_if = "Option::is_none")] note: Option<String> },
     Stake { #[serde(with = "crate::amount::micro")] amount: u64 },
     Unstake { position: Id },
+    /// Let the node this wallet talks to answer for a stake, or nobody. Only
+    /// with somebody to answer does it earn. That node gets no other right.
+    Duty { position: Id, on: bool },
     /// Put money behind the validator that belongs to these words.
     Bond { #[serde(with = "crate::amount::micro")] amount: u64 },
     /// `position`: the bond, if it is not behind the validator of these
@@ -201,6 +204,19 @@ pub struct Position {
     /// Bonds: number and first height of the validator's leader chain, as
     /// the node says. Adding to the bond has to repeat it.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub leads: Option<(u32, u64)>,
+    /// Stakes: who answers for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub duty: Option<StakeDuty>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StakeDuty {
+    #[serde(default)] pub key: Option<Id>,
+    /// The key of the node this wallet talks to.
+    #[serde(default)] pub node_key: Option<Id>,
+    /// In the running epoch: is it asked, and has it answered?
+    #[serde(default)] pub asked: bool,
+    #[serde(default)] pub done: bool,
+    /// Columns of each epoch kept for it.
+    #[serde(default)] pub columns: u32,
 }
 
 /// The ledger's record that an address passes to another one.
@@ -297,6 +313,8 @@ pub struct Plan<'a> {
     pub turn: u64,
     /// The leader chain an existing bond has.
     pub leads: Option<(u32, u64)>,
+    /// The key to name for a stake; zero for none.
+    pub duty: Id,
     /// Addresses whose rights this wallet holds after a recovery.
     pub heir_of: &'a [String],
     /// Last block that may contain it.

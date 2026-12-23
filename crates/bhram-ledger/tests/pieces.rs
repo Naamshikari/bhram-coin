@@ -12,6 +12,7 @@ use common::*;
 const EPOCH: u64 = 10 * 60_000;
 
 /// Four starters and stakes of these sizes, active from the next epoch.
+/// Keys (3,i) own them, keys (7,i) answer for them.
 fn staked(sizes: &[u64]) -> (Chain, Vec<Hash32>) {
     let mut c = Chain::new(4, EPOCH);
     let mut ids = Vec::new();
@@ -23,8 +24,10 @@ fn staked(sizes: &[u64]) -> (Chain, Vec<Hash32>) {
             amount: bhram(*size),
         };
         let tx = c.act(&k, p, &[], &[]);
-        ids.push(Hash32(tx.hash().0));
+        let id = Hash32(tx.hash().0);
         c.block(MIN_BLOCK_MS, &[tx]);
+        c.bind(&k, id, &key(7, i as u8));
+        ids.push(id);
     }
     let next = c.ledger.epoch() + 1;
     c.until_epoch(next);
@@ -84,7 +87,7 @@ fn every_closed_epoch_comes_back_from_any_third() {
 #[test]
 fn a_wrong_answer_is_refused_whatever_is_wrong_with_it() {
     let (c, ids) = staked(&[300]);
-    let a = key(3, 0);
+    let a = key(7, 0);
     let good = c.duty(&a, ids[0]).unwrap();
     c.ledger.check_tx(&good).unwrap();
     let Payload::DutyAnswer { answer, epoch, .. } = &good.payload else {
@@ -96,7 +99,7 @@ fn a_wrong_answer_is_refused_whatever_is_wrong_with_it() {
             epoch: *epoch,
             answer,
         };
-        c.why(&c.act(&a, p, &[], &[]))
+        c.why(&c.signed(p, vec![], vec![], 0, &[&a]))
     };
     for i in 0..answer.len() {
         let mut bad = answer.clone();
@@ -133,13 +136,14 @@ fn only_the_asked_column_answers() {
 fn a_silent_stake_raises_nobodys_pay() {
     let (mut c, ids) = staked(&[300, 100]);
     let (a, b) = (key(3, 0), key(3, 1));
-    let both = [c.duty(&a, ids[0]).unwrap(), c.duty(&b, ids[1]).unwrap()];
+    let (da, db) = (key(7, 0), key(7, 1));
+    let both = [c.duty(&da, ids[0]).unwrap(), c.duty(&db, ids[1]).unwrap()];
     c.block(MIN_BLOCK_MS, &both);
     let e = close(&mut c);
     let (a1, b1) = (duty_pay(&c, &a), duty_pay(&c, &b));
     assert!(a1.abs_diff(3 * b1) <= 3 && b1 > 0);
 
-    let alone = c.duty(&b, ids[1]).unwrap();
+    let alone = c.duty(&db, ids[1]).unwrap();
     c.block(MIN_BLOCK_MS, &[alone]);
     let f = close(&mut c);
     assert_eq!(duty_pay(&c, &a), 0);
@@ -188,7 +192,7 @@ fn how_much_a_stake_keeps() {
 #[test]
 fn questions_reach_all_epochs() {
     let (mut c, ids) = staked(&[300]);
-    let a = key(3, 0);
+    let a = key(7, 0);
     let mut epochs = std::collections::BTreeSet::new();
     for _ in 0..12 {
         c.until_epoch(c.ledger.epoch() + 1);
@@ -218,4 +222,47 @@ fn a_snapshot_carries_the_open_columns() {
     }
     assert_eq!(again.state_root(), c.ledger.state_root());
     assert_eq!(again.epoch_of(1), c.ledger.epoch_of(1));
+}
+
+/// The duty key answers and can do nothing else; the owner alone names it,
+/// changes it and gets the pay.
+#[test]
+fn a_duty_key_can_only_answer() {
+    let (mut c, ids) = staked(&[300]);
+    let (owner, duty, other) = (key(3, 0), key(7, 0), key(7, 5));
+    assert_eq!(c.ledger.stake_info()[0].duty, Some(duty.commit()));
+    let why = |c: &Chain, by: &KeyPair| {
+        let tx = c.duty(by, ids[0]).unwrap();
+        c.why(&tx)
+    };
+    // Not somebody else's, and not even the owner's own.
+    assert_eq!(why(&c, &other), Error::NotOwner);
+    assert_eq!(why(&c, &owner), Error::NotOwner);
+    // The duty key moves neither the stake nor itself. Its own coins only
+    // pay the fee here.
+    c.fund(&duty, 1);
+    let free = c.act(&duty, Payload::Unstake { id: ids[0] }, &[], &[]);
+    assert_eq!(c.why(&free), Error::NotOwner);
+    let key = other.commit();
+    let p = Payload::DutyKey { stake: ids[0], key };
+    assert_eq!(c.why(&c.act(&duty, p, &[], &[])), Error::NotOwner);
+    // It answers without any coin, and the owner is paid.
+    let tx = c.duty(&duty, ids[0]).unwrap();
+    assert!(tx.inputs.is_empty() && tx.fee.is_zero());
+    c.block(MIN_BLOCK_MS, &[tx]);
+    close(&mut c);
+    assert!(duty_pay(&c, &owner) > 0);
+    assert_eq!(duty_pay(&c, &duty), 0);
+    // A new key ends the old one at once, zero ends both.
+    c.bind(&owner, ids[0], &other);
+    assert_eq!(why(&c, &duty), Error::NotOwner);
+    c.ledger.check_tx(&c.duty(&other, ids[0]).unwrap()).unwrap();
+    let p = Payload::DutyKey {
+        stake: ids[0],
+        key: OwnerCommit::ZERO,
+    };
+    let tx = c.act(&owner, p, &[], &[]);
+    c.block(MIN_BLOCK_MS, &[tx]);
+    assert_eq!(c.ledger.stake_info()[0].duty, None);
+    assert_eq!(why(&c, &other), Error::NotOwner);
 }

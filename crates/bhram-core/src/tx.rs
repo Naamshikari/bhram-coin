@@ -113,6 +113,7 @@ pub enum TxKind {
     EmergencyVote,
     BackupTransfer,
     ChainCatchUp,
+    DutyKey,
     /// A module's kind, by number.
     Module(u8),
 }
@@ -137,6 +138,8 @@ impl TxKind {
             Self::EmergencyVote => 14,
             Self::BackupTransfer => 15,
             Self::ChainCatchUp => 16,
+            // 17 to 21 belong to the law kernel and the joined vote.
+            Self::DutyKey => 22,
             Self::Module(kind) => kind,
         }
     }
@@ -191,7 +194,8 @@ pub enum Payload {
     /// notes, fee, height limit or signers, so it has one form.
     Evidence(Box<(Vote, Vote)>),
     /// Answer to the duty challenge of `epoch`: the pieces of history the
-    /// ledger asked `stake` for, whose owner must sign.
+    /// ledger asked `stake` for. The stake's duty key signs alone, so that
+    /// a node can answer without its owner. No notes, no fee.
     DutyAnswer {
         stake: Hash32,
         epoch: u64,
@@ -247,6 +251,13 @@ pub enum Payload {
         validator: OwnerCommit,
         height: u64,
         value: Hash32,
+    },
+    /// Name the key that answers for a stake from now on; zero for none.
+    /// The ledger requires the stake's owner to sign. The key can do
+    /// nothing else: not move the stake, not choose where its pay goes.
+    DutyKey {
+        stake: Hash32,
+        key: OwnerCommit,
     },
     /// Input for a ledger module (private pool, offline cash). `kind` is
     /// in [`MODULE_KINDS`]; the ledger refuses one it has no module for,
@@ -360,6 +371,7 @@ impl Payload {
             Self::EmergencyVote { .. } => TxKind::EmergencyVote,
             Self::BackupTransfer(_) => TxKind::BackupTransfer,
             Self::ChainCatchUp { .. } => TxKind::ChainCatchUp,
+            Self::DutyKey { .. } => TxKind::DutyKey,
             Self::Module { kind, .. } => TxKind::Module(*kind),
         }
     }
@@ -480,6 +492,10 @@ impl Encode for Payload {
                 height.encode(out);
                 value.encode(out);
             }
+            Self::DutyKey { stake, key } => {
+                stake.encode(out);
+                key.encode(out);
+            }
             Self::Module { body, .. } => put_bytes(out, body),
         }
     }
@@ -545,6 +561,10 @@ impl Decode for Payload {
                 validator: Decode::decode(r)?,
                 height: r.u64()?,
                 value: Decode::decode(r)?,
+            },
+            22 => Self::DutyKey {
+                stake: Decode::decode(r)?,
+                key: Decode::decode(r)?,
             },
             kind if MODULE_KINDS.contains(&kind) => Self::Module {
                 kind,
@@ -897,14 +917,17 @@ impl Tx {
             )?;
         } else if matches!(
             self.kind(),
-            TxKind::RegisterChain | TxKind::EmergencyVote | TxKind::ChainCatchUp
+            TxKind::RegisterChain
+                | TxKind::EmergencyVote
+                | TxKind::ChainCatchUp
+                | TxKind::DutyAnswer
         ) {
             rule(
                 self.inputs.is_empty()
                     && self.outputs.is_empty()
                     && self.fee.is_zero()
                     && self.signers.len() == 1,
-                "a validator notice carries no notes and one signer",
+                "a notice carries no notes and one signer",
             )?;
         } else if let Payload::Module { kind, .. } = &self.payload {
             if !MODULE_KINDS.contains(kind) {
@@ -950,6 +973,7 @@ impl Tx {
                 "duty answer must be 1 to 4096 bytes",
             ),
             Payload::Unstake { .. }
+            | Payload::DutyKey { .. }
             | Payload::CancelRecovery { .. }
             | Payload::Module { .. }
             | Payload::CanaryClaim(_)

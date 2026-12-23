@@ -48,9 +48,13 @@ pub trait Peers: Sync {
 /// What a step found and did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Report {
+    /// Columns this node should keep.
+    pub needed: u32,
+    /// Bytes on disk.
+    pub bytes: u64,
     /// Columns made or fetched.
     pub gained: u32,
-    /// Columns still missing that this node should keep.
+    /// Of those needed, still not here.
     pub missing: u32,
     /// Blocks below this height may be dropped.
     pub droppable: u64,
@@ -112,37 +116,24 @@ impl Keeper {
         }
     }
 
-    /// Keep pieces for these stakes from now on, also after a restart.
-    pub fn keep_for(&self, stakes: &[Hash32]) -> Result<()> {
-        let known = self.shelf.members()?;
-        let mut new = stakes.to_vec();
-        new.retain(|s| !known.contains(s));
-        if new.is_empty() {
-            return Ok(());
-        }
-        self.shelf.set_members(&new, &[])
-    }
-
     // ---- the round ----
 
-    /// Bring the shelf in line with the ledger: make or fetch what should
-    /// be kept, drop what need not, and, for blocks below `drop_below`,
+    /// Bring the shelf in line with the ledger for the `stakes` this node
+    /// answers for: make or fetch what should be kept, drop what need not, and, for blocks below `drop_below`,
     /// find out whether they may go. Slow; call it off the voting thread.
     pub fn step(
         &self,
         l: &Ledger,
+        stakes: &[Hash32],
         blocks: &dyn Blocks,
         peers: &dyn Peers,
         drop_below: u64,
     ) -> Result<Report> {
         let _hand = self.hand.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut members: Vec<(Hash32, usize)> = Vec::new();
-        for m in self.shelf.members()? {
-            match l.duty_load(&m) {
-                Some(n) => members.push((m, n)),
-                None => self.shelf.set_members(&[], &[m])?,
-            }
-        }
+        let mut members: Vec<(Hash32, usize)> = stakes
+            .iter()
+            .filter_map(|s| Some((*s, l.duty_load(s)?)))
+            .collect();
         if members.is_empty() {
             members.push((self.volunteer, VOLUNTEER));
         }
@@ -175,6 +166,7 @@ impl Keeper {
                 .collect();
             let mut missing = 0;
             for run in &runs {
+                report.needed += wanted.count_ones();
                 let have = self.shelf.mask(run.lane, run.epoch())?;
                 self.shelf.remove(run.lane, run.epoch(), have & !wanted)?;
                 let lack = wanted & !have;
@@ -199,6 +191,7 @@ impl Keeper {
                 report.droppable = next;
             }
         }
+        report.bytes = self.shelf.bytes()?;
         Ok(report)
     }
 

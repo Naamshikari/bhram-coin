@@ -93,6 +93,8 @@ enum Cmd {
     Faucet { #[arg(default_value = "100")] amount: String, #[command(flatten)] go: Go },
     Stake { amount: String, #[command(flatten)] go: Go },
     Unstake { position: Id2, #[command(flatten)] go: Go },
+    /// Let the connected node answer for a stake, so that it earns.
+    Duty { position: Id2, /** Take it back: nobody answers. */ #[arg(long)] off: bool, #[command(flatten)] go: Go },
     /// Put money behind the validator of these words.
     Bond { amount: String, #[command(flatten)] go: Go },
     Unbond { amount: String, /** A bond of a recovered wallet. */ #[arg(long)] position: Option<Id2>, #[command(flatten)] go: Go },
@@ -730,9 +732,10 @@ impl App {
             Cmd::Positions => {
                 self.open()?;
                 let p = self.w.positions()?;
-                self.show(&p, |p| lines(p.iter().map(|p| format!("{} {} {}", p.id, match p.kind {
+                self.show(&p, |p| lines(p.iter().map(|p| format!("{} {} {}{}", p.id, match p.kind {
                     PositionKind::Stake => "stake", PositionKind::Bond => "bond", PositionKind::Unbonding => "coming back" },
-                    amount::format(p.amount)))))?;
+                    amount::format(p.amount),
+                    match &p.duty { Some(d) if d.key.is_none() => " (earns nothing: nobody answers for it)", _ => "" }))))?;
             }
             Cmd::Locks => {
                 self.open()?;
@@ -759,6 +762,7 @@ impl App {
             }
             Cmd::Faucet { amount, go } => self.pay(Action::Faucet { amount: coins(&amount)?.min(FAUCET_MICRO) }, go)?,
             Cmd::Stake { amount, go } => self.pay(Action::Stake { amount: coins(&amount)? }, go)?,
+            Cmd::Duty { position, off, go } => self.pay(Action::Duty { position: position.0, on: !off }, go)?,
             Cmd::Unstake { position, go } => self.pay(Action::Unstake { position: position.0 }, go)?,
             Cmd::Bond { amount, go } => self.pay(Action::Bond { amount: coins(&amount)? }, go)?,
             Cmd::Unbond { amount, position, go } => self.pay(Action::Unbond { amount: coins(&amount)?, position: position.map(|p| p.0) }, go)?,

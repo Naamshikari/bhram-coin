@@ -60,6 +60,7 @@ fn kind(k: TxKind) -> String {
         TxKind::RotateKey => "rotate_key",
         TxKind::Evidence => "evidence",
         TxKind::DutyAnswer => "duty_answer",
+        TxKind::DutyKey => "duty_key",
         TxKind::Stake => "stake",
         TxKind::Unstake => "unstake",
         TxKind::Recover => "recover",
@@ -228,6 +229,14 @@ impl Api for NodeApi {
             first_block: s.store.first_height().map_err(broken)?.unwrap_or(1),
             pending_txs: u32::try_from(s.pool().len()).unwrap_or(u32::MAX),
             validator,
+            pieces: s.pieces().map(|p| {
+                let r = p.report();
+                Pieces {
+                    needed: r.needed,
+                    held: r.needed.saturating_sub(r.missing),
+                    bytes: r.bytes,
+                }
+            }),
             private_pool_stopped: modules::pool_stop(&l).map(|s| PoolStop {
                 height: s.height,
                 dispute: s.dispute.to_string(),
@@ -440,13 +449,13 @@ impl Api for NodeApi {
         };
         let mut positions = Vec::new();
         for st in l.stake_info().into_iter().filter(|x| x.owner == a.0) {
-            let duty = l.challenge(&st.id).map(|c| Duty {
-                epoch: c.epoch,
+            let duty = st.ready.is_none().then(|| Duty {
+                epoch: l.epoch(),
+                asked: l.challenge(&st.id).is_some(),
                 done: st.answered,
-                answer: (!st.answered)
-                    .then(|| self.duty_answer(&c))
-                    .flatten()
-                    .map(hex::encode),
+                key: st.duty.map(|k| k.to_string()),
+                node_key: s.pieces().map(|p| p.key().to_string()),
+                columns: l.duty_load(&st.id).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
             });
             positions.push(Position {
                 kind: if st.ready.is_some() {
@@ -790,14 +799,6 @@ impl Api for NodeApi {
             }),
             minimum: Micro(MIN_FEE_MICRO),
         })
-    }
-}
-
-impl NodeApi {
-    /// Pieces are kept only for stakes this node's own user asks about.
-    fn duty_answer(&self, c: &bhram_ledger::duty::Challenge) -> Option<Vec<u8>> {
-        let s = &self.0;
-        s.pieces().filter(|_| s.feed.on())?.duty_answer(s, c)
     }
 }
 

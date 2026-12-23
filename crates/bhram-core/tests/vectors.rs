@@ -193,7 +193,7 @@ fn build() -> Value {
             Payload::DutyAnswer {
                 stake: id(5),
                 epoch: 6,
-                answer: proof.to_bytes(),
+                answer: vec![7; 700],
             },
             vec![&a],
         ),
@@ -202,6 +202,14 @@ fn build() -> Value {
             Payload::Stake {
                 owner: a.commit(),
                 amount: amt(9),
+            },
+            vec![&a],
+        ),
+        (
+            "duty_key",
+            Payload::DutyKey {
+                stake: id(5),
+                key: b.commit(),
             },
             vec![&a],
         ),
@@ -231,7 +239,7 @@ fn build() -> Value {
     let mut txs = Vec::new();
     let mut first = None;
     for (name, payload, signers) in cases {
-        let empty = matches!(payload, Payload::Faucet { .. } | Payload::Evidence(_));
+        let empty = matches!(payload, Payload::Faucet { .. } | Payload::Evidence(_) | Payload::DutyAnswer { .. });
         let mut tx = if empty {
             Tx::new(net, payload, vec![], vec![], Amount::ZERO, 0)
         } else {

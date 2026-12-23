@@ -1,12 +1,14 @@
 //! The node's side of `bhram-keeper`: its blocks, its neighbours, and
 //! when to look after the pieces of history.
 use crate::shared::Shared;
-use bhram_core::{Block, Decode, Hash32};
-use bhram_keeper::{Blocks, Keeper, Peer, Peers, Shelf, ShelfError};
-use bhram_ledger::duty::Challenge;
+use bhram_core::hash::tagged_hash;
+use bhram_core::*;
+use bhram_keeper::{Blocks, Keeper, Peer, Peers, Report, Shelf, ShelfError};
+use bhram_ledger::Ledger;
 use bhram_net::{Handler, Network, Offence, PeerId};
 use bhram_store::Store;
 use std::path::Path;
+use std::result::Result;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::runtime::Handle;
 
@@ -14,6 +16,10 @@ const FILE: &str = "pieces.redb";
 
 pub struct Pieces {
     keeper: Keeper,
+    /// Answers for the stakes whose owners named it, and can do nothing
+    /// else. Follows from the node's own secret, so it needs no backup.
+    key: KeyPair,
+    last: Mutex<Report>,
     /// Questions are answered on blocking threads; this leads back.
     rt: Handle,
     /// The last old epoch looked at.
@@ -48,11 +54,28 @@ impl Pieces {
     pub fn open(dir: &Path, genesis: Hash32, node: &[u8; 32]) -> Result<Self, ShelfError> {
         let shelf = Shelf::open(&dir.join(FILE), &genesis)?;
         let me = *bhram_net::peer_id(node).as_bytes();
+        let seed = tagged_hash("node-duty-key", &[node]);
+        let key = KeyPair::from_seed(&seed, KeyRole::Validator)
+            .map_err(|e| ShelfError::Disk(e.to_string()))?;
         Ok(Self {
+            key,
+            last: Mutex::default(),
             keeper: Keeper::new(shelf, &me, node),
             rt: Handle::current(),
             seen: Mutex::default(),
         })
+    }
+    pub fn key(&self) -> OwnerCommit {
+        self.key.commit()
+    }
+    /// What the last look found.
+    pub fn report(&self) -> Report {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn stakes(&self, l: &Ledger) -> Vec<Hash32> {
+        let mine = Some(self.key());
+        let all = l.stake_info().into_iter();
+        all.filter(|s| s.duty == mine).map(|s| s.id).collect()
     }
     /// Keep, make and fetch what is due, and drop the blocks but the
     /// newest `keep` whose pieces others have shown; 0 drops none.
@@ -66,9 +89,11 @@ impl Pieces {
                 .min(l.oldest_evidence_height()),
         };
         let near = Near(s.net(), &self.rt);
+        let stakes = self.stakes(&l);
         loop {
-            match self.keeper.step(&l, &Own(&s.store), &near, below) {
+            match self.keeper.step(&l, &stakes, &Own(&s.store), &near, below) {
                 Ok(r) => {
+                    *self.last.lock().unwrap_or_else(PoisonError::into_inner) = r;
                     if r.gained > 0 || r.missing > 0 {
                         tracing::info!(gained = r.gained, missing = r.missing, "pieces of history");
                     }
@@ -89,14 +114,35 @@ impl Pieces {
             }
         }
     }
-    /// The answer to a stake's duty questions, and from now on this node
-    /// keeps the pieces for that stake.
-    pub fn duty_answer(&self, s: &Shared, c: &Challenge) -> Option<Vec<u8>> {
-        if let Err(e) = self.keeper.keep_for(&[c.stake]) {
-            tracing::warn!(error = %e, "no pieces are kept for this stake");
-        }
+    /// The answers due now, ready to send: signed with the duty key, free,
+    /// one for each stake that has not answered in this epoch.
+    pub fn answers(&self, s: &Shared) -> Vec<Tx> {
+        let l = s.ledger();
         let near = Near(s.net(), &self.rt);
-        c.answer(|q| self.keeper.prove(q, &Own(&s.store), &near))
+        let mut out = Vec::new();
+        for i in l.stake_info() {
+            if i.answered || i.duty != Some(self.key()) {
+                continue;
+            }
+            let Some(c) = l.challenge(&i.id) else {
+                continue;
+            };
+            let own = Own(&s.store);
+            let Some(answer) = c.answer(|q| self.keeper.prove(q, &own, &near)) else {
+                tracing::warn!(stake = %i.id, "a piece asked for is not here yet");
+                continue;
+            };
+            let payload = Payload::DutyAnswer {
+                stake: i.id,
+                epoch: c.epoch,
+                answer,
+            };
+            let mut tx = Tx::new(l.genesis_hash(), payload, vec![], vec![], Amount::ZERO, 0);
+            if tx.sign(&self.key).is_ok() && l.check_tx(&tx).is_ok() {
+                out.push(tx);
+            }
+        }
+        out
     }
     /// A block this node dropped, put together again from pieces, without
     /// its raw proofs.
@@ -115,7 +161,7 @@ impl Pieces {
     }
 }
 
-/// Answers what neighbours ask between consensus messages.
+/// Answers what neighbours ask about pieces.
 pub struct Answers(pub Arc<Shared>);
 impl Handler for Answers {
     fn answer(&self, _: PeerId, question: &[u8]) -> Option<Vec<u8>> {

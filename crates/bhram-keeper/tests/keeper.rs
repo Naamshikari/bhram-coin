@@ -95,10 +95,13 @@ impl World {
         }
     }
     fn step(&self, i: usize, drop_below: u64) -> bhram_keeper::Report {
+        self.step_for(i, &[], drop_below)
+    }
+    fn step_for(&self, i: usize, stakes: &[Hash32], drop_below: u64) -> bhram_keeper::Report {
         let s = Seen(self, i);
         self.nodes[i]
             .keeper
-            .step(&self.chain.ledger, &s, &s, drop_below)
+            .step(&self.chain.ledger, stakes, &s, &s, drop_below)
             .unwrap()
     }
     fn epochs(&self) -> Vec<bhram_ledger::duty::EpochRecord> {
@@ -183,6 +186,8 @@ fn a_new_node_fetches_or_rebuilds_its_share_and_does_its_duty() {
     let tx = w.chain.act(&owner, p, &[], &[]);
     let stake = Hash32(tx.hash().0);
     w.chain.block(MIN_BLOCK_MS, &[tx]);
+    let duty = key(7, 0);
+    w.chain.bind(&owner, stake, &duty);
     let now = w.chain.ledger.epoch();
     w.chain.until_epoch(now + 2);
     for i in 0..40 {
@@ -194,8 +199,7 @@ fn a_new_node_fetches_or_rebuilds_its_share_and_does_its_duty() {
     w.nodes[1].manner.store(2, Relaxed);
     w.nodes[2].manner.store(2, Relaxed);
     let new = &w.nodes[40];
-    new.keeper.keep_for(&[stake]).unwrap();
-    let r = w.step(40, 0);
+    let r = w.step_for(40, &[stake], 0);
     // It is the only stake, so it keeps 32 columns of every epoch; 40
     // volunteers with 4 each do not hold all 96.
     assert_eq!(r.gained, 32 * w.epochs().len() as u32);
@@ -208,11 +212,12 @@ fn a_new_node_fetches_or_rebuilds_its_share_and_does_its_duty() {
         epoch: w.chain.ledger.epoch(),
         answer,
     };
-    let tx = w.chain.act(&owner, p, &[], &[]);
+    let tx = w.chain.signed(p, vec![], vec![], 0, &[&duty]);
     w.chain.ledger.check_tx(&tx).unwrap();
-    // The stake is forgotten once the ledger does not know it.
-    new.keeper.keep_for(&[Hash32([9; 32])]).unwrap();
-    assert_eq!(w.step(40, 0).gained, 0);
+    assert!(r.bytes > 0);
+    // Without the stake it keeps a volunteer's few again.
+    let after = w.step(40, 0);
+    assert_eq!(after.needed, 4 * w.epochs().len() as u32);
 }
 
 /// 1 - 0 - 2: what 1 lacks and 2 has comes through 0.

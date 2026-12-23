@@ -173,6 +173,7 @@ impl Bhram {
             | Action::AssetSend { .. } => return Err(WalletError::Internal("no contract call")),
             Action::Stake { amount: a } => Payload::Stake { owner: me, amount: amount(*a)? },
             Action::Unstake { position } => Payload::Unstake { id: Hash32(position.0) },
+            Action::Duty { position, .. } => Payload::DutyKey { stake: Hash32(position.0), key: OwnerCommit(p.duty.0) },
             Action::Bond { amount: a } => {
                 // A new validator's chain starts after the last block that
                 // may still contain this transaction, plus the ledger's wait.
@@ -464,7 +465,7 @@ mod tests {
         NoteFact { id: Id([v as u8; 32]), value: v, height: 1, lock: None, owner: None, proven: true }
     }
     fn plan<'a>(a: &'a Action, notes: &'a [NoteFact], change: u64) -> Plan<'a> {
-        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, leads: None, heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
+        Plan { action: a, notes, extra: None, change, fee: 1_000, income: 0, turn: 0, valid_until: 99, leads: None, duty: Id([8; 32]), heir_of: &[], now_ms: NOW, call: None, device: None, order: None }
     }
 
     #[test]
@@ -475,7 +476,7 @@ mod tests {
         for (a, out) in [
             (Action::Send { to: other.clone(), amount: 9_000, note: None }, 9_000),
             (Action::Stake { amount: 9_000 }, 9_000), (Action::Bond { amount: 9_000 }, 9_000),
-            (Action::Unbond { amount: 9_000, position: None }, 0), (Action::CancelRecovery {}, 0), (Action::Unstake { position: Id([9; 32]) }, 0),
+            (Action::Unbond { amount: 9_000, position: None }, 0), (Action::CancelRecovery {}, 0), (Action::Unstake { position: Id([9; 32]) }, 0), (Action::Duty { position: Id([9; 32]), on: true }, 0),
             (Action::Combine {}, 0),
             (Action::LockUp { amount: 9_000, note: None, template: Template::Timelock { to: other.clone(), unlock_at_ms: NOW + 1 } }, 9_000),
             (Action::LockUp { amount: 9_000, note: None, template: Template::Hashlock { to: other.clone(), hash: Id([3; 32]), refund_to: None, refund_at_ms: NOW + 1 } }, 9_000),

@@ -364,8 +364,14 @@ impl Chain {
         let blocks = &self.blocks[first..first + e.blocks as usize];
         EpochColumns::build(lane, before, blocks.iter().map(|b| &b.0))
     }
+    /// Let `by` answer for this stake of `owner`.
+    pub fn bind(&mut self, owner: &KeyPair, stake: Hash32, by: &KeyPair) {
+        let key = by.commit();
+        let tx = self.act(owner, Payload::DutyKey { stake, key }, &[], &[]);
+        self.block(MIN_BLOCK_MS, &[tx]);
+    }
     /// Answer this epoch's duty challenge from the stored blocks.
-    pub fn duty(&self, owner: &KeyPair, stake: Hash32) -> Option<Tx> {
+    pub fn duty(&self, by: &KeyPair, stake: Hash32) -> Option<Tx> {
         let c = self.ledger.challenge(&stake)?;
         let answer = c.answer(|q| {
             let columns = self.columns(q.lane, &q.record);
@@ -377,6 +383,6 @@ impl Chain {
             epoch: self.ledger.epoch(),
             answer,
         };
-        Some(self.act(owner, p, &[], &[]))
+        Some(self.signed(p, vec![], vec![], 0, &[by]))
     }
 }

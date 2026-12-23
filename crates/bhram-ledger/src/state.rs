@@ -156,6 +156,8 @@ pub(crate) struct Stake {
     pub from_epoch: u64,
     /// Epoch and time, set once the owner asked for it back.
     pub ready: Option<(u64, u64)>,
+    /// The key that answers for it; zero for none.
+    pub duty: OwnerCommit,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -374,6 +376,8 @@ pub struct StakeInfo {
     /// Epoch and time from which it can be withdrawn.
     pub ready: Option<(u64, u64)>,
     pub answered: bool,
+    /// The key that answers for it, if one was named.
+    pub duty: Option<OwnerCommit>,
 }
 
 pub(crate) fn add(a: u64, b: u64) -> Result<u64> {
@@ -582,6 +586,7 @@ impl Ledger {
                 from_epoch: s.from_epoch,
                 ready: s.ready,
                 answered: self.answered.contains(id),
+                duty: (!s.duty.is_zero()).then_some(s.duty),
             })
             .collect()
     }
@@ -1286,10 +1291,11 @@ impl Encode for Stake {
         self.from_epoch.encode(o);
         put_option(o, &self.ready.map(|x| x.0));
         put_option(o, &self.ready.map(|x| x.1));
+        self.duty.encode(o);
     }
 }
 impl Decode for Stake {
-    const MAX_BYTES: usize = 72;
+    const MAX_BYTES: usize = 104;
     fn decode(r: &mut Reader<'_>) -> Dec<Self> {
         Ok(Self {
             owner: Decode::decode(r)?,
@@ -1300,6 +1306,7 @@ impl Decode for Stake {
                 (None, None) => None,
                 _ => return Err(CoreError::Invalid("release")),
             },
+            duty: Decode::decode(r)?,
         })
     }
 }

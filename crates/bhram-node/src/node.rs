@@ -138,6 +138,7 @@ pub async fn start(s: Start) -> Result<Running, String> {
     if shared.feed.on() {
         tokio::spawn(watch_peers(shared.clone(), net.clone(), stopped.clone()));
     }
+    tokio::spawn(duty(shared.clone(), net.clone(), stopped.clone()));
     tokio::spawn(housekeeping(
         shared.clone(),
         net.clone(),
@@ -311,6 +312,37 @@ async fn leader_chains(
         });
         if done.await.is_err() {
             tracing::error!("the leader chain check failed");
+        }
+    }
+}
+
+/// Answers for the stakes that named this node's duty key, once an epoch
+/// each. A few times a minute, because an epoch may be short.
+async fn duty(shared: Arc<Shared>, net: Network, mut stop: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(15)) => {}
+            _ = stop.changed() => return,
+        }
+        let (shared, net) = (shared.clone(), net.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            let due = shared.pieces().map(|p| p.answers(&shared));
+            for tx in due.into_iter().flatten() {
+                let raw = tx.to_bytes();
+                match shared.take(&raw, false).1 {
+                    Taken::Pending { new } => {
+                        if new {
+                            tracing::info!("answered for a stake");
+                        }
+                        let _ = net.repeat_tx(&raw);
+                    }
+                    Taken::Final { .. } => {}
+                    why => tracing::warn!(?why, "a stake's answer was not taken"),
+                }
+            }
+        });
+        if done.await.is_err() {
+            tracing::error!("answering for stakes failed");
         }
     }
 }

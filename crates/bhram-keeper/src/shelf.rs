@@ -7,7 +7,7 @@
 use bhram_core::encoding::put_list;
 use bhram_core::{BlockHeader, CoreError, Decode, Encode, Hash32, Reader};
 use bhram_ledger::duty::Lane;
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::path::Path;
 
 type ColumnKey = (u8, u64, u8);
@@ -19,7 +19,6 @@ const OPEN: TableDefinition<ColumnKey, ()> = TableDefinition::new("open");
 const LAST: TableDefinition<u64, &[u8]> = TableDefinition::new("last_headers");
 /// Epochs whose pieces others have shown, so that their blocks may go.
 const CONFIRMED: TableDefinition<u64, ()> = TableDefinition::new("confirmed");
-const MEMBERS: TableDefinition<&[u8; 32], ()> = TableDefinition::new("members");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 
 #[derive(Debug)]
@@ -114,7 +113,6 @@ impl Shelf {
             }
             w.open_table(HEADS)?;
             w.open_table(LAST)?;
-            w.open_table(MEMBERS)?;
             w.open_table(CONFIRMED)?;
             let mut open = w.open_table(OPEN)?;
             let mut parts = w.open_table(PARTS)?;
@@ -138,6 +136,12 @@ impl Shelf {
             mask |= bit(h?.0.value().2);
         }
         Ok(mask)
+    }
+    /// Bytes of all pieces on disk, with what the file needs around them.
+    pub(crate) fn bytes(&self) -> Result<u64> {
+        let r = self.db.begin_read()?;
+        let s = r.open_table(PARTS)?.stats()?;
+        Ok(s.stored_bytes().saturating_add(s.metadata_bytes()))
     }
     pub(crate) fn head(&self, p: &Place) -> Result<Option<Head>> {
         let r = self.db.begin_read()?;
@@ -242,30 +246,6 @@ impl Shelf {
     pub(crate) fn confirmed(&self, epoch: u64) -> Result<bool> {
         let r = self.db.begin_read()?;
         Ok(r.open_table(CONFIRMED)?.get(epoch)?.is_some())
-    }
-
-    /// Stakes this node keeps pieces for.
-    pub(crate) fn members(&self) -> Result<Vec<Hash32>> {
-        let r = self.db.begin_read()?;
-        let mut out = Vec::new();
-        for m in r.open_table(MEMBERS)?.iter()? {
-            out.push(Hash32(*m?.0.value()));
-        }
-        Ok(out)
-    }
-    pub(crate) fn set_members(&self, add: &[Hash32], remove: &[Hash32]) -> Result<()> {
-        let w = self.db.begin_write()?;
-        {
-            let mut t = w.open_table(MEMBERS)?;
-            for m in add {
-                t.insert(&m.0, ())?;
-            }
-            for m in remove {
-                t.remove(&m.0)?;
-            }
-        }
-        w.commit()?;
-        Ok(())
     }
 }
 

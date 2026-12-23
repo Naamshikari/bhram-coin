@@ -92,7 +92,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         let preview = Preview { draft: hex::encode(random::<16>()?), amount: 0, fee, total: 0, receives: 0, change,
             notes_used: 1, call: None, same_as_pending, action: action.clone() };
         self.keep_draft(&preview.draft, Draft { action, order: None, private: false, notes: vec![note], extra: None, claims: vec![],
-            change, fee, income: 0, turn: 0, leads: None, lost: Some(lost), base, at: now, deposit: 0 });
+            change, fee, income: 0, turn: 0, leads: None, duty: Id::default(), lost: Some(lost), base, at: now, deposit: 0 });
         Ok(preview)
     }
 

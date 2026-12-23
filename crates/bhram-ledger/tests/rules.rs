@@ -526,31 +526,30 @@ fn duty_pays_by_stake_once_per_epoch_and_answers_cannot_be_copied() {
     );
     let (ia, ib) = (Hash32(sa.hash().0), Hash32(sb.hash().0));
     c.block(MIN_BLOCK_MS, &[sa, sb]);
+    let (da, db) = (key(7, 0), key(7, 1));
+    c.bind(&a, ia, &da);
+    c.bind(&b, ib, &db);
     assert!(
         c.ledger.challenge(&ia).is_none(),
         "active from the next epoch"
     );
     let now = c.ledger.epoch();
     c.until_epoch(now + 1);
-    let ta = c.duty(&a, ia).unwrap();
-    let tb = c.duty(&b, ib).unwrap();
+    let ta = c.duty(&da, ia).unwrap();
+    let tb = c.duty(&db, ib).unwrap();
     // The same bytes under another stake, even for the same piece.
     let Payload::DutyAnswer { answer, epoch, .. } = &ta.payload else {
         panic!()
     };
-    let copied = c.act(
-        &b,
-        Payload::DutyAnswer {
-            stake: ib,
-            epoch: *epoch,
-            answer: answer.clone(),
-        },
-        &[],
-        &[],
-    );
+    let p = Payload::DutyAnswer {
+        stake: ib,
+        epoch: *epoch,
+        answer: answer.clone(),
+    };
+    let copied = c.signed(p, vec![], vec![], 0, &[&db]);
     assert!(matches!(c.why(&copied), Error::Duty(_)));
     c.block(MIN_BLOCK_MS, &[ta, tb]);
-    let again = c.duty(&a, ia).unwrap();
+    let again = c.duty(&da, ia).unwrap();
     assert_eq!(c.why(&again), Error::Duty("already answered"));
     while c.ledger.epoch() == now + 1 {
         c.beat();
@@ -603,9 +602,11 @@ fn an_opening_leader_cannot_choose_the_duty_question() {
     );
     let id = Hash32(s.hash().0);
     c.block(MIN_BLOCK_MS, &[s]);
+    let d = key(7, 0);
+    c.bind(&a, id, &d);
     c.until_epoch(1);
     let gap = c.genesis.time_ms + 2 * EPOCH - c.ledger.time_ms();
-    let stale = c.duty(&a, id).unwrap();
+    let stale = c.duty(&d, id).unwrap();
     // This block passes the boundary; the next one opens the epoch.
     c.block(gap, &[]);
     assert_eq!(c.ledger.epoch(), 1);

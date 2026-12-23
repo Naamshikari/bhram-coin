@@ -76,12 +76,20 @@ api! {
         pub first_block: u64,
         pub pending_txs: u32,
         pub validator: Option<OwnValidator>,
+        /// Pieces of history at this node, as of its last look.
+        pub pieces: Option<Pieces>,
         /// Set while the private pool is stopped, at every node alike.
         pub private_pool_stopped: Option<PoolStop>,
         /// Set as soon as one validator votes for the emergency lock or
         /// somebody opens a canary. Offline and island money that is not
         /// claimed when the lock comes is lost: go online and claim.
         pub lock_notice: Option<LockNotice>,
+    }
+    pub struct Pieces {
+        /// Columns it should keep, and those that are here.
+        pub needed: u32,
+        pub held: u32,
+        pub bytes: u64,
     }
     /// The emergency lock: from its time on only backup keys count.
     pub struct LockNotice {
@@ -308,9 +316,17 @@ api! {
     }
     pub struct Duty {
         pub epoch: u64,
+        /// There is something to answer in this epoch: not in the one the
+        /// stake was made in, nor before a first epoch has closed.
+        pub asked: bool,
         /// Already answered in this epoch.
         pub done: bool,
-        pub answer: Option<String>,
+        /// The key that answers for it. Without one it earns nothing.
+        pub key: Option<String>,
+        /// The key of the node asked here: name it, and this node answers.
+        pub node_key: Option<String>,
+        /// How many of each epoch's 96 columns must be kept for it.
+        pub columns: u32,
     }
     pub struct Positions {
         pub address: String,
@@ -592,7 +608,7 @@ pub fn typescript() -> String {
     emit!(
         TxState, Health, Status, OwnValidator, PoolStop, Checker, Genesis, GenesisValidator, Block, TxSummary, Tx,
         Note, Lock, Notes, History, HistoryKind, HistoryItem, Validators, Validator,
-        PositionKind, Position, BondChain, Duty, Positions, NoteProof, ModuleProof, BlockProof,
+        PositionKind, Position, BondChain, Duty, Pieces, Positions, NoteProof, ModuleProof, BlockProof,
         OfflineAccount, OfflineFlag, OfflineFlags, AssetNote, AssetNotes, TryRun, AssetChange, Tried,
         PrivateFeed, PrivatePayment, Recovery,
         WaitingRecovery, Supply,
