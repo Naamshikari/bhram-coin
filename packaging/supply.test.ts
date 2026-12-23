@@ -62,7 +62,7 @@ test("compilers, package scripts and fetched tools never see a key", () => {
 });
 
 test("every package comes from the public registry with a checksum", () => {
-  for (const f of ["Cargo.lock", "fuzz/Cargo.lock", "apps/desktop/src-tauri/Cargo.lock"]) {
+  for (const f of ["Cargo.lock", "fuzz/Cargo.lock", "crates/bhram-privnet/Cargo.lock", "apps/desktop/src-tauri/Cargo.lock"]) {
     for (const p of readFileSync(`${root}/${f}`, "utf8").split("[[package]]").slice(1)) {
       const source = /^source = "(.*)"$/m.exec(p)?.[1];
       if (!source) continue;

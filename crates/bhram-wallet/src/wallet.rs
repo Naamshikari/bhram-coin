@@ -32,10 +32,6 @@ const MAX_PROOFS: usize = 500;
 /// How long a transaction may wait for a block. Short enough that a stuck
 /// payment is decided the same day even when blocks come once a minute.
 const LIFE_MS: u64 = 60 * 60_000;
-/// The same for one that several people sign: collecting signatures takes
-/// their time. An hour less than the network allows, for wallets that are
-/// not up to date.
-const SIGNING_MS: u64 = bhram_core::params::MAX_TX_LIFE_MS - LIFE_MS;
 /// Marks payments out of a shared note, which have no draft.
 const SHARED: &str = "shared-";
 /// Without a fresh answer from a node we still sign if our view of the
@@ -1031,10 +1027,10 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if d.private { private_free(s.pool.as_ref(), &inputs)?; }
 
         // With another wallet the call has an end of its own as well.
-        let joint = d.order.as_ref().and_then(|o| o.call.as_ref()).and_then(|c| c.until_ms)
-            .map(|until_ms| Joint { payer: s.vault.address().into(), until_ms, waits: true });
+        let until = d.order.as_ref().and_then(|o| o.call.as_ref()).and_then(|c| c.until_ms);
         let valid_until_ms = if d.private || matches!(d.action, Action::PrivateIn { .. }) { pool::end_ms(d.base_ms) }
-            else { d.base_ms.saturating_add(if joint.is_some() { SIGNING_MS } else { LIFE_MS }) };
+            else { d.base_ms.saturating_add(if until.is_some() { crate::programs::JOINT_LIFE_MS } else { LIFE_MS }) };
+        let joint = until.map(|u| Joint { payer: s.vault.address().into(), until_ms: u.min(valid_until_ms), waits: true });
         // May write this device's own file first.
         let call = match self.offline_call(&d.action, now).await? {
             None => self.island_call(&d.action, d.deposit, d.notes.is_empty().then_some(d.fee)).await?,
@@ -1199,7 +1195,7 @@ impl<S: Storage, C: Chain, K: Clock> Wallet<S, C, crate::bhram::Bhram, K> {
         let n = self.shared_note(note)?;
         self.after_restore(&Action::Send { to: to.into(), amount: n.value, note: None })?;
         let s = self.open_session()?;
-        self.protocol.shared_start(&s.keys, &n, to, s.state.chain_ms.saturating_add(SIGNING_MS))
+        self.protocol.shared_start(&s.keys, &n, to, s.state.chain_ms.saturating_add(crate::programs::JOINT_LIFE_MS))
     }
     /// Show this before approving.
     pub fn shared_view(&self, text: &str) -> Result<crate::bhram::SharedView> {

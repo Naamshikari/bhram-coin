@@ -336,7 +336,7 @@ test("both keys together: one device signs, the other looks and signs", async ()
     const d = p.getByRole("dialog");
     await d.getByLabel("To").fill(OTHER);
     await d.getByRole("button", { name: "Review" }).click();
-    await d.getByText("has to sign as well, on its own device, within 24 hours").waitFor();
+    await d.getByText("has to sign as well, on its own device, within 23 hours").waitFor();
     await d.getByRole("button", { name: "Sign", exact: true }).click();
     await d.getByText("Nothing was sent yet.").waitFor();
     await d.getByText("Picture 1 of 2").waitFor();

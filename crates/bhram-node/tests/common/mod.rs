@@ -245,6 +245,7 @@ fn end() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     (now / HOUR + 2) * HOUR
 }
+
 /// A person with a key, drawing test coins and paying.
 pub struct Person(pub KeyPair);
 impl Person {

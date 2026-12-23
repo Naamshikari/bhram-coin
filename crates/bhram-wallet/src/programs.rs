@@ -18,7 +18,8 @@ use std::collections::BTreeMap;
 /// A run is refused in blocks later than this after it was prepared.
 const RUN_LIFE_MS: u64 = 60 * 60_000;
 /// The same if another wallet has to sign too: it may be somewhere else.
-pub const JOINT_LIFE_MS: u64 = 24 * 60 * 60_000;
+/// An hour less than the network allows, for devices that are not up to date.
+pub const JOINT_LIFE_MS: u64 = bhram_core::params::MAX_TX_LIFE_MS - 60 * 60_000;
 /// Most a wallet lets a moving price slip: a tenth.
 const MAX_SLIP_BPS: u16 = 1_000;
 

@@ -28,7 +28,7 @@ impl Isolation {
     /// be sent.
     pub fn fresh() -> Result<Self, Fault> {
         let mut b = [0u8; 16];
-        getrandom::fill(&mut b).map_err(|_| Fault::NotSent("no randomness".into()))?;
+        bhram_random::fill(&mut b).map_err(|_| Fault::NotSent("no randomness".into()))?;
         Ok(Self(u128::from_le_bytes(b)))
     }
 }

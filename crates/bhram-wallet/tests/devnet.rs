@@ -1587,7 +1587,7 @@ fn one_transaction_two_devices() {
     assert_eq!((q.with, q.signs_inside, p.total), (vec![c.clone()], true, p.fee));
     let x = block_on(me.confirm(&p.draft)).unwrap();
     let j = x.joint.clone().unwrap();
-    assert_eq!((x.sends, j.waits, j.payer.as_str(), Some(j.until_ms)), (0, true, a.as_str(), q.until_ms));
+    assert_eq!((x.sends, j.waits, j.payer.as_str(), j.until_ms), (0, true, a.as_str(), q.until_ms.unwrap().min(x.valid_until_ms)));
     assert!(x.valid_until_ms > 0, "the signature ends in any case");
     // Its note is kept for it, and nothing is ever sent by itself.
     assert_eq!(me.balance().unwrap().pending, x.input_total);
@@ -1686,14 +1686,14 @@ fn a_joint_transaction_is_bound_and_ends() {
     let full = block_on(cold.joint_sign(&t)).unwrap();
     assert!(block_on(cold.joint_view(&full)).unwrap().refused_now.is_some());
 
-    // After a day it is over, for the wallets and for the network.
+    // After 23 hours it is over, for the wallets and for the network.
     let x = waiting(&mut me);
     let t = me.joint_text(x.id).unwrap();
     let full = block_on(cold.joint_sign(&t)).unwrap();
-    wait(&d, 24 * HOUR - 60_000);
+    wait(&d, 23 * HOUR - 120_000);
     sync(&mut me);
     assert_eq!(me.payment(x.id).unwrap().status, Status::Pending);
-    d.mine_after(120_000);
+    d.mine_after(240_000);
     assert!(block_on(cold.joint_sign(&t)).is_err() && block_on(cold.joint_send(&full)).is_err());
     let r = d.0.borrow().ledger.check_tx(&joint::from_text(&full).unwrap());
     assert!(r.is_err(), "{r:?}");

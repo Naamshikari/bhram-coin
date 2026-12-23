@@ -28,7 +28,7 @@ A signature that never ends can be kept and used later, when nobody means it any
 |---|---|---|
 | Transaction of every kind, recovery, backup, private and joint ones included | `valid_until_ms`: required, at most 24 hours after the block that takes it (`MAX_TX_LIFE_MS`) | `Tx::check_expiry`, asked by the ledger for every transaction |
 | Own payments of the wallet | 1 hour | `LIFE_MS` |
-| Payment out of a shared note, call signed on several devices | 23 hours, so that a device an hour behind still agrees | `SIGNING_MS` |
+| Payment out of a shared note, call signed on several devices | 23 hours, so that a device an hour behind still agrees | `JOINT_LIFE_MS` |
 | Validator's own notice (leader chain, catch-up) | 1 to 2 hours | `NOTICE_LIFE_MS` |
 | Vote for the emergency lock | with its transaction; it counts only in the epoch of its `at_ms` | ledger, `emergency.rs` |
 | Proposal, prevote, precommit, "I stand here" | one height and round | the digest names both |
