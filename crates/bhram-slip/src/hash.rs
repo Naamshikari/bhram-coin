@@ -8,6 +8,7 @@ pub(crate) struct Keys {
     pub tag: [u8; 32],
     pub note: [u8; 32],
     pub tap: [u8; 32],
+    pub statement: [u8; 32],
     pub chain: [u8; 32],
     pub leaf: [u8; 32],
     pub node: [u8; 32],
@@ -21,13 +22,15 @@ pub(crate) struct Keys {
 pub(crate) fn keys() -> &'static Keys {
     static KEYS: OnceLock<Keys> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let key = |tag: &str| {
-            blake3::derive_key(&format!("BHRAM2 {NETWORK_ID} note keys v1 {tag}"), &[])
-        };
+        let derive =
+            |tag: &str| blake3::derive_key(&format!("BHRAM2 {NETWORK_ID} {tag}"), &[]);
+        let key = |tag: &str| derive(&format!("note keys v1 {tag}"));
         Keys {
-            tag: key("tag"),
-            note: key("note"),
-            tap: key("tap"),
+            tag: derive("private pool v2 tag"),
+            // The pool's own key: old and new notes share one tree.
+            note: derive("private pool v1 note"),
+            tap: derive("private pool v2 tap"),
+            statement: derive("private pool v2 statement"),
             chain: key("chain"),
             leaf: key("leaf"),
             node: key("node"),

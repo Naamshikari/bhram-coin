@@ -17,7 +17,7 @@ Nobody outside has reviewed any of it.
 The payee makes one-time keys for the note he will get, and gives the payer only a blinded name for them. When he spends the note he shows the real name and signs a **slip** of 1,355 bytes with those keys. Members check the slip with hashes, never the proof, and echo it. The payee checks the whole proof himself while the votes come in; he is paid when he has both. Later the proofs are folded, and only then can the new money be spent on.
 
 ## 2. Keys and formats
-`BK(k, m)` is BLAKE3 in keyed mode. `K_x = BLAKE3 derive_key("BHRAM2 <network> note keys v1 x", empty)`. All numbers little-endian, all lengths fixed. "16" after a hash means its first 16 bytes.
+`BK(k, m)` is BLAKE3 in keyed mode. `K_x = BLAKE3 derive_key("BHRAM2 <network> note keys v1 x", empty)`, but `K_tag` and `K_tap` use "private pool v2 x" and `K_note` is the pool's own key of today, "private pool v1 note", so that old and new notes can lie in one tree. All numbers little-endian, all lengths fixed. "16" after a hash means its first 16 bytes.
 
 ### 2.1 Keys of a note
 | Value | How | Bytes | Who knows it |
@@ -89,6 +89,8 @@ Against PRIVATE-SPEC.md section 1, with the two halves of TAP-PROOF.md:
 2. `cm_i = BK(K_note, T_i, v_i as 8 bytes, r_i 24 bytes)`, `v_i < 2^49`;
 3. `v_i = 0`, or `cm_i` is a leaf under the root;
 4. `C_i = BK(K_tap, b_i, v_i, s_i 24 fresh random bytes)`.
+
+**Statement, one text for everybody.** Agreed with branch `fold` as kind 2 of the section "Statement" that it writes into PRIVATE-SPEC.md: root 32, tree 4, `t_0`, `t_1`, `cm'_0`, `cm'_1` 32 each, value in 8 (always 0), value out 8 (the fee), context 32 = `tagged("pool-context", payment id)`; 212 bytes. Its digest is `BK(K_statement, those bytes)` with "private pool v2 statement". `Payment::statement` makes it.
 
 **B** (public: `C_0, C_1`, the new commitments, the fee; context: payment id):
 5. the same `C_i` from `b_i, v_i, s_i`;

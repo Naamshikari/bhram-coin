@@ -5,12 +5,15 @@ use crate::note::{commitment, digest_type, NoteNumber, NoteTag};
 use crate::slip::{Slip, SlipId};
 use bhram_core::encoding::{Decode, Encode, Reader};
 use bhram_core::error::Result;
+use bhram_core::hash::tagged_hash;
 
 digest_type!(
     /// Hash of the whole public part. It is the context of both halves
     /// of the proof, so neither can be moved to another payment.
     PaymentId
 );
+
+pub const STATEMENT_BYTES: usize = 32 + 4 + 4 * 32 + 8 + 8 + 32;
 
 /// The public part of a private payment. The payee, the packer and the
 /// folding members all check the proof against exactly this.
@@ -35,6 +38,35 @@ impl Payment {
 
     pub fn id(&self) -> PaymentId {
         PaymentId(hash(&keys().payment, &[&self.to_bytes()]))
+    }
+
+    /// The statement of the proof, kind 2: root, tree, note numbers, new
+    /// commitments, value in, value out, context. One text for the
+    /// payee, the packer and the fold.
+    pub fn statement(&self) -> [u8; STATEMENT_BYTES] {
+        let context = tagged_hash("pool-context", &[&self.id().0]);
+        let mut out = [0; STATEMENT_BYTES];
+        let mut rest = out.as_mut_slice();
+        for part in [
+            &self.root[..],
+            &self.tree.to_le_bytes(),
+            &self.spent[0].0,
+            &self.spent[1].0,
+            &self.made[0],
+            &self.made[1],
+            &0u64.to_le_bytes(),
+            &self.fee.to_le_bytes(),
+            &context,
+        ] {
+            let (head, tail) = rest.split_at_mut(part.len());
+            head.copy_from_slice(part);
+            rest = tail;
+        }
+        out
+    }
+    /// What a folding proof shows of it.
+    pub fn statement_digest(&self) -> [u8; 32] {
+        hash(&keys().statement, &[&self.statement()])
     }
 }
 impl Encode for Payment {

@@ -103,6 +103,26 @@ fn sizes_are_those_of_the_paper() {
 }
 
 #[test]
+fn the_statement_follows_every_field() {
+    let p = case().payment;
+    let s = p.statement();
+    assert_eq!(s.len(), 212);
+    assert_eq!(s[..32], p.root);
+    assert_eq!(s[36..68], p.spent[0].0);
+    assert_eq!(s[100..132], p.made[0]);
+    assert_eq!(s[164..172], [0; 8]);
+    assert_eq!(s[172..180], 10u64.to_le_bytes());
+    // Fields that are not in the list are bound by the context.
+    let bytes = p.to_bytes();
+    for i in 0..bytes.len() {
+        let mut b = bytes.clone();
+        b[i] ^= 1;
+        let q = Payment::from_bytes(&b).unwrap();
+        assert_ne!(q.statement_digest(), p.statement_digest(), "byte {i}");
+    }
+}
+
+#[test]
 fn every_byte_of_a_slip_counts() {
     let c = case();
     let slip = signed(&c);
