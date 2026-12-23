@@ -23,11 +23,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
         |n: u8| SpendingKey::from_mnemonic(&Mnemonic::from_entropy(&[n; 32]).unwrap(), "", 0);
     let (alice, bob, carol, public) = (person(1), person(2), key(3, 9), key(3, 0));
     c.fund(&public, 1);
-    let terms = Terms {
-        network: c.net(),
-        fee: amt(MIN_POOL_FEE_MICRO),
-        valid_until_ms: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
-    };
+    let terms = |c: &Chain| Terms::at(c.net(), amt(MIN_POOL_FEE_MICRO), c.ledger.time_ms());
     let deposit = |c: &Chain, value: u64, random: u8| {
         let note = c.ledger.notes_of(&public.commit())[0].clone();
         let change = TxOut {
@@ -40,7 +36,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
             unlock: Unlock::Key,
         };
         let (inputs, to) = (vec![input], alice.address());
-        let mut tx = shield(&alice, &terms, inputs, vec![change], &to, amt(value), &[random; 32])
+        let mut tx = shield(&alice, &terms(c), inputs, vec![change], &to, amt(value), &[random; 32])
             .unwrap();
         tx.sign(&public).unwrap();
         tx
@@ -54,6 +50,11 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&first));
     let mut wallet = PoolWallet::for_new_keys(alice.viewing_key().clone());
     wallet.apply(&crate::body::parse(&first).unwrap().0);
+    c.block(HEARTBEAT_MS, &[]);
+    let record = |c: &Chain| {
+        state::meta(c.ledger.module_store(ModuleId::PrivatePool).unwrap()).unwrap()
+    };
+    assert!(wallet.settle(&record(&c)));
     let notes: Vec<_> = wallet
         .choose(amt(1_010_000), &Default::default())
         .unwrap()
@@ -61,7 +62,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
         .map(|n| n.nullifier)
         .collect();
     let pay = wallet
-        .transfer(&alice, &terms, &bob.address(), amt(1_000_000), &notes, &[2; 32])
+        .transfer(&alice, &terms(&c), &bob.address(), amt(1_000_000), &notes, &[2; 32])
         .unwrap();
 
     // While they agree there is nothing to show, and nobody can stop the
@@ -74,7 +75,8 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     };
     bytes[100_000] ^= 1;
     assert_eq!(Dispute::about(&broken), None);
-    assert!(!is_disagreement(&c.why(&broken)));
+    // False at every height, so a node may hold it against its sender.
+    assert!(matches!(c.why(&broken), Error::Proof(_)));
 
     // One of them errs, in either direction: the payment is refused with
     // the alarm, and anyone can show the proof to everybody.
@@ -95,6 +97,7 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     // It carries nothing else, and must have its proof.
     let mut paid = good.clone();
     paid.fee = amt(MIN_POOL_FEE_MICRO);
+    paid.valid_until_ms = pay.valid_until_ms;
     let mut empty = good.clone();
     empty.proof = ModuleProof::None;
     lie::during(|| {
@@ -142,5 +145,80 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     let plain = c.pay(&public, &carol, 2_000_000);
     c.block(MIN_BLOCK_MS, &[plain]);
     assert_eq!((c.balance(&carol), pool(&c)), (3_000_000, 60_000_000));
+    c.ledger.audit().unwrap();
+}
+
+/// Stands for another module that pays someone privately.
+struct Payer;
+impl Module for Payer {
+    fn id(&self) -> ModuleId {
+        ModuleId::Offline
+    }
+    fn version(&self) -> u16 {
+        1
+    }
+    fn kinds(&self) -> &[u8] {
+        &[40]
+    }
+    fn quote(&self, _: &View<'_>, _: &Tx, _: u8, body: &[u8]) -> Result<Quote> {
+        let value = u64::from_le_bytes(body[..8].try_into().unwrap());
+        Ok(Quote {
+            deposit: amt(value),
+            ..Quote::default()
+        })
+    }
+    fn apply(&self, cx: &mut Cx<'_>, _: &Tx, _: u8, body: &[u8]) -> Result<()> {
+        let value = u64::from_le_bytes(body[..8].try_into().unwrap());
+        cx.send_to(ModuleId::PrivatePool, amt(value), &body[8..])
+    }
+    fn held(&self, _: &Store) -> Result<u128> {
+        Ok(0)
+    }
+}
+
+/// Money from another module becomes a private note, in both counts of the
+/// pool, and its number is on record for the nodes' list.
+#[test]
+fn another_module_pays_into_a_private_note() {
+    let mut c = Chain::new(4, 3 * HEARTBEAT_MS);
+    let modules: Vec<Arc<dyn Module>> = vec![Arc::new(PrivatePool), Arc::new(Payer)];
+    c.genesis.modules = modules.iter().map(|m| ModuleVersion::of(m.as_ref())).collect();
+    c.ledger = Ledger::genesis_with(&c.genesis, modules).unwrap();
+    let public = key(3, 0);
+    c.fund(&public, 1);
+    let words = Mnemonic::from_entropy(&[1; 32]).unwrap();
+    let alice = SpendingKey::from_mnemonic(&words, "", 0);
+    let pay = |c: &Chain, value: u64, data: &[u8]| {
+        let note = c.ledger.notes_of(&public.commit())[0].clone();
+        let change = TxOut {
+            value: amt(note.value.micro() - value - 10_000),
+            owner: public.commit(),
+            lock: None,
+        };
+        let body = [&value.to_le_bytes(), data].concat();
+        let payload = bhram_core::Payload::Module { kind: 40, body };
+        let input = TxIn {
+            note: note.id,
+            unlock: Unlock::Key,
+        };
+        let end = c.ledger.time_ms() + 60_000;
+        let mut tx = Tx::new(c.net(), payload, vec![input], vec![change], amt(10_000), end);
+        tx.sign(&public).unwrap();
+        tx
+    };
+    let owner = &alice.address().to_bytes()[..32];
+    let good = [owner, &[7; 24]].concat();
+    for bad in [&good[..55], &[good.as_slice(), &[0]].concat(), &[]] {
+        assert!(c.ledger.check_tx(&pay(&c, 5_000_000, bad)).is_err());
+    }
+    let tx = pay(&c, 5_000_000, &good);
+    c.block(MIN_BLOCK_MS, &[tx]);
+    let (bucket, store) = c.ledger.module(ModuleId::PrivatePool).unwrap();
+    let meta = state::meta(store).unwrap();
+    assert_eq!((bucket, meta.balance, meta.payments), (5_000_000, 5_000_000, 1));
+    let mut w = PoolWallet::for_new_keys(alice.viewing_key().clone());
+    w.apply_compact(&state::public_deposit(store, 0).unwrap());
+    assert!(w.settle(&meta));
+    assert_eq!(w.balance().unwrap(), amt(5_000_000));
     c.ledger.audit().unwrap();
 }

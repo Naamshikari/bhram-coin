@@ -1,5 +1,5 @@
 //! The app's own worker against a real network of separate processes.
-//!   BHRAM_PROGRAM=<path of bhram> cargo test real_network -- --ignored
+//!   cargo test real_network -- --ignored
 use super::*;
 use bhram_wallet::Secret;
 use std::process::{Child, Command, Stdio};
@@ -13,8 +13,7 @@ const API: u16 = 28_645;
 struct Net(Child);
 impl Drop for Net {
     fn drop(&mut self) {
-        let pid = rustix::process::Pid::from_child(&self.0);
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+        drop(self.0.stdin.take());
         let _ = self.0.wait();
     }
 }
@@ -43,13 +42,13 @@ fn send(c: &mut Core, to: &str, amount: &str) -> Payment {
 #[test]
 #[ignore = "needs BHRAM_PROGRAM; run by the desktop workflow"]
 fn real_network() {
-    let program = PathBuf::from(std::env::var_os("BHRAM_PROGRAM").expect("BHRAM_PROGRAM"));
+    let program = super::network_tests::program();
     let d = tempfile::tempdir().unwrap();
     let net = |first: bool| {
         let mut c = Command::new(&program);
         c.args(["devnet", "--nodes", &NODES.to_string(), "--epoch", "60", "--port", &API.to_string(), "--dir"]).arg(d.path());
-        if first { c.arg("--prepare"); }
-        c.stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap()
+        if first { c.arg("--prepare"); } else { c.arg("--stop-with-stdin"); }
+        c.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap()
     };
     assert!(net(true).wait().unwrap().success());
     let one = d.path().join("devnet/node-1");
@@ -141,8 +140,9 @@ fn real_network() {
     }
 
     // Clean end: nothing of ours keeps running.
-    let id = c.runner.as_ref().and_then(Runner::id).unwrap();
+    let at = c.runner.as_ref().unwrap().base().trim_start_matches("http://").to_string();
+    assert!(std::net::TcpStream::connect(&at).is_ok());
     c.close();
-    assert!(rustix::process::test_kill_process(rustix::process::Pid::from_raw(id as i32).unwrap()).is_err());
+    assert!(std::net::TcpStream::connect(&at).is_err());
     drop(running);
 }

@@ -406,6 +406,25 @@ async fn a_public_node_limits_each_caller_and_hides_addresses() {
     assert!((4..=5).contains(&slow), "{slow}");
 }
 
+/// By Tor or Nym: the circuit counts, not the address, which is this
+/// computer's for all of them.
+#[tokio::test]
+async fn visitors_are_limited_by_their_circuit_and_get_the_public_side() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = l.local_addr().unwrap();
+    tokio::spawn(serve_visitors(l, Arc::new(Fake::default()), std::future::pending()));
+    let by = |n: u8| format!("x-bhram-circuit: fd00:0:0:{n}::1\r\n");
+    assert!(!get(at, "/v1/status", &by(1)).await.contains("SECRETISH"));
+    let mut slow = 0;
+    for _ in 0..200 {
+        slow += u8::from(code(&get(at, "/v1/status", &by(1)).await) == 429);
+    }
+    assert!(slow > 10, "{slow}");
+    assert_eq!(code(&get(at, "/v1/status", &by(2)).await), 200);
+    // Not handed on by `bhram-route`: nobody is served.
+    assert_eq!(code(&get(at, "/v1/status", "").await), 404);
+}
+
 #[tokio::test]
 async fn a_public_node_counts_the_work_of_a_try_and_not_the_calls() {
     let public = |per_sec, burst| Options {

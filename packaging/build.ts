@@ -1,6 +1,7 @@
 // Build the installers for the system this runs on.
 //   node packaging/build.ts [--bundles deb,rpm] [--target universal-apple-darwin] [--debug]
-// 1. builds the node program and puts it where the bundler expects it
+// 1. builds the node program and the one for Tor and Nym, and puts them
+//    where the bundler expects them
 // 2. writes the release settings that depend on the owner's keys
 // 3. compiles the app, then runs the bundler, 4. writes SHA-256 sums next to the results
 import { execFileSync } from "node:child_process";
@@ -43,17 +44,20 @@ if (open.length) {
 
 if (process.argv.includes("--check")) process.exit(0);
 
-// ---- 1. the node program ----
+// ---- 1. the node program, and the one for Tor and Nym ----
 const bin = join(shell, "binaries");
 mkdirSync(bin, { recursive: true });
 const parts = target === "universal-apple-darwin" ? ["aarch64-apple-darwin", "x86_64-apple-darwin"] : [target];
-for (const t of parts) {
-  run("cargo", ["build", "--locked", ...(profile === "release" ? ["--release"] : []), "-p", "bhram-node", "--target", t]);
-  copyFileSync(join(out, t, profile, `bhram${exe}`), join(bin, `bhram-${t}${exe}`));
+const programs = { bhram: ["-p", "bhram-node"], "bhram-route": ["--manifest-path", "crates/bhram-privnet/Cargo.toml", "--target-dir", out] };
+for (const [name, what] of Object.entries(programs)) {
+  for (const t of parts) {
+    run("cargo", ["build", "--locked", ...(profile === "release" ? ["--release"] : []), ...what, "--target", t]);
+    copyFileSync(join(out, t, profile, `${name}${exe}`), join(bin, `${name}-${t}${exe}`));
+  }
+  if (parts.length > 1)
+    run("lipo", ["-create", "-output", join(bin, `${name}-${target}`), ...parts.map((t) => join(bin, `${name}-${t}`))]);
+  if (!exe) chmodSync(join(bin, `${name}-${target}`), 0o755);
 }
-if (parts.length > 1)
-  run("lipo", ["-create", "-output", join(bin, `bhram-${target}`), ...parts.map((t) => join(bin, `bhram-${t}`))]);
-if (!exe) chmodSync(join(bin, `bhram-${target}`), 0o755);
 
 // ---- 2. release settings ----
 const settings = join(shell, "tauri.release.json");

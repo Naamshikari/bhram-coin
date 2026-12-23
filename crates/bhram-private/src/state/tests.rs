@@ -31,6 +31,11 @@ fn free(body: &Body) -> Verified {
         moves: NONE,
     }
 }
+/// The first block of the next minute.
+fn next_minute(store: &mut MemoryStore) {
+    let m = meta(store).unwrap();
+    on_block(store, m.since_height + 1, (m.minute + 1) * ANCHOR_MS).unwrap();
+}
 fn digest(n: u64) -> [u8; 32] {
     bhram_core::hash::tagged_hash("test", &[&n.to_le_bytes()])
 }
@@ -80,7 +85,7 @@ fn a_tx(kind: u8, body: &Body, out: u64, fee: u64) -> Tx {
         inputs,
         outputs,
         amount(fee),
-        0,
+        END_MS,
     )
 }
 
@@ -90,16 +95,18 @@ enum Op {
     Private(u64),
     Out(u64, u64),
     Block,
+    Minute,
 }
 fn op() -> impl Strategy<Value = Op> {
     // Mostly small, sometimes the extremes.
     let v = || prop_oneof![4 => 1u64..5_000_000, 1 => Just(SUPPLY_CAP_MICRO), 1 => 1u64..=SUPPLY_CAP_MICRO];
-    let fee = || 10_000u64..200_000;
+    let fee = || proptest::sample::select(FEE_STEPS.to_vec());
     prop_oneof![
         v().prop_map(Op::In),
         fee().prop_map(Op::Private),
         (v(), fee()).prop_map(|(v, f)| Op::Out(v.min(SUPPLY_CAP_MICRO - f), f)),
-        Just(Op::Block)
+        Just(Op::Block),
+        Just(Op::Minute)
     ]
 }
 
@@ -114,13 +121,14 @@ proptest! {
         for (n, (op, a, b)) in ops.into_iter().enumerate() {
             let m = meta(&store).unwrap();
             let (kind, v, fee) = match op {
-                Op::Block => { on_block(&mut store).unwrap(); continue; }
+                Op::Block => { on_block(&mut store, m.since_height + 1, m.minute * ANCHOR_MS + 1).unwrap(); prop_assert_eq!(meta(&store).unwrap(), m); continue; }
+                Op::Minute => { next_minute(&mut store); continue; }
                 Op::In(v) => (SHIELD, v, 10_000),
                 Op::Private(fee) => (TRANSFER, 0, fee),
                 Op::Out(v, fee) => (UNSHIELD, v, fee),
             };
             let deposit = if kind == SHIELD { v } else { 0 };
-            let body = a_body(n as u64, [a, b], m.tree, m.frontier.root, deposit);
+            let body = a_body(n as u64, [a, b], m.anchor_tree, m.anchor.root, deposit);
             let tx = a_tx(kind, &body, v, fee);
             let before = store.clone();
             let got = check(&store, &tx).map(unproven).and_then(|v| apply(&mut store, &v));
@@ -185,29 +193,65 @@ fn turnstile_edges() {
 }
 
 #[test]
-fn roots_are_accepted_for_the_window_and_then_forgotten() {
+fn only_the_roots_of_each_minute_are_accepted_for_the_window_and_then_forgotten() {
     let mut store = MemoryStore::default();
     let mut roots = vec![];
     assert!(knows_root(&store, 0, &empty()[DEPTH]));
     assert!(!knows_root(&store, 1, &empty()[DEPTH]));
     for n in 0..u64::from(ROOT_WINDOW) + 50 {
-        on_block(&mut store).unwrap();
-        // An empty block adds no root.
-        on_block(&mut store).unwrap();
-        apply(&mut store, &free(&plain(n))).unwrap();
-        roots.push(meta(&store).unwrap().frontier.root);
+        apply(&mut store, &free(&plain(2 * n))).unwrap();
+        let between = meta(&store).unwrap();
+        // More blocks in the same minute make no root usable.
+        on_block(&mut store, between.since_height + 1, between.minute * ANCHOR_MS + 59_999).unwrap();
+        assert!(!knows_root(&store, 0, &between.frontier.root));
+        apply(&mut store, &free(&plain(2 * n + 1))).unwrap();
+        next_minute(&mut store);
+        // A minute without payments adds no root.
+        next_minute(&mut store);
+        let m = meta(&store).unwrap();
+        assert_eq!((m.anchor_tree, &m.anchor, m.roots), (0, &m.frontier, n + 1));
+        assert!(!knows_root(&store, 0, &between.frontier.root));
+        roots.push(m.anchor.root);
         assert!(knows_root(&store, 0, roots.last().unwrap()));
     }
-    on_block(&mut store).unwrap();
     for (i, r) in roots.iter().enumerate() {
         assert_eq!(knows_root(&store, 0, r), i >= 50, "root {i}");
     }
     // The state is the nullifiers, one record, and the window twice.
     assert_eq!(
         store.0.len(),
-        2 * roots.len() + 1 + 2 * ROOT_WINDOW as usize
+        4 * roots.len() + 1 + 2 * ROOT_WINDOW as usize
     );
     assert!(!knows_root(&store, 1, &roots[100]));
+}
+
+/// The fee goes up while the places are taken and comes down after.
+#[test]
+fn the_fee_follows_how_full_the_blocks_are() {
+    let mut store = MemoryStore::default();
+    let mut n = 0;
+    let mut minute = |store: &mut MemoryStore, blocks: u64, payments: u64| {
+        for _ in 0..payments {
+            n += 1;
+            apply(store, &free(&plain(n))).unwrap();
+        }
+        let m = meta(store).unwrap();
+        on_block(store, m.since_height + blocks, (m.minute + 1) * ANCHOR_MS).unwrap();
+        meta(store).unwrap().fee().micro()
+    };
+    assert_eq!(meta(&store).unwrap().fee().micro(), 10_000);
+    // Of 30 places in two blocks: 22 are too few to go up, 23 enough.
+    assert_eq!(minute(&mut store, 2, 22), 10_000);
+    assert_eq!(minute(&mut store, 2, 23), 40_000);
+    assert_eq!(minute(&mut store, 1, 15), 160_000);
+    assert_eq!(minute(&mut store, 1, 8), 160_000);
+    assert_eq!(minute(&mut store, 1, 15), 640_000);
+    assert_eq!(minute(&mut store, 1, 15), 640_000);
+    assert_eq!(minute(&mut store, 1, 4), 640_000);
+    assert_eq!(minute(&mut store, 1, 3), 160_000);
+    assert_eq!(minute(&mut store, 40, 0), 40_000);
+    assert_eq!(minute(&mut store, 40, 0), 10_000);
+    assert_eq!(minute(&mut store, 40, 0), 10_000);
 }
 
 /// The last notes of a tree, and the first of the next.
@@ -226,16 +270,17 @@ fn a_full_tree_starts_another() {
     let key = Hash32(bhram_core::hash::tagged_hash("pool-meta", &[]));
     store.put(key, m.to_bytes()).unwrap();
     apply(&mut store, &free(&plain(1))).unwrap();
+    assert!(knows_root(&store, 0, &meta(&store).unwrap().frontier.root));
     let full = meta(&store).unwrap();
     assert!(full.frontier.is_full() && full.tree == 0);
     assert!(!full.frontier.clone().append([1; 32]));
-    on_block(&mut store).unwrap();
+    next_minute(&mut store);
     apply(&mut store, &free(&plain(2))).unwrap();
     let next = meta(&store).unwrap();
     assert_eq!((next.tree, next.frontier.count), (1, 2));
     // The full tree's root outlives any window.
     for n in 3..u64::from(ROOT_WINDOW) + 9 {
-        on_block(&mut store).unwrap();
+        next_minute(&mut store);
         apply(&mut store, &free(&plain(n))).unwrap();
     }
     assert!(knows_root(&store, 0, &full.frontier.root));
@@ -248,6 +293,7 @@ fn frontier_and_paths_equal_the_whole_tree() {
     let (mut f, mut w) = (Frontier::default(), WalletTree::new());
     assert_eq!(f.root, w.root());
     let mut paths: Vec<Path> = vec![];
+    let mut then: Vec<(Frontier, Vec<Path>)> = vec![];
     for n in 0..70u32 {
         let next = Path::of_next(&f);
         let nodes = f.append_nodes(digest(n.into())).unwrap();
@@ -259,6 +305,13 @@ fn frontier_and_paths_equal_the_whole_tree() {
             assert_eq!(Some(path.siblings), w.path(p as u32));
             assert_eq!(path.root(&digest(p as u64)), f.root);
         }
+        // Taken back to any earlier moment, each path is what it was then.
+        for (f, old) in &then {
+            for (p, path) in paths.iter().enumerate() {
+                assert_eq!(path.back_to(f).as_ref(), old.get(p));
+            }
+        }
+        then.push((f.clone(), paths.clone()));
         for p in 0..=n {
             let path = w.path(p).unwrap();
             let top = path.iter().enumerate().fold(digest(p.into()), |x, (i, s)| {
@@ -300,7 +353,14 @@ fn a_public_deposit_is_worth_what_was_paid() {
         o.apply_compact(&c);
         let m = meta(&store).unwrap();
         assert_eq!(m.balance, paid);
-        assert!(w.agrees(&m) && o.agrees(&m));
+        assert!(w.settle(&m) && o.settle(&m));
+        // Nodes find it again for their list.
+        assert_eq!(public_deposit(&store, m.payments - 1), Some(c.clone()));
+        assert_eq!(public_deposit(&store, m.payments), None);
+        assert_eq!(w.ready().count() as u64, m.payments - 1);
+        next_minute(&mut store);
+        assert!(w.settle(&meta(&store).unwrap()));
+        assert_eq!(w.ready().count() as u64, m.payments);
         assert_eq!(w.balance().unwrap().micro(), paid);
         assert_eq!(o.balance().unwrap().micro(), 0);
         // Claiming more in the feed than the commitment holds.
@@ -400,7 +460,7 @@ fn a_stop_holds_for_its_version_only() {
     assert_eq!(Stop::from_bytes(&record.to_bytes()), Ok(record));
     assert_eq!(check(&store, &tx).unwrap_err(), PoolError::Stopped);
     // Other modules may still pay in: no proof is involved.
-    on_block(&mut store).unwrap();
+    next_minute(&mut store);
     deposit_public(&mut store, &[3; 32], amount(5), &[4; 24]).unwrap();
     // The corrected program.
     let old = Stop {
@@ -409,7 +469,58 @@ fn a_stop_holds_for_its_version_only() {
     };
     store.put(stop_key(), old.to_bytes()).unwrap();
     assert_eq!(stopped(&store), Ok(None));
+    // An older program after a newer one was stopped: it is stopped too.
+    let new = Stop {
+        version: VERSION + 1,
+        ..record
+    };
+    store.put(stop_key(), new.to_bytes()).unwrap();
+    assert_eq!(stopped(&store), Ok(Some(new)));
+    store.put(stop_key(), old.to_bytes()).unwrap();
     check(&store, &tx).unwrap();
     store.put(stop_key(), vec![1]).unwrap();
     assert_eq!(check(&store, &tx).unwrap_err(), PoolError::State);
+}
+
+/// Someone who sends a great many tiny notes slows nothing down.
+#[test]
+fn a_wallet_full_of_dust_still_chooses_and_loads() {
+    use crate::wallet::PoolWallet;
+    let words = bhram_core::Mnemonic::from_entropy(&[1; 32]).unwrap();
+    let key = crate::SpendingKey::from_mnemonic(&words, "", 0);
+    let mut one = PoolWallet::for_new_keys(key.viewing_key().clone());
+    let mut store = MemoryStore::default();
+    for v in 1..=60 {
+        let c = deposit_public(&mut store, &key.address().owner, amount(v), &[1; 24]).unwrap();
+        one.apply_compact(&c);
+    }
+    next_minute(&mut store);
+    assert!(one.settle(&meta(&store).unwrap()));
+    // Against trying every pair.
+    for need in [1, 59, 60, 61, 62, 90, 118, 119, 120, 1_000] {
+        let mut skip = std::collections::BTreeSet::new();
+        for _ in 0..8 {
+            let values: Vec<u64> = one
+                .ready()
+                .filter(|n| !skip.contains(&n.nullifier))
+                .map(|n| n.secret.value)
+                .collect();
+            let single = values.iter().copied().filter(|v| *v >= need).min();
+            let pair = (0..values.len())
+                .flat_map(|i| (0..i).map(move |j| (i, j)))
+                .map(|(i, j)| values[i] + values[j])
+                .filter(|v| *v >= need)
+                .min();
+            let got = one.choose(amount(need), &skip);
+            let sum = got.as_ref().map(|n| n.iter().map(|n| n.secret.value).sum::<u64>());
+            assert_eq!(sum, single.or(pair), "{need}");
+            skip.extend(got.iter().flatten().map(|n| n.nullifier));
+        }
+    }
+    let many = one.with_dust(200_000);
+    let start = std::time::Instant::now();
+    assert!(many.choose(amount(1_000), &Default::default()).is_none());
+    assert_eq!(many.choose(amount(119), &Default::default()).unwrap().len(), 2);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }
