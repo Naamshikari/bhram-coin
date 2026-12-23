@@ -146,7 +146,7 @@ impl<S: Storage, C: Chain, P: Protocol, K: Clock> Wallet<S, C, P, K> {
         if self.protocol.offline().is_none() { return Ok(()); }
         let a = self.offline_account().await?;
         let ratio = PARAMS.tier(if a.chip { bhram_offline::Tier::Chip } else { bhram_offline::Tier::Plain }).bond_ratio;
-        let notes = self.offline_info().await?.notes.iter().fold(0u64, |n, x| n.saturating_add(match (x.role, &x.status) {
+        let notes = self.offline_info().await?.notes.iter().fold(0u64, |n, x| n.saturating_add(match (&x.role, &x.status) {
             (_, Status::Final { .. } | Status::Refused { .. }) => 0,
             (Role::Received, _) => x.value,
             _ => x.value.saturating_mul(ratio),
