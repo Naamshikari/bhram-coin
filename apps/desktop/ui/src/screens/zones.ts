@@ -1,4 +1,4 @@
-// Zones: smaller networks secured by the main one.
+// Zones: separate sets of coins, checked by the whole main network.
 import { call } from "../api.ts";
 import { h, put } from "../dom.ts";
 import { amount, count } from "../format.ts";
@@ -8,11 +8,11 @@ import { review } from "./payments.ts";
 
 export function zones(ctx: Ctx): Screen {
   const el = h("section", { "aria-label": "Zones" },
-    head("Zones", "Smaller networks for one place or purpose, protected by the main network's bonds. Coins move between them; no new ones are made.", "zones"));
+    head("Zones", "Separate sets of coins for one place or purpose. The whole network checks every payment in them. Coins move between them; no new ones are made.", "zones"));
   const limits = terms(
     ["Backed", "Every coin in a zone is locked on the main network. A zone can never hand out more than its reserve."],
-    ["Moving", "A coin is destroyed where it leaves and made where it arrives, with a certificate in between. If one side is slow the move waits; it is never lost or counted twice."],
-    ["The risk", "A zone opens only with at least seven different validators. If they all stop, coins there cannot move until enough return."]);
+    ["Moving", "Coins that leave are paid out in the same block. Between two zones they wait at the other door until that zone takes them in; they are never lost or counted twice."],
+    ["The risk", "The zone's validators cannot take your coins, but they can keep you waiting for up to two epochs. After that you can finish it yourself. Payments in a zone are public."]);
   if (!ctx.view().ready.zones) {
     el.append(unconnected(), h("h2", null, "How they work"), limits);
     return { el };
@@ -30,7 +30,7 @@ export function zones(ctx: Ctx): Screen {
     const go = button("Review", "primary", async () => {
       if (from.value === to.value) throw new Error("Choose two different places.");
       const d = await call("prepare", { act: { do: "zone", from: from.value, to: to.value, amount: sum.input.value } });
-      close(); review("Move coins", d, "Move", "It arrives after both sides have confirmed, usually within a minute.");
+      close(); review("Move coins", d, "Move", "It is final when the main network has it. Into a zone, it arrives with that zone's next step.");
     }, bad);
     const form = h("div", null, h("div", { class: "pair" }, fromEl, toEl), sum.el, bad.el, h("div", { class: "actions" }, go));
     onEnter(form, () => go);
