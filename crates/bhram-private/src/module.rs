@@ -60,6 +60,7 @@ impl Module for PrivatePool {
     fn version(&self) -> u16 {
         state::VERSION
     }
+    /// Without [`crate::pay::PAY`] until its second verifier exists.
     fn kinds(&self) -> &[u8] {
         &[SHIELD, TRANSFER, UNSHIELD, DISPUTE]
     }

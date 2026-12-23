@@ -21,6 +21,9 @@ pub const KEM_PUBLIC: usize = 1184;
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SpendingKey {
     pub(crate) spend: Digest,
+    /// Where the one-time keys of notes come from. Not in the viewing
+    /// key: whoever could name the number of such a note could sign for it.
+    pub(crate) notes: Digest,
     view: ViewingKey,
 }
 
@@ -66,6 +69,7 @@ impl SpendingKey {
                 x25519: *key("x25519"),
             },
             spend,
+            notes: *key("one-time notes"),
         }
     }
     pub fn viewing_key(&self) -> &ViewingKey {

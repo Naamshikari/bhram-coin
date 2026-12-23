@@ -142,7 +142,7 @@ impl Encode for Compact {
         }
     }
 }
-fn sealed(r: &mut Reader<'_>) -> Result<Sealed, CoreError> {
+pub(crate) fn sealed(r: &mut Reader<'_>) -> Result<Sealed, CoreError> {
     Sealed::from_bytes(r.take(Sealed::BYTES)?).map_err(|_| CoreError::Invalid("note"))
 }
 impl Decode for Compact {

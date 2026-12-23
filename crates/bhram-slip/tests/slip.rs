@@ -61,7 +61,8 @@ fn case() -> Case {
         r: [5; 24],
     };
     let payment = Payment {
-        rules: 1,
+        network: [4; 32],
+        rules: [1; 32],
         tree: 0,
         root: [6; 32],
         spent: [notes[0].number(), notes[1].number()],
@@ -79,7 +80,8 @@ fn case() -> Case {
         asked: Asked {
             tag: payee.tag(),
             value: 500,
-            rules: 1,
+            network: [4; 32],
+            rules: [1; 32],
         },
         notes,
         offer,
@@ -89,7 +91,7 @@ fn case() -> Case {
 }
 fn signed(c: &Case) -> Slip {
     Pen::new(Disk::default())
-        .sign(c.draft, [&c.notes[0], &c.notes[1]])
+        .sign(c.draft, [&c.notes[0], &c.notes[1]], 0)
         .unwrap()
 }
 
@@ -98,7 +100,7 @@ fn sizes_are_those_of_the_paper() {
     let c = case();
     let s = signed(&c).to_bytes();
     assert_eq!((s.len(), Slip::BYTES), (1355, 1355));
-    assert_eq!((c.payment.to_bytes().len(), Payment::BYTES), (304, 304));
+    assert_eq!((c.payment.to_bytes().len(), Payment::BYTES), (364, 364));
     assert_eq!(
         Payment::from_bytes(&c.payment.to_bytes()).unwrap(),
         c.payment
@@ -162,14 +164,14 @@ fn one_note_cannot_stand_twice_and_versions_end() {
     let mut d = c.draft;
     d.spent[1] = d.spent[0];
     let mut pen = Pen::new(Disk::default());
-    assert!(pen.sign(d, [&c.notes[0], &c.notes[0]]).is_err());
+    assert!(pen.sign(d, [&c.notes[0], &c.notes[0]], 0).is_err());
     d.spent[1].version = 1;
-    assert!(pen.sign(d, [&c.notes[0], &c.notes[0]]).is_err());
+    assert!(pen.sign(d, [&c.notes[0], &c.notes[0]], 0).is_err());
     let mut d = c.draft;
     d.spent[0].version = VERSIONS;
-    assert!(pen.sign(d, [&c.notes[0], &c.notes[1]]).is_err());
+    assert!(pen.sign(d, [&c.notes[0], &c.notes[1]], 0).is_err());
     // The wrong keys.
-    assert!(pen.sign(c.draft, [&c.notes[1], &c.notes[0]]).is_err());
+    assert!(pen.sign(c.draft, [&c.notes[1], &c.notes[0]], 0).is_err());
 }
 
 #[test]
@@ -178,25 +180,25 @@ fn the_pen_signs_one_slip_for_each_version() {
     let keys = [&c.notes[0], &c.notes[1]];
     let disk = Disk::default();
     let mut pen = Pen::new(disk.clone());
-    let first = pen.sign(c.draft, keys).unwrap();
+    let first = pen.sign(c.draft, keys, 0).unwrap();
     let mut other = c.draft;
     other.payment = PaymentId([0; 32]);
-    assert!(pen.sign(other, keys).is_err());
+    assert!(pen.sign(other, keys, 0).is_err());
     // After a crash: the same bytes, and still no second payment.
     let mut pen = Pen::new(disk.clone());
-    assert!(pen.sign(other, keys).is_err());
-    assert_eq!(pen.sign(c.draft, keys).unwrap(), first);
+    assert!(pen.sign(other, keys, 0).is_err());
+    assert_eq!(pen.sign(c.draft, keys, 0).unwrap(), first);
     assert_eq!(disk.kept().len(), 2);
     // One note in common is enough to refuse, and then the other note
     // must not be marked.
     let third = NoteKeys::derive(&[1; 32], &[9; 16]);
     let mut mixed = other;
     mixed.spent[1].note = third.number();
-    assert!(pen.sign(mixed, [keys[0], &third]).is_err());
+    assert!(pen.sign(mixed, [keys[0], &third], 0).is_err());
     assert_eq!(disk.kept().len(), 2);
     // Freed by a record: the next version, the next key.
     other.spent = other.spent.map(|s| Spent { version: 1, ..s });
-    pen.sign(other, keys).unwrap().check(100).unwrap();
+    pen.sign(other, keys, 0).unwrap().check(100).unwrap();
 }
 
 #[test]
@@ -207,12 +209,12 @@ fn nothing_is_signed_that_is_not_on_disk() {
         ..Disk::default()
     };
     let mut pen = Pen::new(disk);
-    assert!(pen.sign(c.draft, [&c.notes[0], &c.notes[1]]).is_err());
+    assert!(pen.sign(c.draft, [&c.notes[0], &c.notes[1]], 0).is_err());
     let mut other = c.draft;
     other.payment = PaymentId([0; 32]);
     // The first draft was not signed, so it does not bind either.
     assert_eq!(
-        pen.sign(other, [&c.notes[0], &c.notes[1]]),
+        pen.sign(other, [&c.notes[0], &c.notes[1]], 0),
         Err(CoreError::Rule("disk"))
     );
 }
@@ -269,7 +271,10 @@ fn the_payee_refuses_what_is_not_his() {
     c.asked.tag = NoteTag([1; 32]);
     assert_eq!(refused(&c, &slip), Refusal::NotToMe);
     let mut c = case();
-    c.asked.rules = 2;
+    c.asked.rules = [2; 32];
+    assert_eq!(refused(&c, &slip), Refusal::Rules);
+    let mut c = case();
+    c.asked.network = [2; 32];
     assert_eq!(refused(&c, &slip), Refusal::Rules);
     // Another payment than the slip names.
     let mut c = case();
@@ -329,4 +334,24 @@ fn a_packer_answers_for_his_slips() {
     assert_eq!(p.pack(1, (3, 10), s(7), 8), Packed::Yes);
     assert_eq!(p.pack(1, (3, 10), s(6), 8), Packed::Yes);
     assert_eq!(p.pack(1, (3, 10), s(5), 8), Packed::OverShare);
+}
+
+#[test]
+fn a_restored_wallet_waits_or_finishes() {
+    let c = case();
+    let keys = [&c.notes[0], &c.notes[1]];
+    let mut pen = Pen::new(Disk::default());
+    pen.restored_at(10);
+    pen.restored_at(5);
+    assert!(pen.sign(c.draft, keys, 9 + MAX_LIFE_EPOCHS).is_err());
+    // What the members say is held may be finished at once.
+    for s in c.draft.spent {
+        pen.learn(s, c.draft.id()).unwrap();
+        pen.learn(s, c.draft.id()).unwrap();
+        assert!(pen.learn(s, SlipId([0; 32])).is_err());
+    }
+    pen.sign(c.draft, keys, 0).unwrap();
+    let mut pen = Pen::new(Disk::default());
+    pen.restored_at(10);
+    pen.sign(c.draft, keys, 10 + MAX_LIFE_EPOCHS).unwrap();
 }

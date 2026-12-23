@@ -3,6 +3,7 @@
 //!
 //! * [`circuit`]: what is proven. [`proof`]: how.
 //! * [`halves`]: the proof for notes with one-time keys, in two halves.
+//! * [`onetime`], [`pay`]: wallet and ledger rule for those notes, switched off.
 //! * [`second`]: the second, independent verifier; every proof needs both.
 //! * [`state`]: what every node keeps, including the turnstile: the pool
 //!   can never pay out more than was paid in, even if a proof lied.
@@ -21,6 +22,8 @@ pub mod hash;
 pub mod keys;
 #[cfg(feature = "ledger")]
 pub mod module;
+pub mod onetime;
+pub mod pay;
 pub mod proof;
 pub mod sealed;
 pub mod second;

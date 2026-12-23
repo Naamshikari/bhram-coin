@@ -7,6 +7,7 @@ use crate::circuit::DEPTH;
 use crate::error::PoolError;
 use crate::hash::{self, Digest};
 use crate::keys::{PoolAddress, SpendingKey, ViewingKey};
+use crate::onetime;
 use crate::proof;
 use crate::sealed::{NoteSecret, Scanner, Sealed};
 use crate::state::{Meta, END_MS};
@@ -18,6 +19,7 @@ use bhram_core::params::MAX_TX_LIFE_MS;
 use bhram_core::{
     Amount, CoreError, Decode, Encode, GenesisHash, Payload, Reader, Tx, TxIn, TxOut,
 };
+use bhram_slip::NoteTag;
 use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,7 +67,11 @@ pub struct OwnedNote {
     pub commitment: Digest,
     pub tree: u32,
     pub path: Path,
+    /// The number under which it is spent.
     pub nullifier: Digest,
+    /// For a note with one-time keys, the tag it is made out to; its
+    /// `nullifier` is then the note number. See [`crate::onetime`].
+    pub tag: Option<NoteTag>,
 }
 
 /// Follows the pool through every payment, in order, and keeps this
@@ -88,10 +94,17 @@ pub struct PoolWallet {
     /// 0, or the block time (ms) up to which a payment sent before a
     /// restore may still be taken; [`HOLD_UNTIL_TOLD`] until it is known.
     hold: u64,
+    /// [`SpendingKey::notes`], to find notes with one-time keys. Never
+    /// saved; without it such notes are passed over.
+    one_time: Option<Zeroizing<Digest>>,
+    /// Numbers of own one-time notes that are spent. A second note on the
+    /// same tag has the same number and is worth nothing.
+    used: BTreeSet<Digest>,
 }
 
-const SAVED_VERSION: u8 = 3;
-const SAVED_NOTE_BYTES: usize = 8 + 24 + 4 + 4 + 32 * DEPTH;
+const SAVED_VERSION: u8 = 4;
+/// At least; a note with one-time keys has 64 more.
+const SAVED_NOTE_BYTES: usize = 8 + 24 + 4 + 4 + 32 * DEPTH + 1;
 
 impl PoolWallet {
     /// Restored from the words: begins at the pool's first payment, and
@@ -113,7 +126,16 @@ impl PoolWallet {
             anchor_tree: 0,
             anchor: Frontier::default(),
             hold: HOLD_UNTIL_TOLD,
+            one_time: None,
+            used: BTreeSet::new(),
         }
+    }
+
+    /// Find notes with one-time keys as well. Say it before the first
+    /// payment is taken in, and again after loading a saved wallet.
+    pub fn with_one_time(mut self, key: &SpendingKey) -> Self {
+        self.one_time = Some(Zeroizing::new(key.notes));
+        self
     }
 
     /// `chain_ms`, the time of the newest final block, once a restore has
@@ -175,7 +197,9 @@ impl PoolWallet {
         self.feed = payment.chain(&self.feed);
         self.payments = self.payments.saturating_add(1);
         for n in &payment.nullifiers {
-            self.unspent.remove(n);
+            if self.unspent.remove(n).is_some_and(|o| o.tag.is_some()) {
+                self.used.insert(*n);
+            }
         }
         let mut open = payment
             .as_public()
@@ -194,12 +218,39 @@ impl PoolWallet {
             }
             let secret = match &mut open {
                 Some(public) => public.take(),
-                None => self.scanner.open(commitment, sealed),
+                None => self.scanner.unseal(commitment, sealed),
             };
             // Change of nothing is not money.
-            if let Some(secret) = secret.filter(|s| s.value != 0) {
+            let Some(secret) = secret.filter(|s| s.value != 0) else {
+                continue;
+            };
+            if secret.commitment(self.view.owner()) == *commitment {
                 self.keep(secret, *commitment, self.tree, path);
+            } else {
+                self.keep_one_time(secret, *commitment, path);
             }
+        }
+    }
+    fn keep_one_time(&mut self, secret: NoteSecret, commitment: Digest, path: Path) {
+        let Some(notes) = &self.one_time else { return };
+        let Some((tag, number)) = onetime::find(notes, &secret, &commitment) else {
+            return;
+        };
+        // Of two notes on one tag only one can ever be spent: the dearer.
+        let dearer = self
+            .unspent
+            .get(&number)
+            .is_none_or(|old| old.secret.value < secret.value);
+        if dearer && !self.used.contains(&number) {
+            let note = OwnedNote {
+                secret,
+                commitment,
+                tree: self.tree,
+                path,
+                nullifier: number,
+                tag: Some(tag),
+            };
+            self.unspent.insert(number, note);
         }
     }
 
@@ -227,6 +278,7 @@ impl PoolWallet {
                 tree,
                 path,
                 nullifier,
+                tag: None,
             },
         );
     }
@@ -257,7 +309,7 @@ impl PoolWallet {
 
     /// The way of a note to the root it can be spent from now; `None` if it
     /// came in after the anchor.
-    fn way(&self, note: &OwnedNote) -> Option<Path> {
+    pub(crate) fn way(&self, note: &OwnedNote) -> Option<Path> {
         if note.tree < self.tree || self.frontier.is_full() {
             // Nothing is added to that tree any more. Its last root stays.
             Some(note.path.clone())
@@ -281,7 +333,7 @@ impl PoolWallet {
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         // Reserved whole, so no unwiped copy is left by growing.
         let mut o = Zeroizing::new(Vec::with_capacity(
-            2560 + self.unspent.len() * SAVED_NOTE_BYTES,
+            2560 + self.unspent.len() * (SAVED_NOTE_BYTES + 64) + self.used.len() * 32,
         ));
         let out: &mut Vec<u8> = &mut o;
         out.push(SAVED_VERSION);
@@ -302,6 +354,15 @@ impl PoolWallet {
             for d in &n.path.siblings {
                 out.extend_from_slice(d);
             }
+            out.push(u8::from(n.tag.is_some()));
+            if let Some(tag) = &n.tag {
+                out.extend_from_slice(&tag.0);
+                out.extend_from_slice(&n.nullifier);
+            }
+        }
+        put_length(out, self.used.len());
+        for n in &self.used {
+            out.extend_from_slice(n);
         }
         o
     }
@@ -342,8 +403,25 @@ impl PoolWallet {
             for d in &mut path.siblings {
                 *d = r.array()?;
             }
-            let commitment = secret.commitment(&owner);
-            w.keep(secret, commitment, tree, path);
+            if r.bool()? {
+                let (tag, nullifier) = (r.array()?, r.array()?);
+                let note = OwnedNote {
+                    commitment: secret.commitment(&tag),
+                    secret,
+                    tree,
+                    path,
+                    nullifier,
+                    tag: Some(NoteTag(tag)),
+                };
+                w.unspent.insert(nullifier, note);
+            } else {
+                let commitment = secret.commitment(&owner);
+                w.keep(secret, commitment, tree, path);
+            }
+        }
+        let most = r.remaining() / 32;
+        for _ in 0..r.length(most, "used numbers")? {
+            w.used.insert(r.array()?);
         }
         if r.remaining() != 0 {
             return Err(CoreError::TrailingBytes.into());
@@ -372,8 +450,26 @@ impl PoolWallet {
     /// Notes whose nullifier is in `skip` are left out: those a payment
     /// under way already spends.
     pub fn choose(&self, amount: Amount, skip: &BTreeSet<Digest>) -> Option<Vec<OwnedNote>> {
+        self.pick(amount, skip, false)
+    }
+    /// The same among the notes with one-time keys. One payment never
+    /// spends both kinds: their proofs are different ones.
+    pub fn choose_one_time(
+        &self,
+        amount: Amount,
+        skip: &BTreeSet<Digest>,
+    ) -> Option<Vec<OwnedNote>> {
+        self.pick(amount, skip, true)
+    }
+    fn pick(
+        &self,
+        amount: Amount,
+        skip: &BTreeSet<Digest>,
+        one_time: bool,
+    ) -> Option<Vec<OwnedNote>> {
         let mut trees: BTreeMap<u32, Vec<&OwnedNote>> = BTreeMap::new();
-        for n in self.ready().filter(|n| !skip.contains(&n.nullifier)) {
+        let fits = |n: &&OwnedNote| n.tag.is_some() == one_time && !skip.contains(&n.nullifier);
+        for n in self.ready().filter(fits) {
             trees.entry(n.tree).or_default().push(n);
         }
         let need = amount.micro();
@@ -472,8 +568,10 @@ impl PoolWallet {
             .collect::<Option<Vec<_>>>()
             .ok_or(PoolError::Spent)?;
         let fits = match notes.as_slice() {
-            [_] => true,
-            [a, b] => a.nullifier != b.nullifier && a.tree == b.tree,
+            [a] => a.tag.is_none(),
+            [a, b] => {
+                a.tag.is_none() && b.tag.is_none() && a.nullifier != b.nullifier && a.tree == b.tree
+            }
             _ => false,
         };
         if !fits {

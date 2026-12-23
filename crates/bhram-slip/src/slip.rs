@@ -51,7 +51,7 @@ impl Draft {
             ],
         ))
     }
-    pub(crate) fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         let [a, b] = &self.spent;
         if a.version >= VERSIONS || b.version >= VERSIONS {
             return Err(CoreError::Invalid("note version"));
@@ -72,6 +72,17 @@ pub struct Slip {
 impl Slip {
     pub const BYTES: usize = 1 + 32 + 8 + 2 * (32 + 1 + NoteSig::BYTES);
 
+    /// The two one-time signatures and the form, whatever the epoch. For
+    /// a payment that a count has made final already.
+    pub fn signed(&self) -> Result<SlipId> {
+        self.draft.check()?;
+        let id = self.draft.id();
+        for (s, sig) in self.draft.spent.iter().zip(&self.sigs) {
+            sig.verify(&s.note.0, s.version.into(), &id.0)?;
+        }
+        Ok(id)
+    }
+
     /// What a member does before he echoes, besides his book: form, last
     /// epoch, two one-time signatures. Hashes only.
     ///
@@ -79,18 +90,13 @@ impl Slip {
     /// payment. It does not say that the notes exist or that the payment
     /// adds up; that is the proof's part.
     pub fn check(&self, epoch: u64) -> Result<SlipId> {
-        self.draft.check()?;
         if epoch > self.draft.last_epoch {
             return Err(CoreError::Rule("the slip has run out"));
         }
         if self.draft.last_epoch - epoch > MAX_LIFE_EPOCHS {
             return Err(CoreError::Rule("a slip lives 144 epochs at most"));
         }
-        let id = self.draft.id();
-        for (s, sig) in self.draft.spent.iter().zip(&self.sigs) {
-            sig.verify(&s.note.0, s.version.into(), &id.0)?;
-        }
-        Ok(id)
+        self.signed()
     }
 }
 

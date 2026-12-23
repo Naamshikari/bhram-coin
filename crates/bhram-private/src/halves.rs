@@ -37,6 +37,10 @@ use p3_matrix::dense::RowMajorMatrix;
 use std::borrow::Cow;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+/// Largest halves in bytes.
+pub const MAX_SPEND: usize = SpendHalf::PARAMS.max_bytes;
+pub const MAX_TAP: usize = TapHalf::PARAMS.max_bytes;
+
 /// What both halves together prove, kind 2 of the common statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement2 {
