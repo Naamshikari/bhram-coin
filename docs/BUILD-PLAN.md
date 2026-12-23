@@ -1,7 +1,7 @@
 # Build plan: from the present engine to the vote
 
 22 Dec 2026. The rules are in CHRONOFOLD-VOTE.md, the ideas A (light slips), B (armed money), C (pocket) in BETTER.md. File names refer to `main` at 531b9ec. Nothing here is built.
-**Decision still to be said aloud to the owner:** this plan removes drand, the quantum beacon slot, the daily draw and quantum-safe lottery work (checklist 5, 6, 7, 40), which he once chose. He was asked and answered with a wish for the newest technology, not with a plain yes.
+**Decided:** the coordinator reports the owner's plain yes (22 Dec, 19:31) to the vote in place of the lottery, with A, B and C. With the lottery go drand, the quantum beacon slot and the quantum-safe lottery work (checklist 5, 6, 7, 40), which he once chose; he should be told that in one sentence.
 
 ## What must be in the first version
 Things that later cannot be added without moving everybody's money or every member at once:
@@ -40,9 +40,9 @@ Stages 1 to 3 are one line of work and come first. 4 and 5 can run beside each o
 FOLD-CHOICE.md is right: with the full A the fold carries the whole pool. So the switch needs all of these, and otherwise the first half simply stays:
 1. sized by the reviewed bound (270 kB form), reviewed outside;
 2. **a second belt:** besides the fold, each raw proof is read natively by a group of members drawn by the beacon of the next record (so that nobody can try packets until the group suits him), with both verifiers; three quarters of 40 must sign. If a third of all is crooked, a false proof passes this belt about once in ten million tries, *and* needs a forged fold as well. At 1,000 members it costs 4% of the present reading;
-3. raw proofs kept until the final proof passed both verifiers natively; a disagreement stops the pool only;
+3. every raw proof checked natively by both verifiers, by the payee and by at least one packer whose bond stands for it; raw proofs kept until the final proof passed both verifiers natively; a disagreement stops the pool only;
 4. taking money out of the pool in blocks with the present ceiling: never more than went in, and a daily limit;
-5. records with layer and range, as FOLD-CHOICE 7.5 asks.
+5. records that bind layer and range, so that no proof can be its own ancestor (FOLD-CHOICE 7.5); the fold circuit and both verifiers check one statement and refuse in the same order.
 What remains: false money *inside* the pool would not be seen from outside until it tries to leave. That is so today too, if the pool proof is broken.
 
 ## Faults of others that this plan takes in
@@ -60,7 +60,9 @@ What remains: false money *inside* the pool would not be seen from outside until
    - `rejoin(bond_key, new_vote_key)`
 3. Types first: `Epoch(u64)`, `NoteRef { number: [u8;32], version: u32 }`, `Vote`, `Report`, `Record`; canonical encoding as in `bhram-core/src/encoding.rs`; integer weights, quorum as `3*w > 2*total` in `u128`.
 4. Set by the rules, not free: epoch 10 minutes, day 24 h, week 7 days and at least 3 records, vote ML-DSA-65 with Ed25519.
-5. Base: `main`. Branch `vote`. The only other owner of these files is the chain worker.
+5. **Kernel code** (CHRONOFOLD-VOTE.md, 7b): this crate decides what is final and will never change by vote. No dependencies beyond hashing, signatures and encoding; what a correct payment is comes in through one trait, `Rules::check(slip) -> Notes, Outputs, Fee`. A held payment keeps the rules it was made under.
+6. Every payment has a last epoch; `close` frees one that ran out like a quarrelled one.
+7. Base: `main`. Branch `vote`. The only other owner of these files is the chain worker.
 
 **Open before stage 3:** how records of hundreds of thousands of payments fit into a block (plan: stream heads plus the held notes, not a list); the size of ML-DSA votes at a few hundred members; who pays for packets.
 **Open before stage 5:** the new note doubles the circuit from 64 to 128 slots (about twice the wallet's work) in the present proof system.

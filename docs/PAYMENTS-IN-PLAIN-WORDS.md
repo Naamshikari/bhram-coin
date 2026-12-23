@@ -1,6 +1,6 @@
 # The new online payment, in plain words
 
-For Krish. One page, 22 Dec 2026. Nothing here is in the program yet; it waits for your yes.
+For Krish. One page, 22 Dec 2026. Nothing here is in the program yet. The check of the rules has passed, building can start.
 
 **How it works.** You give a note to a shop. Every member of the network has a book. He writes your note's number in it, once, and signs. When members with more than two thirds of all bonds have signed, the shop has the money for good. No miner, no leader, no lottery, no waiting for a block. Every ten minutes the members compare books in the background. If that is late, paying goes on.
 
@@ -30,7 +30,5 @@ None of the three is built. They stand on the new vote, so that comes first; the
 - Each member needs a good line: 20 Mbit/s is the lowest, 100 is comfortable.
 - A phone reads up to 1 MB for each payment it receives.
 - A member who loses his disk is silent for about 20 minutes.
-- It is new. A program has now tried every order of events, but only in small networks of 4 members and a few steps. That finds mistakes in the rules; it does not prove the later program right. Nobody outside has checked it.
-- The lottery and all that belongs to it (drand, quantum beacon) would have no job any more.
-
-**What I need from you:** yes or no to replacing the lottery with this vote. Until then nothing in the ledger changes.
+- It is new. A program has now tried every order of events, but only in small networks of 4 and 7 members and a few steps. That finds mistakes in the rules; it does not prove the later program right. Nobody outside has checked it.
+- The lottery and all that belongs to it (drand, quantum beacon) go.

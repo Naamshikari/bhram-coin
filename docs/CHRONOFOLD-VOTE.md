@@ -126,6 +126,8 @@ M4 keeps this true: a member who forgot is one who takes no more steps; his new 
 | the same, one member replaced / a new one every epoch / unequal weights | 4 | 5 | 5,865,006 / 54,515,458 / 253,651 | no fault, all orders |
 | the same with 7 members, 2 crooked | 7 | 4 | 3,331,665 | no fault, all orders |
 | One note signed twice, same list / one replaced / one replaced every epoch / unequal weights | 4 | 3 | 23,392 / 499,248 / 2,559,155 / 58,964 | no fault, all orders |
+| **One note signed twice, 7 members, 2 crooked** | 7 | 3 | 2,955,553 | no fault, all orders |
+| the same, one member replaced | 7 | 2 | 902,136 | no fault, all orders |
 | One note signed twice, freed after the week, spent again; same list / unequal weights | 4 | 4 | 352,192 / 738,132 | no fault, all orders |
 | Payment on a payment, the first signed twice; same list / one replaced / unequal weights | 4 | 3 | 1,003,295 / 66,790,574 / 1,978,629 | no fault, all orders |
 | the same with the week | 4 | 4 | 20,460,083 | no fault, all orders |
@@ -134,18 +136,18 @@ M4 keeps this true: a member who forgot is one who takes no more steps; his new 
 | One owner, two notes, two payments, freed after the week; same / unequal | 4 | 4 | 668,687 / 1,440,564 | no fault, all orders |
 | A payment that ran out, freed, note spent again; same / unequal / one replaced | 4 | 5 | 24,185 / 42,261 / 3,186,532 | no fault, all orders |
 | A lost disk, one note signed twice, with the week | 4 | 4 | 6,896,715 | no fault, all orders |
-| WEIGHTS_ROW |
+| 284 cases: every table of weights 0 or 1 for three honest identities in three epochs (people come, go and come back), four kinds of payment each | 2 to 4 | 3 | 118,588,583 together | no fault, all orders |
 | Zone steps | 4 | 2 steps | 820 | nothing stolen, nobody trapped or stuck |
 | *Not finished:* two notes, three payments, with the week, same / unequal | 4 | 4 | stopped at 58,000,000 each | no fault so far, **not all orders** |
 | *Not finished:* two notes, three payments, one replaced; payment on a payment, one replaced every epoch | 4 | 3 | stopped at 58,000,000 each | no fault so far, **not all orders** |
-SEVEN_ROW
-DISK_ROW
+| *Not finished:* honest owner, 7 members, one replaced | 7 | 4 | stopped at 58,000,000 | no fault so far, **not all orders** |
+| *Not finished:* a lost disk together with a replaced member | 4 | 4 | stopped by time | no fault so far, **not all orders** |
 
 **One rule broken at a time. All 17 were caught,** each with a story of at most a dozen steps: C3 with one list; payee does not look into the record; own book ignored; echo after the report; record forgets what it saw; "seen alone counts as paid"; disk restored and votes on; disk restored and silent for the running epoch only; paid but silent for the week; votes of any age; week starts too early; only the quarrelled note freed; beaten payment not struck; built on a payment without its count; leaving member stops at once; two owners in one payment; crooks above a third. For zones all 3: signing unchecked, signing without the data, one signature per step.
 The good ends really occur in the search (a freed note is paid again, a payment on a payment becomes final, and so on).
 **One mistake of the checker was found and repaired on the way:** it forgot a report made *before* a disk was lost and so called the two-epoch rule unsafe. The table is from after the repair.
 
-**Bounds.** 4 members (7 in the last rows), of which the crooked hold the largest whole share below a third; 3 to 5 epochs; at most 2 notes and 3 payments; one lost disk per run. Members of equal weight count as the same, and `x` and `y` may change places.
+**Bounds.** 4 members, 7 in three rows, of which the crooked hold the largest whole share below a third; 3 to 5 epochs; at most 2 notes and 3 payments; one lost disk per run. Members of equal weight count as the same, and `x` and `y` may change places.
 **What it does not check:** the program (there is none), the agreement on blocks (taken as given), signatures, sampled counting, packets and streams, eras, real time (the day and the week are events in the right order), larger numbers. A new freed note in turn signed twice is covered only by the proof, not by the machine.
 
 ## 10. What changed against the earlier papers, and why

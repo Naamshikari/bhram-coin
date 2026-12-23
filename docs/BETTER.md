@@ -30,15 +30,15 @@ The owner asked for new, unheard-of technology. This is what a hard search gave,
 | 100 Mbit/s | 28 | 6,000 |
 
 And a private payment gets as fast as a public one: about 0.66 s instead of 0.92 s, because the big proof no longer travels to everybody.
-**The new limit is folding:** 4.4 core-seconds per payment. 100 members with two cores each keep up with 45 a second, 1,000 with 450, 10,000 with one core each with 2,300. So more members now do mean more payments. If folding falls behind, payments stay final, but new money waits longer before it can be spent on.
+**The new limit is folding:** 4.4 core-seconds per payment. 100 members with two cores each keep up with 45 a second, 1,000 with 450, 10,000 with one core each with 2,300. (The 4.4 are from our own tree. Branch `fold` measured 109 ms per payment, on a loaded machine, in the binary-field system of note 000012. That is 40 times less, but for that note's statement, not ours, and at a proof size whose security rests on unreviewed theorems.) So more members now do mean more payments. If folding falls behind, payments stay final, but new money waits longer before it can be spent on.
 
 **Attacks.**
 - *False payment, partner in crime as payee:* two crooks can make a "final" payment without value. It never gets a proof, never enters an anchor, and no honest payee takes it. No money is made.
 - *Rubbish to fill the line:* slips cost nothing to make. So the packer must have checked the proof, has a share of the line by his bond, and pays the fee if the proof never comes. Crooked packers can waste at most their own share.
 - *Payee offline, or paying to an old fixed address:* nobody can make `T` for him. Such money goes the slow way (all members read the proof) or waits for folding. Phones that meet exchange `T` anyway.
 - *Signing twice with one one-time key* leaks that key: only the cheater's own note is at risk. A freed note uses the next of the four keys.
-- *Payee's check and folded check disagree:* the note would be stuck. Both must check the same statement; until then a block can take the raw proof.
-- *A forged fold makes false money.* Today it would only spoil a record, because every member also reads the raw proof. So A comes in halves: first the light vote with every raw proof still read by all, later; then the fold, with a second belt (BUILD-PLAN.md, stage 8). The first half gives the speed, only the second gives the volume.
+- *Payee's check and folded check disagree:* the note would be stuck. Both must check the same statement and refuse in the same order; until then a block can take the raw proof.
+- *A forged fold makes false money.* Today it would only spoil a record, because every member also reads the raw proof. So A comes in halves: first the light vote with every raw proof still read by all, for as long as needed; then the fold, with a second belt (BUILD-PLAN.md, stage 8). No proof system has a proof that folding is safe at any depth; that is assumed everywhere (Barbara, Chiesa, Guan 2024/728, named by branch `fold`). The first half gives the speed, only the second gives the volume.
 
 **Known relatives.** Shielded CSV [S] already lets only the receiver check proofs, with a public key as the note number, on a chain with total order. Unicity [S] folds proofs of insertions. Different here: no chain on the payment path, hash signatures, folding by the members themselves, and folding only behind a second belt.
 **Price:** a changed note and circuit (the two extra hashes are small, the fold tree is not finished), and a new review. **This is the one to build** [O]; it can be added at stages 5 and 8 without touching the vote.
