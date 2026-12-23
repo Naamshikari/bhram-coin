@@ -12,6 +12,7 @@
 //! Nothing here is used by the pool yet.
 pub mod basis;
 pub mod bits;
+pub mod block;
 pub mod fast;
 pub mod field;
 pub mod front;
