@@ -103,6 +103,8 @@ Left open: he holds the victim for a day; he has the paper as well (then both si
 **A scammer on the phone.** The first large payment waits half an hour, long enough to hang up and call somebody. "Send one first to try" opens nothing for a day; splitting among addresses is added up; loosening the rules takes a day. If he makes the victim read out the words, he has the key and gets the pocket; the vault waits.
 Left open: a patient scam of weeks. After the first day the address is known, and then one limit a day can go. `above_habit` is all there is. Whoever is made to press "ask" and leave it for 24 hours loses the vault's money.
 
+*Ways around the 30 minutes, looked for on purpose* (outside review, 22 Dec). Adding the address to the address book changes nothing: `Facts` does not contain the book, and only a final payment that is a day old makes somebody known. Paying through a lock, a group, a contract, the private pool or out of the vault meets the same check. `home`, the owner's own addresses, is worked out from keys and never typed in; an app that let people add to it would open the door. One way is left: offline money handed over in person does not wait, because it cannot; it is never more than the pocket. A stop never waits.
+
 **A thief with the unlocked phone.** In the app he has one limit in 24 hours, and only 10 BHRAM of it to his own address without the 30 minutes. Showing the words needs the password. The clock of the phone does not help him.
 Left open: the owner must notice within 24 hours. A phone that is broken open is a stolen key: two limits at worst, then one a day until `rescue` or `refuse`.
 

@@ -98,7 +98,9 @@ pub struct Facts {
     /// anybody who holds the unlocked phone can set.
     pub now_ms: u64,
     /// The owner's own: addresses, public and private, the vault's
-    /// contract and its code.
+    /// contract and its code. Worked out from keys, never typed in: who is
+    /// here never waits. The address book is left out on purpose, or a
+    /// swindler would have his address added first.
     pub home: Vec<String>,
     /// The vault among them.
     pub vault: Option<Id>,
