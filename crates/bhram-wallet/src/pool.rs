@@ -185,7 +185,7 @@ impl Pool {
 
     /// A payment out of private notes, proof included. Slow.
     pub fn sign(&self, notes: &[NoteFact], to: &Dest<'_>, value: u64, fee: u64, valid_until_ms: u64) -> Result<Signed> {
-        let terms = Terms { network: self.genesis, fee: amount(fee)?, valid_until: valid_until_ms };
+        let terms = Terms { network: self.genesis, fee: amount(fee)?, valid_until_ms };
         let ids: Vec<[u8; 32]> = notes.iter().map(|n| n.id.0).collect();
         let entropy = Zeroizing::new(random::<32>()?);
         let private = |to: &PoolAddress| self.wallet.transfer(&self.key, &terms, to, amount(value)?, &ids, &entropy).map_err(pool);
@@ -206,7 +206,7 @@ impl Pool {
 /// The owner still has to sign.
 pub fn shield(key: &SpendingKey, genesis: GenesisHash, inputs: Vec<TxIn>, change: Vec<TxOut>,
     value: u64, fee: u64, valid_until_ms: u64) -> Result<Tx> {
-    let terms = Terms { network: genesis, fee: amount(fee)?, valid_until: valid_until_ms };
+    let terms = Terms { network: genesis, fee: amount(fee)?, valid_until_ms };
     bhram_private::shield(key, &terms, inputs, change, &key.address(), amount(value)?, &random()?).map_err(pool)
 }
 

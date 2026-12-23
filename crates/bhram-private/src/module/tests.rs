@@ -26,7 +26,11 @@ fn a_disagreement_stops_the_pool_and_nothing_else() {
     let terms = Terms {
         network: c.net(),
         fee: amt(MIN_POOL_FEE_MICRO),
+<<<<<<< HEAD
         valid_until: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
+=======
+        valid_until_ms: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
+>>>>>>> 8a6ef39
     };
     let deposit = |c: &Chain, value: u64, random: u8| {
         let note = c.ledger.notes_of(&public.commit())[0].clone();

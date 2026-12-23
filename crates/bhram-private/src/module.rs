@@ -73,7 +73,6 @@ impl Module for PrivatePool {
                 ..Quote::default()
             });
         }
-        state::check_expiry(view.height(), tx)?;
         let moves = state::check(view.store(), tx)?.moves();
         Ok(Quote {
             verify_units: VERIFY_UNITS,
@@ -90,7 +89,6 @@ impl Module for PrivatePool {
             state::stop(cx.store_mut(), height, tx, accepted)?;
             return Ok(());
         }
-        state::check_expiry(cx.height(), tx)?;
         let proven = state::check(cx.store(), tx)?.verify()?;
         state::apply(cx.store_mut(), &proven)?;
         Ok(())

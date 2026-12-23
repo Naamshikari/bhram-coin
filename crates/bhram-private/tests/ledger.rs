@@ -35,7 +35,11 @@ fn shield_pay_unshield_in_blocks() {
     let terms = Terms {
         network: c.net(),
         fee: amt(MIN_POOL_FEE_MICRO),
+<<<<<<< HEAD
         valid_until: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
+=======
+        valid_until_ms: c.ledger.time_ms() + bhram_core::params::MAX_TX_LIFE_MS,
+>>>>>>> 8a6ef39
     };
     let mut wallets = [
         PoolWallet::for_new_keys(alice.viewing_key().clone()),
@@ -90,18 +94,18 @@ fn shield_pay_unshield_in_blocks() {
         c.why(&cheaper),
         Error::Module("the private proof does not verify".into())
     );
-    // A pool transaction must expire, and within a day of blocks; this
-    // is checked before the proof.
+    // A pool transaction must end, within 24 hours of block time: the
+    // ledger's rule, before the module looks at it.
     let mut never = pay.clone();
-    never.valid_until = 0;
+    never.valid_until_ms = 0;
     assert_eq!(
         c.why(&never),
-        Error::Module("a pool transaction must have valid_until".into())
+        Error::Core(bhram_core::CoreError::Rule("a signed transaction must name its end"))
     );
-    never.valid_until = c.ledger.height() + 1 + bhram_private::state::MAX_VALIDITY + 1;
+    never.valid_until_ms = c.ledger.time_ms() + 2 * bhram_core::params::MAX_TX_LIFE_MS;
     assert_eq!(
         c.why(&never),
-        Error::Module("valid_until is more than 1,440 blocks ahead".into())
+        Error::Core(bhram_core::CoreError::Rule("the end is more than 24 hours ahead"))
     );
     c.block(MIN_BLOCK_MS, std::slice::from_ref(&pay));
     follow(&pay, &mut wallets);
