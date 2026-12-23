@@ -58,11 +58,11 @@ A record **permits** payment P if for every note of P it says *nothing* or *held
 - P3. He accepts no vote whose time is more than one day from his own clock. Votes are signed afresh all the time, so this costs nothing.
 - P4. His wallet sends the count on to several members at once and keeps it until a record says *spent*.
 
-**How he counts.** Up to about 1,000 members: the votes themselves, as they arrive. Above: a counter fixes a root over the votes he holds, sorted by weight; then the payee throws secret dice and opens votes. `k = 60 / log2(1.5 w)` openings for a counted weight `w` give 60 bits for himself; for passing on, public dice made from the root and 128 bits. For C3 he draws in both lists. Each opened vote shows: signature, list entry, stream head, path to the payment, and that the payment is not among the exceptions. Any member can be a counter, by region, every 50 ms.
+**How he counts.** Up to about 1,000 members: the votes themselves, as they arrive. Above: a counter fixes a root over the votes he holds, sorted by weight; then the payee throws secret dice and opens votes. `k = 60 / log2(1.5 w)` openings for a counted weight `w` give 60 bits for himself; for passing on, public dice made from the root and 128 bits. For C3 he draws in both lists. Each opened vote shows: signature, list entry, stream head, path to the payment, and that the payment is not among the exceptions. **The root comes before the dice, always.** Asking drawn members directly is unsafe: the payer sees who is asked and sends the payment quickly to just those. Any member can be a counter, by region, every 50 ms.
 
 ## 5. Closing an epoch
 - S1. A member reports for `e` when his ten minutes are over and he has record `e-1`: his last stream heads, his exceptions, his time. With that he opens `e+1`. Nobody waits for record `e`. He also reports early when he sees votes of a later epoch from more than a third of `L_e`. Who slept goes on after the newest record, never signs anything for the epochs he skipped, and his own book of the last epoch still binds him. If record `e-1` is late, epoch `e` gets longer and payments go on.
-- S2. A block takes reports of a quorum of `L_e`. Every payment echoed in any of these reports is *held* for its notes, together with what was held before. Not held is a payment that neither record `e-1` nor `e-2` permits, or whose last epoch is over: it cannot have a count from `e`. So nobody can stretch a quarrel for ever by naming new rivals. A report that names two rivals, or a payment on a payment whose parent is neither *spent* nor shown with its count in the block, is refused as a whole. If the reports themselves are a valid count, no other is needed. A shown valid count of any epoch up to `e` turns it into *spent*, with all its notes, and brings its parent's *spent* with it. *Spent* never changes.
+- S2. A block takes reports of a quorum of `L_e`. Every payment echoed in any of these reports is *held* for its notes, together with what was held before. Not held is a payment that neither record `e-1` nor `e-2` permits, or whose last epoch is over: it cannot have a count from `e`. So nobody can stretch a quarrel for ever by naming new rivals. A report that names two rivals, or a payment on a payment whose parent is neither *spent* nor shown with its count in the block, is refused as a whole. If the reports themselves are a valid count by C1, no other is needed (never by C3 here: one rule, one record). An input exists if it was made by this record at the latest. The block holds the root of the reports and who sent them; nobody votes for it without holding them all. A shown valid count of any epoch up to `e` turns it into *spent*, with all its notes, and brings its parent's *spent* with it. *Spent* never changes.
 - S3. **Strike.** A payment that lost one of its notes to another payment can never finish. It is struck from all its other notes at once.
 - S4. The record also carries the time (weighted middle of the report times), bond changes for list `e+2`, new vote keys, and the root of all marks.
 - S5. Books older than one epoch are deleted, except held notes.
@@ -74,7 +74,7 @@ A record **permits** payment P if for every note of P it says *nothing* or *held
 - **The week starts with the record after the first one that shows the quarrel unchanged.** If the quarrel changes, it starts again.
 - During the week anybody can show a valid count in a block; then that payment is *spent*, and the others are struck.
 - For a payment that ran out the week may start with the record of its last epoch.
-- The first record at least seven days later frees all notes of the quarrel together: *nothing, version + 1*. All old slips are dead.
+- The first record at least seven days and 900 records later frees all notes of the quarrel together: *nothing, version + 1*. All old slips are dead.
 
 Price, said plainly: **a payee who was paid from such a note and then keeps his count to himself for the whole week loses that payment.** P4 makes the wallet do it at once.
 
@@ -86,6 +86,10 @@ Price, said plainly: **a payee who was paid from such a note and then keeps his 
 - **Zones:** Z1 a member re-computes each step from the posted data and signs the new root only then. Z2 he may sign several true successors; there is no one-signature rule here. Z3 a block books one signed successor of the last booked root. Z4 exits pay from booked roots only; deposits count only when *spent*. The witnesses can delay, not steal.
 - **Eras** (from `beyond` 5.10): marks are kept for two eras of about seven days; older notes come back with a proof that they are in no older era. A held note stays until it is settled.
 - **Below two thirds of the bonds:** no new final online payment. Offline and island notes serve.
+
+**Two keys for one owner.** *Recovery* with the backup key, and the *emergency lock*, are marks in a record; such a record permits nothing signed by the ordinary key. For a block in epoch `r` the mark is in record `r`; the last possible count by the old key is from `r+1` (C3), and record `r+1` names it. Notes that say *nothing* there go to the recovery at once, held ones when they are freed. For the emergency lock members report at once, so the record comes within about a block. This part is argued here, not machine-checked.
+
+**Actions paid with an owned note** (bond, shield, contract): one payment whose id covers the action. The block that books it as spent also carries out the action, or keeps its value in a bucket until it does. If the action is no longer possible, the value less the fee returns as a new note.
 
 ## 7b. The law kernel
 The owner chose a fixed core that checks the money laws on every block, with new rules arriving as data (docs/research/FRONTIER.md, invention A). It meets this design in seven places.
@@ -160,7 +164,7 @@ The good ends really occur in the search (a freed note is paid again, a payment 
 7. **Versions**, so that old slips cannot be thrown at a freed note.
 
 ## 11. Constants
-Epoch 10 minutes. Vote every 50 ms while there are payments, slower at night. Packet every 20 ms. Payee's day 24 h. Week 7 x 24 h by record time and at least 3 records. Era 7 days. Payee's dice 60 bits, public dice 128 bits. Signatures of votes: Ed25519 with ML-DSA-65 to start; see BETTER.md for lighter ones.
+Epoch 10 minutes. Vote every 50 ms while there are payments, slower at night. Packet every 20 ms. Payee's day 24 h. Week 7 x 24 h by record time and at least 900 records (at the normal pace 1,008 come in a week; if blocks stand still, the week gets longer). Era 7 days. Payee's dice 60 bits, public dice 128 bits. Signatures of votes: Ed25519 with ML-DSA-65 to start; see BETTER.md for lighter ones.
 
 ## 12. Before code
 The gate of stage 1 (COMPARISON.md, section 6) is the table in section 9. Next, and only after the owner's yes to replacing the lottery: stage 2, public notes on seven computers. The checker's faults should become tests of the real program there.
