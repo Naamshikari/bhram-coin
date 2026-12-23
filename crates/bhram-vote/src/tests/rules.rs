@@ -75,6 +75,98 @@ fn p4_a_count_is_kept_until_a_record_books_it() {
     assert_eq!(p.to_show(&c.r).count(), 0);
 }
 
+fn long_id(n: u32) -> PaymentId {
+    let mut id = [0xEE; 32];
+    id[..4].copy_from_slice(&n.to_be_bytes());
+    PaymentId(Hash32(id))
+}
+/// Packets of member `who` in epoch 1 with these ids, `size` in each.
+fn packets_of(who: usize, ids: &[PaymentId], size: usize) -> Vec<Arc<Packet>> {
+    let packet = |(n, ids): (usize, &[PaymentId])| {
+        Arc::new(Packet {
+            epoch: 1,
+            packer: key(who),
+            number: n as u32,
+            ids: ids.to_vec(),
+        })
+    };
+    ids.chunks(size).enumerate().map(packet).collect()
+}
+
+/// Found by the Lean worker: a crook sends each member another stream of
+/// junk. All name it, and everybody has to be able to read all reports.
+#[test]
+fn a_stream_for_each_member_does_not_stop_the_records() {
+    for junk in [257, 4_096] {
+        let mut c = Chain::new(4, &[]);
+        let mut counter = Counter::new();
+        let mut reports = Vec::new();
+        for i in 0..3u32 {
+            let mut m = open(&c, i as usize);
+            let ids: Vec<PaymentId> = (0..junk).map(|n| long_id(n + (i << 16))).collect();
+            let s = packets_of(3, &ids, 256);
+            let v = vote_for(3, T0, std::slice::from_ref(&s), &[]);
+            m.packets(&c.r, &v, &s).unwrap();
+            m.turn(&c.r, T0 + 10 * MIN, 0);
+            let b = m.take().written().remove(0);
+            assert!(b.vote.report);
+            let v = VoteMsg::from_bytes(&vote(&b).msg().to_bytes()).unwrap();
+            let v = Arc::new(sim::verify_unsigned(v, None).unwrap());
+            counter.add(&c.r, v.clone(), &s, |_| false).unwrap();
+            reports.push(counter.streams(1).unwrap().resolve(v).unwrap());
+        }
+        let p = c.r.plan(&reports, &[], |_| None, &Orders::default());
+        c.r.apply(p.unwrap()).unwrap();
+        assert_eq!(c.r.newest(), 1);
+    }
+}
+
+/// Found by the Lean worker: one note signed again and again gives valid
+/// slips for nothing. They are no delivery.
+#[test]
+fn rivals_of_one_note_do_not_make_room() {
+    let c = Chain::new(4, &[]);
+    let mut m = open(&c, 0);
+    let ids: Vec<PaymentId> = (0..17 * 256).map(long_id).collect();
+    let s = packets_of(3, &ids, 256);
+    let part = |n: usize| vote_for(3, T0, &[s[..n].to_vec()], &[]);
+    assert_eq!(m.packets(&c.r, &part(16), &s[..16]).unwrap().len(), 4_096);
+    for id in &ids[..4_096] {
+        let slip = Slip::checked(*id, payment(&[1], 0, 100, &[]), &[key(0)], false).unwrap();
+        let _ = m.slip(&c.r, Arc::new(slip), true, false);
+    }
+    let no = StreamError::NoRoom { packer: key(3) };
+    assert_eq!(m.packets(&c.r, &part(17), &s), Err(no));
+}
+
+/// Found by the Lean worker: the backup key pays also while its owner is
+/// being recovered. So such a payment is no quarrel by itself: it could
+/// become final in the last days of its week.
+#[test]
+fn a_payment_by_the_backup_key_is_not_over_in_a_recovery() {
+    for by_backup in [true, false] {
+        let slip = Slip::checked(pid(10), payment(&[1], 0, 900, &[]), &[key(0)], by_backup);
+        let x = Arc::new(slip.unwrap());
+        let mut c = Chain::new(4, &[x.clone()]);
+        let bars = Bars {
+            owners: BTreeSet::from([key(0)]),
+            all: false,
+        };
+        let orders = Orders {
+            bars: Some(bars),
+            ..Orders::default()
+        };
+        c.close_with(&[(0, &[10]), (1, &[]), (2, &[])], &[], &orders);
+        for _ in 0..12 {
+            c.now += 24 * 60 * MIN;
+            c.idle();
+        }
+        assert_eq!(c.r.in_quarrel(&x), false);
+        assert_eq!(c.state(1), if by_backup { held(&[10]) } else { State::Nothing });
+        assert_eq!(c.r.permits(c.r.newest(), &x), by_backup);
+    }
+}
+
 /// P4: three members store the count, the payee sleeps, a rival comes up,
 /// and a keeper shows it.
 #[test]
