@@ -406,6 +406,39 @@ Then each fold tree r: depth 14 - 3r, leaves at the reduced indices i of that ro
 
 Evaluate the 823 constraints C_1..C_823 of section 4 with [cur] = field 4, [next] = field 5 and the selectors at zeta, and combine `C = C_1 alpha^822 + C_2 alpha^821 + ... + C_823`. Require `C = Q * (zeta^2048 - 1)`, else `CONSTRAINTS`. Otherwise `ACCEPT`.
 
+**7.7 Trace (for paid checking).** `trace(key, statement, proof) -> (accepted, digest)` runs 7.1 to 7.6 and records the values it computes. Two programs that follow this section must give the same digest for every input, accepted or not. It is used to pay members who re-check old proofs: a member who did not really run the check cannot know the digest.
+
+The digest is SHA3-256 of the concatenation, in this order:
+
+1. the 20 bytes `"BHRAM2 pool trace v1"`, `key` (32 bytes), the length of `statement` (u32 LE), `statement` (for a pool payment, the 212 bytes of section 1a);
+2. the *items* below, as far as the checks got;
+3. one byte, the *check number*: the first check that failed, or 255 if the proof is accepted.
+
+| check number | failure |
+|---|---|
+| 0 | any failure of 7.1 (`SIZE`, `VALUE_RANGE`, `ENCODING`, `SHAPE`, `HEIGHT`) |
+| 1 | `BAD_CHALLENGE`, at zeta (7.2) or at a denominator (7.5) |
+| 2 | `SHAPE` of 7.4, a wrong number of `hashes`, in any tree |
+| 3 | `INPUT_TREE` |
+| 4 | `FINAL_POLYNOMIAL` |
+| 5 | `FOLD_TREE` |
+| 6 | `CONSTRAINTS` |
+| 255 | `ACCEPT` |
+
+With check number 0 there are no items: the digest is SHA3-256 of part 1 and the byte 0. That is so for every input that fails 7.1, whatever the reason.
+
+Items, in the order in which 7.2 to 7.6 compute them. Elements of E are their byte forms (20 bytes, section 2), digests are 32 bytes, indices are u32 LE:
+
+- **I1 (7.2):** alpha, zeta. Then, unless zeta fails, gamma, beta_0, beta_1, beta_2, and the 36 query indices q_0..q_35.
+- **I2 (7.4, input trees, in the order of 7.4: mask, trace, quotient).** For each tree: the 36 leaf digests, computed from the opened rows and salts, in query order (repeats included). If equal indices have unequal rows or salts, stop with check 3. Otherwise the number of `hashes` the tree needs and is given is compared (check 2). Then the root computed from the leaves and `hashes`, and its comparison with the stated root (check 3).
+- **I3 (7.5, low degree).** For each query j in order: f before round 0, then f after each of rounds 0, 1, 2. A zero denominator stops with check 1 after the values of the queries before it. After all 36 queries come the comparisons with the final polynomial; the first failing query stops with check 4 (nothing more is written for it).
+- **I4 (7.5, fold trees, r = 0, 1, 2).** As I2: the 36 leaf digests of round r (`BLAKE3(y_0..y_7 || 5 salts)`), then the count (check 2), then the computed root and its comparison (check 5).
+- **I5 (7.6).** C, then `Q * (zeta^2048 - 1)`. Unequal: check 6.
+
+A check that fails writes nothing of its own; its number ends the digest. `accepted` is true exactly when the check number is 255.
+
+Vectors: `private-vectors/trace.json` gives, for key `00 01 .. 1f` and each proof of `vectors.json` with its statement, the digest and the check number.
+
 ## 8. What the prover adds for secrecy
 
 Not checkable by a verifier, listed so that nobody mistakes it for noise. Every committed column carries as many random rows as real ones (hence degree 2^12). Every tree has 5 extra random columns per matrix and 5 random salts per leaf. The mask tree is one random polynomial over E that joins the batch in 7.5. The quotient chunks are masked by random multiples of their vanishing polynomials that cancel in Q. Plonky3 follows ePrint 2024/1037.
