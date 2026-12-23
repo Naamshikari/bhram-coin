@@ -62,6 +62,19 @@ theorem long_week (a : A1 N) (i : Inv s) (hl : 2 ≤ N.lag) {d : Nat} (hd : d + 
   obtain ⟨_, _⟩ := n1
   omega
 
+/-- While a quarrel stands, every record of that time shows it. -/
+theorem stays_tied {h k T : Nat} {Q : N.Note → Prop} {held' : N.Pay → Prop} (hf : FreeOK s h k T Q held') {j : Nat}
+    (h1 : h ≤ j) (h2 : j ≤ k) {n : N.Note} (hQ : Q n) : Tied (s.rcd j) j n := by
+  obtain ⟨_, _, ht, hc, hsame, _, _⟩ := hf
+  have same := (hsame j h1 h2).2
+  have := ht n hQ
+  induction this with
+  | @two n p q hp hq ne up uq => exact .two ((same p ⟨n, hQ, up⟩).2 hp) ((same q ⟨n, hQ, uq⟩).2 hq) ne up uq
+  | @over n p hp up hl => exact .over ((same p ⟨n, hQ, up⟩).2 hp) up (Nat.le_trans hl h1)
+  | @hangs n n' p _ hp un un' ih =>
+    have q := hc p n' n hp un' hQ un
+    exact .hangs (ih q) ((same p ⟨n, q, un⟩).2 hp) un un'
+
 /-- Theorem 3 of the paper. Whoever accepted a payment: no record ever frees one of its notes. -/
 theorem accepted_not_freed (a : A1 N) (r : Reach s) {d : Nat} (hw : LongWeek s d) (hd : N.S + N.D + 2 * N.c ≤ d)
     {x : N.Pay} {e t : Nat} (hx : s.accepted x e t) :
@@ -90,7 +103,9 @@ theorem accepted_not_freed (a : A1 N) (r : Reach s) {d : Nat} (hw : LongWeek s d
           · have t1 := accepted_soon a i hx he (by omega)
             have t2 := made_grows i (j := e) (h + 1) hle (by omega)
             have t3 := hw h k Q held' hk hfr
-            have := hduty x e t hx (by omega) (by omega)
+            have t4 := made_grows i (j := max e h) (h + 1) (by omega) (by omega)
+            have := hduty x e t hx (by omega) ⟨max e h, by omega, by omega,
+              ⟨n, un, stays_tied hfr (by omega) (by omega) q⟩, by omega⟩
             exact absurd ((hsp x).2 (Or.inr ⟨this, (good hc k (by omega)).held x z⟩)) nsp
           · have := z n un; omega
         · -- a count of a later epoch does not exist before the freeing

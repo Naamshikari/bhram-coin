@@ -99,6 +99,9 @@ def FreeOK (s : State N) (h k T : Nat) (Q : N.Note → Prop) (held' : N.Pay → 
 def Chance (s : State N) (k : Nat) (p : N.Pay) : Prop :=
   N.sound p ∧ k + 1 ≤ N.last p ∧ (Permits (s.rcd k) p ∨ ∃ i, k = i + 1 ∧ Permits (s.rcd i) p)
 
+/-- Record `j` shows a quarrel with a note of `p`. -/
+def Quarrelled (s : State N) (j : Nat) (p : N.Pay) : Prop := ∃ n, N.uses p n ∧ Tied (s.rcd j) j n
+
 /-- S2, S3, S4: `r` with time `T`, made at true time `F`, is a correct record after record `k`.
 Which reports go in, which counts are shown and which quarrels are freed is chosen freely (by a crook, if he makes the block). -/
 def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
@@ -109,7 +112,9 @@ def Made (s : State N) (k : Nat) (r : Rec N) (T F : Nat) : Prop :=
     wt (N.L (k + 1)) inc ≤ 2 * wt (N.L (k + 1)) (fun m => inc m ∧ tm m ≤ T) ∧  -- T is the weighted middle of the report times
     (wt (N.L (k + 1)) inc ≤ 2 * wt (N.L (k + 1)) (fun m => inc m ∧ T ≤ tm m) ∨ T = s.clock k) ∧  -- (or the time of the record before, if that is later)
     (∀ p, shown p → ∃ e, e ≤ k + 1 ∧ FinalIn s e p) ∧                          -- only real counts, of epochs up to this one
-    (∀ p e a, s.accepted p e a → a + N.S < F → e ≤ k + 1 → shown p) ∧          -- A4 with P4: who was paid gets his count in, within the time S
+    -- A4 with P4: who was paid puts his count into a block, but only once a record from his epoch on shows a quarrel with his payment;
+    -- it is in every record made more than S after that and after he accepted
+    (∀ p e a, s.accepted p e a → a + N.S < F → (∃ j, e ≤ j ∧ j ≤ k ∧ Quarrelled s j p ∧ s.made j + N.S < F) → shown p) ∧
     (∀ p, r.spent p ↔ (s.rcd k).spent p ∨ (shown p ∧ Matches (s.rcd k) p)) ∧
     (∀ p, held' p ↔ ((s.rcd k).held p ∨ (Chance s k p ∧ ∃ m, inc m ∧ cont m p)) ∧ Matches (s.rcd k) p ∧ ¬ r.spent p ∧
         ∀ q, r.spent q → ¬ Rival q p) ∧                                        -- S3: beaten payments are struck

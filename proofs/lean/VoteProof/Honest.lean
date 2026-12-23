@@ -108,6 +108,10 @@ theorem Made.ext {s t : State N} (h : Ext s t) {k r T F} (hk : k ≤ s.closed) (
   · exact fun m i => ⟨h.report _ _ _ _ _ (m1 m i).1, (m1 m i).2⟩
   · intro p x; obtain ⟨e, a, b⟩ := m5 p x; exact ⟨e, a, b.ext h⟩
   · intro p e a x y z
+    have z : ∃ j, e ≤ j ∧ j ≤ k ∧ Quarrelled s j p ∧ s.made j + N.S < F := by
+      obtain ⟨j, j1, j2, j3, j4⟩ := z
+      refine ⟨j, j1, j2, ?_, by rw [← h.made j (by omega)]; exact j4⟩
+      unfold Quarrelled at j3 ⊢; rw [← h.rcd j (by omega)]; exact j3
     rcases h.accepted p e a x with x | x
     · exact m6 p e a x y z
     · omega
