@@ -329,7 +329,7 @@ fn without_blocks_payments_go_on_for_days() {
 }
 
 #[test]
-fn a_note_signed_twice_is_never_final_twice_and_comes_back() {
+fn a_note_signed_twice_to_two_halves_is_held_and_never_final() {
     let mut w = World::new(4);
     let (a, b) = (key(3, 0), key(3, 1));
     let n = w.fund(&a);
@@ -385,7 +385,7 @@ fn after_a_crash_the_book_decides_and_an_old_disk_is_silent() {
 }
 
 #[test]
-fn a_bond_is_paid_by_votes_and_seats_two_epochs_later() {
+fn a_bond_is_paid_by_votes_and_a_block_carries_it_out() {
     let mut w = World::new(4);
     let a = key(3, 0);
     let mut notes = vec![w.fund(&a), w.fund(&a)];
